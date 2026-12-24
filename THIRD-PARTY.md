@@ -35,6 +35,41 @@ Bloodamp as a whole is Copyright (C) 2026 William Holt and under the GNU General
 > WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 > POSSIBILITY OF SUCH DAMAGE.
 
+The tables in `src/vp9_tables.blood`, and the small ones in `vp9_head.blood` and `vp9_read.blood`, follow the [VP9 Bitstream & Decoding Process Specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf), which is Copyright (C) 2017 Google, Inc. and names no licence. The numbers are also in [libvpx](https://chromium.googlesource.com/webm/libvpx/), Google's own decoder, which comes under this licence:
+
+> Copyright (c) 2010, The WebM Project authors. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are
+> met:
+>
+>   * Redistributions of source code must retain the above copyright
+>     notice, this list of conditions and the following disclaimer.
+>
+>   * Redistributions in binary form must reproduce the above copyright
+>     notice, this list of conditions and the following disclaimer in
+>     the documentation and/or other materials provided with the
+>     distribution.
+>
+>   * Neither the name of Google, nor the WebM Project, nor the names
+>     of its contributors may be used to endorse or promote products
+>     derived from this software without specific prior written
+>     permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+> "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+> LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+> A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+> HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+> SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+> LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+> DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+> THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+> (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Google licenses its patents on VP8 and VP9 to everyone who makes, uses or hands out a decoder, on the terms of the [WebM Bitstream Specification License](https://www.webmproject.org/license/bitstream/).
+
 `src/opus_tables.blood` has the tables of numbers from the reference decoder in [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716). `opus_voice.blood`, `opus_fill.blood`, `opus_share.blood`, `opus_bands.blood`, `opus_music.blood` and `opus_guess.blood` are written in Blood after its code, so they come under its licence too:
 
 > Copyright 1994-2011 IETF Trust, Xiph.Org, Skype Limited, Octasic,
