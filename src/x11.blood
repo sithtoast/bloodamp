@@ -20,6 +20,10 @@ pub enum Event {
     Expose
     Seen { on: bool }
     Close
+    /// Files are being dragged over the window, or no longer are.
+    Drag { on: bool }
+    /// Files were dropped on it: `dropped` has them.
+    Drop
 }
 
 pub const HOME: u32 = 0xff50
@@ -27,17 +31,56 @@ pub const LEFT: u32 = 0xff51
 pub const UP: u32 = 0xff52
 pub const RIGHT: u32 = 0xff53
 pub const DOWN: u32 = 0xff54
+pub const ESCAPE: u32 = 0xff1b
+pub const PAGE_UP: u32 = 0xff55
+pub const PAGE_DOWN: u32 = 0xff56
+pub const END: u32 = 0xff57
+pub const ENTER: u32 = 0xff0d
+pub const PAD_ENTER: u32 = 0xff8d
+pub const BACKSPACE: u32 = 0xff08
 
-priv const EVENTS: u32 = 0x1 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x10000 | 0x20000
-/// The most pixel data in one request, under the limit every server has.
+priv const EVENTS: u32 = 0x1 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x10000 | 0x20000 | 0x400000
+/// The most pixel data in one request, under the limit every server has, and where larger ones are allowed.
 priv const MOST: u64 = 200_000
+priv const MOST_LARGE: u64 = 16_000_000
 /// More than any answer needs.
 priv const MAX_ANSWER: u64 = 4_194_304
+/// How much of a list of dropped files is asked for at a time, in words, and the longest list, in bytes.
+priv const PART: u32 = 65536
+priv const LONGEST: u64 = 16_777_216
 priv const ATOM: u32 = 4
 priv const CARDINAL: u32 = 6
 priv const STRING: u32 = 31
 
+/// The names that a drag goes by. It works as in version 5 of the XDND protocol, which all desktops share.
+@derive(Copy)
+priv struct DragNames {
+    aware: u32 = 0, enter: u32 = 0, position: u32 = 0, status: u32 = 0, leave: u32 = 0, drop: u32 = 0,
+    finished: u32 = 0, selection: u32 = 0, copy: u32 = 0, kinds: u32 = 0, uris: u32 = 0, place: u32 = 0, parts: u32 = 0,
+}
+
+/// A drag that's over the window, or has just ended there.
+priv struct Drag {
+    /// The window it comes from, or 0.
+    source: u32 = 0,
+    /// It brings files.
+    fits: bool = false,
+    /// The source waits to hear whether it does.
+    owed: bool = false,
+    /// The numbers of the requests for what kinds it has and for the files, while they're unanswered.
+    kinds_asked: u64 = 0,
+    files_asked: u64 = 0,
+    /// The list arrives in parts, each when the one before has been taken.
+    parted: bool = false,
+    data: Vec<u8> = [],
+    /// How much of the present part is here, in words.
+    words: u32 = 0,
+}
+
 pub linear struct Display {
+    priv names: DragNames = DragNames {},
+    priv drag: Drag = Drag {},
+    priv files: Vec<u8> = [],
     priv fd: Option<std.os.Fd> = .None,
     priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv tx: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -56,6 +99,16 @@ pub linear struct Display {
     priv delete: u32 = 0,
     priv name: u32 = 0,
     priv utf8: u32 = 0,
+    priv state: u32 = 0,
+    priv full: u32 = 0,
+    /// A pointer that can't be seen, and whether that's the one in use.
+    priv blank: u32 = 0,
+    /// The most pixel data that this server takes in one request.
+    priv most: u64 = MOST,
+    priv hidden: bool = false,
+    /// The size of the screen, in dots.
+    pub wide: u64 = 0,
+    pub high: u64 = 0,
     priv events: Vec<Event> = [],
     /// How many dots stand for one: 1, or more on a dense screen.
     pub scale: f32 = 1.0,
@@ -152,15 +205,16 @@ priv fn Display.take(mut d: Display, want: u64) -> Option<Vec<u8>> needs { std.s
         let p: Vec<u8> = d.rx.view_range(0, 32 + more).to_vec()
         d.rx.consume(32 + more)
         let same: bool = std.bytes.load_u16_le(p, 2).to_u64() == want & 65535
-        if kind <= 1 { if want > 0 && same { return .Some(p) } } else { d.act(p) }
+        if kind <= 1 { if want > 0 && same { return .Some(p) }; d.heed(p) } else { d.act(p) }
     }
     .None
 }
 
 /// Waits up to five seconds for the answer to the last request.
-priv fn Display.answer(mut d: Display) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
+priv fn Display.answer(mut d: Display) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } { d.answer_to(d.requests)? }
+
+priv fn Display.answer_to(mut d: Display, want: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
     let until: u64 = std.sys.Clock.now() + 5_000_000_000
-    let want: u64 = d.requests
     loop {
         d.send()
         if d.take(want) is .Some(p) {
@@ -201,9 +255,99 @@ priv fn Display.act(mut d: Display, p: [u8]) {
         18 => d.events.push(.Seen { on: false }),
         19 => d.events.push(.Seen { on: true }),
         22 => d.events.push(.Size { w: std.bytes.load_u16_le(p, 20).to_u64(), h: std.bytes.load_u16_le(p, 22).to_u64() }),
-        33 => if std.bytes.load_u32_le(p, 8) == d.protocols && std.bytes.load_u32_le(p, 12) == d.delete { d.events.push(.Close) },
+        28 => if d.drag.parted && std.bytes.load_u32_le(p, 8) == d.names.place && p[16] == 0 { d.drag.words = 0; d.ask_files() },
+        31 => if d.drag.source != 0 && std.bytes.load_u32_le(p, 12) == d.names.selection {
+            if std.bytes.load_u32_le(p, 20) == 0 { d.end_drop(false) } else { d.drag.words = 0; d.ask_files() }
+        },
+        33 => if std.bytes.load_u32_le(p, 8) == d.protocols { if std.bytes.load_u32_le(p, 12) == d.delete { d.events.push(.Close) } } else { d.act_drag(p) },
         _ => (),
     }
+}
+
+/// What another program says about a drag.
+priv fn Display.act_drag(mut d: Display, p: [u8]) {
+    let kind: u32 = std.bytes.load_u32_le(p, 8)
+    let source: u32 = std.bytes.load_u32_le(p, 12)
+    if kind == d.names.enter {
+        d.drag = Drag { source }
+        for i in 0..3u64 { if std.bytes.load_u32_le(p, 20 + i * 4) == d.names.uris { d.drag.fits = true } }
+        // With more than three kinds, all of them are in a list of its own.
+        if !d.drag.fits && (p[16] & 1) == 1 {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            for v in [source, d.names.kinds, ATOM, 0, 1024] { b.push_u32_le(v) }
+            d.ask(20, 0, b)
+            d.drag.kinds_asked = d.requests
+        }
+        if d.drag.fits { d.events.push(.Drag { on: true }) }
+        return
+    }
+    if source == 0 || source != d.drag.source { return }
+    if kind == d.names.position { if d.drag.kinds_asked > 0 { d.drag.owed = true } else { d.tell_drag() } }
+    else if kind == d.names.leave { d.drag = Drag {}; d.events.push(.Drag { on: false }) }
+    else if kind == d.names.drop {
+        d.events.push(.Drag { on: false })
+        if !d.drag.fits { d.end_drop(false); return }
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        for v in [d.window, d.names.selection, d.names.uris, d.names.place, std.bytes.load_u32_le(p, 20)] { b.push_u32_le(v) }
+        d.ask(24, 0, b)
+    }
+}
+
+/// Answers to requests that nothing waits for.
+priv fn Display.heed(mut d: Display, p: [u8]) {
+    let number: u64 = std.bytes.load_u16_le(p, 2).to_u64()
+    if d.drag.kinds_asked > 0 && number == d.drag.kinds_asked & 65535 {
+        d.drag.kinds_asked = 0
+        if p[0] == 1 { for i in 0..(p.len() - 32) / 4 { if std.bytes.load_u32_le(p, 32 + i * 4) == d.names.uris { d.drag.fits = true } } }
+        if d.drag.fits { d.events.push(.Drag { on: true }) }
+        if d.drag.owed { d.drag.owed = false; d.tell_drag() }
+    }
+    else if d.drag.files_asked > 0 && number == d.drag.files_asked & 65535 {
+        d.drag.files_asked = 0
+        if p[0] == 0 { d.end_drop(false); return }
+        if std.bytes.load_u32_le(p, 8) == d.names.parts { d.drag.parted = true; return }
+        let len: u64 = std.num.min(std.bytes.load_u32_le(p, 16).to_u64() * (p[1].to_u64() / 8), p.len() - 32)
+        for i in 32..32 + len { d.drag.data.push(p[i]) }
+        if d.drag.data.len() > LONGEST { d.end_drop(false) }
+        else if std.bytes.load_u32_le(p, 12) > 0 { d.drag.words += (len / 4).to_u32(); d.ask_files() }
+        else if !d.drag.parted || len == 0 { d.end_drop(true) }
+    }
+}
+
+/// Asks for more of the dropped files. What has been read to its end is taken away, which asks for the next part.
+priv fn Display.ask_files(mut d: Display) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.window, d.names.place, 0, d.drag.words, PART] { b.push_u32_le(v) }
+    d.ask(20, 1, b)
+    d.drag.files_asked = d.requests
+}
+
+/// Says whether what's being dragged can be dropped here.
+priv fn Display.tell_drag(mut d: Display) {
+    let copy: u32 = if d.drag.fits { d.names.copy } else { 0 }
+    d.tell(d.drag.source, d.names.status, [d.window, if d.drag.fits { 3 } else { 2 }, 0, 0, copy])
+}
+
+priv fn Display.end_drop(mut d: Display, good: bool) {
+    let was: Drag = std.mem.replace(mut d.drag, Drag {})
+    d.tell(was.source, d.names.finished, [d.window, if good { 1 } else { 0 }, if good { d.names.copy } else { 0 }, 0, 0])
+    if good { d.files = was.data; d.events.push(.Drop) }
+}
+
+/// Sends a message to another program's window.
+priv fn Display.tell(mut d: Display, to: u32, kind: u32, words: [u32; 5]) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [to, 0] { b.push_u32_le(v) }
+    b.push_bytes(b"\x21\x20\x00\x00")
+    for v in [to, kind] { b.push_u32_le(v) }
+    for v in words { b.push_u32_le(v) }
+    d.ask(25, 0, b)
+}
+
+/// The addresses of the files that were dropped last, a line for each.
+pub fn Display.dropped(mut d: Display) -> str {
+    let raw: Vec<u8> = std.mem.replace(mut d.files, [])
+    std.text.from_utf8_slice(raw) ?? ""
 }
 
 /// What has happened since last time.
@@ -214,13 +358,35 @@ pub fn Display.events(mut d: Display) -> Vec<Event> needs { std.sys.Net } {
 
 priv fn Display.new_id(mut d: Display) -> u32 { d.ids += 1; d.ids }
 
-priv fn Display.atom(mut d: Display, name: str) -> u32 needs { std.sys.Net, std.sys.Clock } fails { Error } {
+priv fn Display.ask_atom(mut d: Display, name: str) {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_u16_le(name.len().to_u16())
     b.push_u16_le(0)
     b.push_str(name)
     d.ask(16, 0, b)
+}
+
+priv fn Display.atom(mut d: Display, name: str) -> u32 needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    d.ask_atom(name)
     std.bytes.load_u32_le(d.answer()?, 8)
+}
+
+/// Tells other programs that files can be dropped here.
+priv fn Display.welcome_drags(mut d: Display) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let before: u64 = d.requests
+    // All at once, so there's only one wait.
+    let names: [str; 13] = ["XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished",
+        "XdndSelection", "XdndActionCopy", "XdndTypeList", "text/uri-list", "BLOODAMP_DROP", "INCR"]
+    for n in names { d.ask_atom(n) }
+    let a: Vec<u32> = []
+    for i in 0..names.len() { a.push(std.bytes.load_u32_le(d.answer_to(before + 1 + i)?, 8)) }
+    d.names = DragNames {
+        aware: a[0], enter: a[1], position: a[2], status: a[3], leave: a[4], drop: a[5], finished: a[6],
+        selection: a[7], copy: a[8], kinds: a[9], uris: a[10], place: a[11], parts: a[12],
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(5)
+    d.property(a[0], ATOM, 32, b)
 }
 
 /// Sets a property of the window. `size` is the bits in each of its items.
@@ -296,6 +462,10 @@ priv fn Display.begin(mut d: Display, key: [u8], title: str, w: u64, h: u64, lea
     d.delete = d.atom("WM_DELETE_WINDOW")?
     d.name = d.atom("_NET_WM_NAME")?
     d.utf8 = d.atom("UTF8_STRING")?
+    d.state = d.atom("_NET_WM_STATE")?
+    d.full = d.atom("_NET_WM_STATE_FULLSCREEN")?
+    d.no_pointer()
+    d.welcome_drags()?
     b.clear()
     b.push_u32_le(d.delete)
     let protocols: u32 = d.protocols
@@ -307,6 +477,7 @@ priv fn Display.begin(mut d: Display, key: [u8], title: str, w: u64, h: u64, lea
     for v in [0u64, 0, wide, high, d.dots(least_w), d.dots(least_h)] { b.push_u32_le(v.to_u32()) }
     for _ in 0..11u64 { b.push_u32_le(0) }
     d.property(40, 41, 32, b)
+    d.grow()?
     let picture: u32 = d.atom("_NET_WM_ICON")?
     b.clear()
     for v in icon { b.push_u32_le(v) }
@@ -341,6 +512,8 @@ priv fn Display.welcome(mut d: Display) needs { std.sys.Net, std.sys.Clock } fai
     if p.len() < screen + 40 { fail odd }
     d.root = std.bytes.load_u32_le(p, screen)
     d.depth = p[screen + 38]
+    d.wide = std.bytes.load_u16_le(p, screen + 20).to_u64()
+    d.high = std.bytes.load_u16_le(p, screen + 22).to_u64()
     d.first_key = p[34].to_u64()
     let last: u64 = p[35].to_u64()
     if last < d.first_key { fail odd }
@@ -394,6 +567,73 @@ priv fn Display.keyboard(mut d: Display) -> Vec<u8> needs { std.sys.Net, std.sys
     p
 }
 
+/// Asks to be allowed large requests. A picture sent as one goes many times faster than in strips.
+priv fn Display.grow(mut d: Display) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u16_le(12)
+    b.push_u16_le(0)
+    b.push_str("BIG-REQUESTS")
+    d.ask(98, 0, b)
+    let p: Vec<u8> = d.answer()?
+    if p[8] == 0 { return }
+    d.ask(p[9], 0, [])
+    let words: u64 = std.bytes.load_u32_le(d.answer()?, 8).to_u64()
+    d.most = std.num.clamp(words * 4 - std.num.min(words * 4, 64), MOST, MOST_LARGE)
+}
+
+/// Makes a pointer out of a picture of one dot that isn't there.
+priv fn Display.no_pointer(mut d: Display) {
+    let dot: u32 = d.new_id()
+    let gc: u32 = d.new_id()
+    d.blank = d.new_id()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [dot, d.window, 0x0001_0001] { b.push_u32_le(v) }
+    d.ask(53, 1, b)
+    b.clear()
+    // Whatever's in a new picture has to be cleared, with nothing but 0 to draw in.
+    for v in [gc, dot, 4, 0] { b.push_u32_le(v) }
+    d.ask(55, 0, b)
+    b.clear()
+    for v in [dot, gc, 0, 0x0001_0001] { b.push_u32_le(v) }
+    d.ask(70, 0, b)
+    b.clear()
+    for v in [d.blank, dot, dot, 0, 0, 0, 0] { b.push_u32_le(v) }
+    d.ask(93, 0, b)
+    b.clear()
+    b.push_u32_le(dot)
+    d.ask(54, 0, b)
+    b.clear()
+    b.push_u32_le(gc)
+    d.ask(60, 0, b)
+}
+
+/// Shows or hides the pointer while it's over the window.
+pub fn Display.pointer(mut d: Display, on: bool) {
+    if d.fd.is_none() || on != d.hidden { return }
+    d.hidden = !on
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.window, 0x4000, if on { 0 } else { d.blank }] { b.push_u32_le(v) }
+    d.ask(2, 0, b)
+}
+
+/// Asks the desktop to give the window all of the screen, or to take it back.
+pub fn Display.fill_screen(mut d: Display, on: bool) {
+    if d.fd.is_none() { return }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(d.root)
+    b.push_u32_le(0x18_0000)
+    b.push_bytes(b"\x21\x20\x00\x00")
+    for v in [d.window, d.state, if on { 1 } else { 0 }, d.full, 0, 1, 0] { b.push_u32_le(v) }
+    d.ask(25, 0, b)
+}
+
+pub fn Display.resize(mut d: Display, w: u64, h: u64) {
+    if d.fd.is_none() { return }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.window, 0xc, w.to_u32(), h.to_u32()] { b.push_u32_le(v) }
+    d.ask(12, 0, b)
+}
+
 /// Names the window.
 pub fn Display.title(mut d: Display, text: str) {
     if d.fd.is_none() { return }
@@ -406,14 +646,16 @@ pub fn Display.title(mut d: Display, text: str) {
 /// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB.
 @overflow(wrap)
 pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) {
-    if d.fd.is_none() || w == 0 || h == 0 || w * 4 > MOST { return }
-    let rows: u64 = MOST / (w * 4)
+    if d.fd.is_none() || w == 0 || h == 0 || w * 4 > d.most { return }
+    let rows: u64 = d.most / (w * 4)
+    let line: Vec<u8> = std.Vec.filled(w * 4, 0u8)
     loop (from: u64 = 0) {
         if from >= h { break }
         let n: u64 = std.num.min(rows, h - from)
         d.tx.push_byte(72)
         d.tx.push_byte(2)
-        d.tx.push_u16_le((6 + w * n).to_u16())
+        // A length of 0 says that the real one follows, and counts itself.
+        if 6 + w * n < 65536 { d.tx.push_u16_le((6 + w * n).to_u16()) } else { d.tx.push_u16_le(0); d.tx.push_u32_le((7 + w * n).to_u32()) }
         d.tx.push_u32_le(d.window)
         d.tx.push_u32_le(d.gc)
         d.tx.push_u16_le(w.to_u16())
@@ -423,7 +665,13 @@ pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u6
         d.tx.push_byte(0)
         d.tx.push_byte(d.depth)
         d.tx.push_u16_le(0)
-        for r in y + from..y + from + n { for p in px[r * stride + x..r * stride + x + w] { d.tx.push_u32_le(p) } }
+        for r in y + from..y + from + n {
+            let o: u64 = r * stride + x
+            let i: u64 = 0
+            while i + 8 <= w { std.simd.u32x8.store(std.simd.u32x8.load_slice(px, o + i), mut line, i * 4); i += 8 }
+            while i < w { std.bytes.store_u32_le_slice(mut line, i * 4, px[o + i]); i += 1 }
+            d.tx.push_bytes(line)
+        }
         d.requests += 1
         continue(from + n)
     }

@@ -1,0 +1,533 @@
+/// Which pictures are kept to refer to, in which order they can be, and when each is shown.
+namespace bloodamp.h264
+
+/// Gets a picture ready to be decoded, or its second field.
+@overflow(wrap)
+priv fn begin(mut d: Decoder, h: Head, film: Film, time: u64) {
+    let second: bool = h.field > 0 && d.job.now.fields == 3 - h.field && d.job.now.number == h.number && (d.job.now.used || h.importance == 0) && (!h.key || d.job.now.key)
+    if !second { put_away(mut d) }
+    if d.across != film.across || d.down != film.down {
+        show_all(mut d)
+        forget(mut d)
+        d.across = film.across
+        d.down = film.down
+        d.spare.clear()
+    }
+    d.film = h.film
+    let most: i32 = 1 << film.number_bits.to_i32()
+    if h.key && !second {
+        show_all(mut d)
+        forget(mut d)
+        d.last = Last {}
+        d.since = -0x7fff_ffff
+    }
+    let next: i32 = (d.last.ref_number + 1) % most
+    if !h.key && !second && !d.frames.is_empty() && h.number != d.last.ref_number && h.number != next && film.refs > 0 { fill_gap(mut d, h, film, most) }
+    let order: [i32; 2] = place(mut d, h, film, most)
+    if !second {
+        let f: Frame = new_frame(mut d, film)
+        f.number = h.number
+        f.time = time
+        f.key = h.key
+        f.by_field = h.field > 0
+        f.mixed = film.mixed && h.field == 0
+        std.mem.replace(mut d.job.now, f)
+        if d.frames.is_empty() && !h.key { d.since = -0x7fff_ffff; d.fresh = true }
+    }
+    if h.field != 2 { d.job.now.order[0] = order[0] }
+    if h.field != 1 { d.job.now.order[1] = order[1] }
+    d.job.now.unwrapped = h.number
+    d.job.now.used = h.importance > 0
+    if d.fresh { d.fresh = false; d.since = if h.field == 0 { std.num.min(order[0], order[1]) } else { order[h.field.to_u64() - 1] } }
+    d.started = true
+    d.job.open = true
+    d.job.across = film.across
+    d.job.down = if h.field > 0 { film.down / 2 } else { film.down }
+    let n: u64 = d.job.across * d.job.down
+    d.job.blocks.clear()
+    d.job.blocks.reserve(n)
+    for _ in 0..n { d.job.blocks.push(Block {}) }
+    if d.job.motion.len() != n { d.job.motion.clear(); for _ in 0..n { d.job.motion.push(Motion {}) } }
+    if d.job.swings.len() != n { d.job.swings.clear(); for _ in 0..n { d.job.swings.push(Swing {}) } }
+    d.job.seams.clear()
+    d.job.made = 0
+    d.job.slice = 0
+    d.job.changes.clear()
+    d.job.window = true
+}
+
+/// A picture with room for everything.
+priv fn new_frame(mut d: Decoder, film: Film) -> Frame {
+    let f: Frame = d.spare.pop() ?? Frame {}
+    let n: u64 = film.across * film.down
+    if f.y.len() != n * 256 + SPARE { f.y.clear(); f.y.resize_u8(n * 256 + SPARE, 128) }
+    if f.u.len() != n * 64 + SPARE || film.grey {
+        f.u.clear()
+        f.v.clear()
+        f.u.resize_u8(n * 64 + SPARE, 128)
+        f.v.resize_u8(n * 64 + SPARE, 128)
+    }
+    if f.motion.len() != n { f.motion.clear(); for _ in 0..n { f.motion.push(Motion {}) } }
+    f.order = [0; 2]
+    f.long = 0
+    f.short_refs = 0
+    f.long_refs = 0
+    f.fields = 0
+    f.by_field = false
+    f.mixed = false
+    f.waits = false
+    f.leaves = false
+    f.missing = false
+    f.used = false
+    f.key = false
+    f.id = d.next_id
+    f.across = film.across
+    f.down = film.down
+    f.cut = film.cut
+    d.next_id = (d.next_id + 1) & 0xff_ffff
+    f
+}
+
+/// How much there is after the last dot, so that whole vectors can be read there.
+priv const SPARE: u64 = 64
+
+/// No picture is referred to any more.
+priv fn forget(mut d: Decoder) {
+    for f in mut d.frames { f.short_refs = 0; f.long_refs = 0 }
+    drop_unused(mut d)
+}
+
+priv fn drop_unused(mut d: Decoder) {
+    let i: u64 = 0
+    while i < d.frames.len() {
+        if d.frames[i].waits || d.frames[i].leaves || d.frames[i].short_refs | d.frames[i].long_refs != 0 { i += 1; continue }
+        let f: Frame = d.frames.remove(i) ?? Frame {}
+        if d.spare.len() < 4 { d.spare.push(f) }
+    }
+}
+
+/// Where a picture belongs in the order to show them in.
+@overflow(wrap)
+priv fn place(mut d: Decoder, h: Head, film: Film, most: i32) -> [i32; 2] {
+    if film.order_kind == 0 {
+        let wrap: i32 = 1 << film.order_bits.to_i32()
+        let high: i32 = d.last.high
+        if h.order_low < d.last.low && d.last.low - h.order_low >= wrap / 2 { high += wrap }
+        else if h.order_low > d.last.low && h.order_low - d.last.low > wrap / 2 { high -= wrap }
+        if h.importance > 0 { d.last.high = high; d.last.low = h.order_low }
+        return [high + h.order_low, high + h.order_low + h.order_bottom]
+    }
+    let offset: i32 = if h.key { 0 } else if d.last.number > h.number { d.last.offset + most } else { d.last.offset }
+    d.last.offset = offset
+    d.last.number = h.number
+    if film.order_kind == 2 {
+        let x: i32 = if h.key { 0 } else { 2 * (offset + h.number) - (if h.importance == 0 { 1 } else { 0i32 }) }
+        return [x, x]
+    }
+    let n: i32 = film.cycle.len().to_i32()
+    let at: i32 = if n > 0 { offset + h.number } else { 0 }
+    if h.importance == 0 && at > 0 { at -= 1 }
+    let x: i32 = 0
+    if at > 0 {
+        let sum: i32 = 0
+        for c in film.cycle { sum += c }
+        x = (at - 1) / n * sum
+        for i in 0..(at - 1) % n + 1 { x += film.cycle[i.to_u64()] }
+    }
+    if h.importance == 0 { x += film.aside }
+    if h.field == 2 { return [x + film.bottom + h.deltas[0]; 2] }
+    [x + h.deltas[0], x + h.deltas[0] + film.bottom + h.deltas[1]]
+}
+
+/// Stands something in for pictures that were left out, or lost.
+@overflow(wrap)
+priv fn fill_gap(mut d: Decoder, h: Head, film: Film, most: i32) {
+    let count: i32 = (h.number - d.last.ref_number - 1 + most) % most
+    let some: i32 = std.num.min(count, film.refs.to_i32())
+    let number: i32 = (h.number - some + most) % most
+    if film.order_kind != 0 && count > some && number < d.last.ref_number { d.last.offset += most; d.last.number = number }
+    for _ in 0..some {
+        let k: Head = Head { number, importance: 1 }
+        let order: [i32; 2] = if film.order_kind == 0 { [0; 2] } else { place(mut d, k, film, most) }
+        for f in mut d.frames { f.unwrapped = if f.number > number { f.number - most } else { f.number } }
+        slide(mut d, film.refs)
+        let f: Frame = new_frame(mut d, film)
+        f.number = number
+        f.unwrapped = number
+        f.order = order
+        f.fields = 3
+        f.short_refs = 3
+        f.missing = true
+        d.frames.push(f)
+        d.last.ref_number = number
+        number = (number + 1) % most
+    }
+}
+
+/// Makes room for one more picture to refer to.
+priv fn slide(mut d: Decoder, most: u64) {
+    loop {
+        let count: u64 = 0
+        let oldest: Option<u64> = .None
+        for i in 0..d.frames.len() {
+            if d.frames[i].short_refs | d.frames[i].long_refs != 0 { count += 1 }
+            if d.frames[i].short_refs != 0 && (oldest is .None || d.frames[i].unwrapped < d.frames[oldest ?? 0].unwrapped) { oldest = .Some(i) }
+        }
+        if count < std.num.max(most, 1) { break }
+        match oldest {
+            .Some(i) => { d.frames[i].short_refs = 0 },
+            // Only ones kept for long are left, of which there are too many.
+            .None => { for f in mut d.frames { if f.long_refs != 0 { f.long_refs = 0; break } } },
+        }
+    }
+    drop_unused(mut d)
+}
+
+/// A picture or field that's done: smooths it, and decides what's still needed.
+priv fn finish(mut d: Decoder) {
+    if !d.job.open { return }
+    d.job.open = false
+    let j: Job = std.mem.replace(mut d.job, Job {})
+    if j.made < j.across * j.down { patch(mut j, d) }
+    smooth_all(mut j, d.films[d.film].grey)
+    let field: u8 = j.head.field
+    if field == 2 {
+        let m: Vec<Motion> = std.mem.replace(mut j.motion, [])
+        j.motion = std.mem.replace(mut j.now.motion_low, m)
+    } else {
+        let m: Vec<Motion> = std.mem.replace(mut j.motion, [])
+        j.motion = std.mem.replace(mut j.now.motion, m)
+    }
+    d.job = j
+    d.job.now.fields |= if field == 0 { 3 } else { field }
+    if d.job.head.importance > 0 { mark(mut d) }
+    if d.job.now.fields == 3 { put_away(mut d) }
+}
+
+/// Changes what can be referred to, as the picture that was just decoded says.
+@overflow(wrap)
+priv fn mark(mut d: Decoder) {
+    let h: Head = d.job.head
+    let film: u64 = h.film
+    let bits: u8 = if h.field == 0 { 3 } else { h.field }
+    let most: i32 = 1 << d.films[film].number_bits.to_i32()
+    let limit: u64 = d.films[film].refs
+    d.last.ref_number = h.number
+    // The picture itself goes with the others for now, as its first field may be meant.
+    let now: Frame = std.mem.replace(mut d.job.now, Frame {})
+    let second: bool = now.short_refs | now.long_refs != 0
+    d.frames.push(now)
+    let me: u64 = d.frames.len() - 1
+    let id: i32 = d.frames[me].id
+    let long: bool = false
+    let clean: bool = false
+    for f in mut d.frames { f.unwrapped = if f.number > h.number { f.number - most } else { f.number } }
+    if h.key {
+        for i in 0..me { d.frames[i].short_refs = 0; d.frames[i].long_refs = 0 }
+        if d.job.keep_long { long = true; d.frames[me].long = 0; d.frames[me].long_refs |= bits }
+    } else if d.job.window {
+        if !second { let f: Frame = d.frames.pop() ?? Frame {}; slide(mut d, limit); d.frames.push(f) }
+    } else {
+        for k in 0..d.job.changes.len() {
+            let c: Change = d.job.changes[k]
+            let current: i32 = if h.field == 0 { h.number } else { h.number * 2 + 1 }
+            if c.what == 1 || c.what == 3 {
+                let n: i32 = current - c.a
+                let number: i32 = if h.field == 0 { n } else { n >> 1 }
+                let which: u8 = if h.field == 0 { 3 } else if n & 1 == 1 { h.field } else { 3 - h.field }
+                let found: Option<u64> = .None
+                for i in 0..d.frames.len() { if d.frames[i].short_refs & which == which && d.frames[i].unwrapped == number { found = .Some(i) } }
+                if found is .Some(i) {
+                    if c.what == 3 {
+                        free_long(mut d, c.b, d.frames[i].id)
+                        if d.frames[i].long_refs != 0 && d.frames[i].long != c.b { d.frames[i].long_refs = 0 }
+                        d.frames[i].long = c.b
+                        d.frames[i].long_refs |= which
+                    }
+                    d.frames[i].short_refs &= 3 - which
+                }
+            }
+            if c.what == 2 {
+                let number: i32 = if h.field == 0 { c.a } else { c.a >> 1 }
+                let which: u8 = if h.field == 0 { 3 } else if c.a & 1 == 1 { h.field } else { 3 - h.field }
+                for f in mut d.frames { if f.long_refs & which != 0 && f.long == number { f.long_refs &= 3 - which } }
+            }
+            if c.what == 4 { for f in mut d.frames { if f.long >= c.a { f.long_refs = 0 } } }
+            if c.what == 5 { for f in mut d.frames { f.short_refs = 0; f.long_refs = 0 }; clean = true }
+            if c.what == 6 {
+                free_long(mut d, c.a, id)
+                d.frames[me].long = c.a
+                d.frames[me].long_refs |= bits
+                d.frames[me].short_refs &= 3 - bits
+                long = true
+            }
+        }
+    }
+    let now: Frame = d.frames.pop() ?? Frame {}
+    if !long { now.short_refs |= bits }
+    if !h.key && !d.job.window && !second { slide(mut d, limit + (if limit > 0 { 0 } else { 1u64 })) }
+    if clean {
+        // As if it were the first picture.
+        let low: i32 = if h.field == 0 { std.num.min(now.order[0], now.order[1]) } else { now.order[h.field.to_u64() - 1] }
+        now.order = [now.order[0] - low, now.order[1] - low]
+        now.number = 0
+        now.unwrapped = 0
+        d.last = Last { low: if h.field == 2 { 0 } else { now.order[0] } }
+        show_all(mut d)
+        d.since = -0x7fff_ffff
+    }
+    std.mem.replace(mut d.job.now, now)
+    drop_unused(mut d)
+}
+
+priv fn free_long(mut d: Decoder, n: i32, but: i32) { for f in mut d.frames { if f.long_refs != 0 && f.long == n && f.id != but { f.long_refs = 0 } } }
+
+/// The current picture joins those that wait to be shown.
+priv fn put_away(mut d: Decoder) {
+    if d.job.now.fields == 0 { return }
+    let f: Frame = std.mem.replace(mut d.job.now, Frame {})
+    if f.fields == 1 { f.order[1] = f.order[0] }
+    if f.fields == 2 { f.order[0] = f.order[1] }
+    // Those that belong before the point it all started from miss what they're made of.
+    f.waits = std.num.min(f.order[0], f.order[1]) >= d.since
+    d.frames.push(f)
+    while count_waiting(d) > d.films[d.film].ahead { show_next(mut d) }
+    drop_unused(mut d)
+}
+
+priv fn count_waiting(d: Decoder) -> u64 { let n: u64 = 0; for f in d.frames { if f.waits { n += 1 } }; n }
+
+priv fn show_next(mut d: Decoder) {
+    let best: Option<u64> = .None
+    let first: i32 = 0
+    for i in 0..d.frames.len() {
+        if !d.frames[i].waits { continue }
+        let o: i32 = std.num.min(d.frames[i].order[0], d.frames[i].order[1])
+        if best is .None || o < first { best = .Some(i); first = o }
+    }
+    if best is .Some(i) { d.frames[i].waits = false; d.frames[i].leaves = true; d.ready.push(d.frames[i].id) }
+}
+
+priv fn show_all(mut d: Decoder) { while count_waiting(d) > 0 { show_next(mut d) } }
+
+/// What's known of a picture that could be referred to.
+@derive(Copy)
+priv struct Card { at: u64, id: i32, short: u8, long_refs: u8, number: i32, long: i32, order: [i32; 2], fields: u8, missing: bool }
+
+priv fn card(f: Frame, at: u64, number: i32, most: i32) -> Card {
+    Card { at, id: f.id, short: f.short_refs, long_refs: f.long_refs, number: if f.number > number { f.number - most } else { f.number }, long: f.long,
+        order: f.order, fields: f.fields, missing: f.missing }
+}
+
+@overflow(wrap)
+pub fn Card.first(c: Card) -> i32 { if c.fields == 1 { c.order[0] } else if c.fields == 2 { c.order[1] } else { std.num.min(c.order[0], c.order[1]) } }
+
+pub fn Card.ref(c: Card, field: u8, long: bool) -> Ref { Ref { at: c.at, field, id: c.id, long, order: c.order } }
+
+/// Puts both lists of references in order, the usual one or as the slice says.
+@overflow(wrap)
+priv fn make_lists(mut d: Decoder, h: Head, s: [u8], mut b: Bits) {
+    let film: u64 = h.film
+    let most: i32 = 1 << d.films[film].number_bits.to_i32()
+    let guessed: bool = d.films[film].order_kind == 0 && h.kind == B
+    let cards: Vec<Card> = []
+    for i in 0..d.frames.len() { if d.frames[i].short_refs | d.frames[i].long_refs != 0 { cards.push(card(d.frames[i], i, h.number, most)) } }
+    if h.field > 0 && d.job.now.fields != 0 { cards.push(card(d.job.now, SELF, h.number, most)) }
+    let want: u8 = if h.field == 0 { 3 } else { 0 }
+    let now: i32 = if h.field == 0 { std.num.min(d.job.now.order[0], d.job.now.order[1]) } else { d.job.now.order[h.field.to_u64() - 1] }
+    let long: Vec<Card> = []
+    for c in cards { if c.long_refs != 0 && c.long_refs & want == want { long.push(c) } }
+    long.sort_by_key(|c: Card| c.long)
+    let lists: [Vec<Ref>; 2] = [[], []]
+    for l in 0..(if h.kind == B { 2u64 } else { 1 }) {
+        let short: Vec<Card> = []
+        for c in cards { if c.short != 0 && c.short & want == want && !(c.missing && guessed) { short.push(c) } }
+        if h.kind == P { short.sort_by_key(|c: Card| -c.number) }
+        else {
+            short.sort_by_key(|c: Card| {
+                let away: i64 = c.first().to_i64() - now.to_i64()
+                let before: bool = away < 0 || away == 0 && h.field > 0
+                if (l == 0) == before { away.abs() } else { away.abs() + 0x1_0000_0000 }
+            })
+        }
+        if h.field == 0 { for c in short { lists[l].push(c.ref(0, false)) }; for c in long { lists[l].push(c.ref(0, true)) } }
+        else { take_turns(mut lists[l], short, h.field, false); take_turns(mut lists[l], long, h.field, true) }
+    }
+    if h.kind == B && lists[1].len() > 1 && lists[0].len() == lists[1].len() {
+        let same: bool = true
+        for i in 0..lists[0].len() { if lists[0][i].id != lists[1][i].id || lists[0][i].field != lists[1][i].field { same = false } }
+        if same { lists[1].swap(0, 1) }
+    }
+    for l in 0..(if h.kind == B { 2u64 } else { 1 }) {
+        lists[l].truncate(h.refs[l])
+        while lists[l].len() < h.refs[l] { lists[l].push(Ref {}) }
+        if b.bit(s) { reorder(mut lists[l], cards, h, most, s, mut b) }
+        let other: Ref = Ref {}
+        for i in 0..h.refs[l] {
+            let r: Ref = lists[l][i]
+            let gone: bool = r.id < 0 || r.at != SELF && d.frames[r.at].missing
+            if !gone { continue }
+            if other.id < 0 { other = stand_in(mut d, lists[l], h) }
+            lists[l][i] = other
+        }
+        for i in 0..32u64 { d.job.lists[l * 32 + i] = if i < h.refs[l] { lists[l][i] } else { Ref {} } }
+    }
+}
+
+/// Fields from top and bottom in turn, starting with the same kind as the current one.
+priv fn take_turns(mut out: Vec<Ref>, cards: Vec<Card>, field: u8, long: bool) {
+    let at: [u64; 2] = [0; 2]
+    let side: u64 = 0
+    loop {
+        let which: u8 = if side == 0 { field } else { 3 - field }
+        while at[side] < cards.len() && (if long { cards[at[side]].long_refs } else { cards[at[side]].short }) & which == 0 { at[side] += 1 }
+        if at[side] < cards.len() { out.push(cards[at[side]].ref(which, long)); at[side] += 1; side = 1 - side; continue }
+        // There are no more of these, so the rest are all of the other kind.
+        side = 1 - side
+        let which: u8 = 3 - which
+        while at[side] < cards.len() {
+            if (if long { cards[at[side]].long_refs } else { cards[at[side]].short }) & which != 0 { out.push(cards[at[side]].ref(which, long)) }
+            at[side] += 1
+        }
+        return
+    }
+}
+
+@overflow(wrap)
+priv fn reorder(mut list: Vec<Ref>, cards: Vec<Card>, h: Head, most: i32, s: [u8], mut b: Bits) {
+    let wrap: i32 = if h.field == 0 { most } else { most * 2 }
+    let now: i32 = if h.field == 0 { h.number } else { h.number * 2 + 1 }
+    let last: i32 = now
+    let at: u64 = 0
+    let count: u64 = list.len()
+    for _ in 0..67u64 {
+        let what: u32 = b.number(s)
+        if what > 2 { return }
+        let n: i32 = b.number(s).to_i32()
+        let long: bool = what == 2
+        if !long {
+            last = if what == 0 { last - n - 1 } else { last + n + 1 }
+            if last < 0 { last += wrap }
+            if last >= wrap { last -= wrap }
+            n = if last > now { last - wrap } else { last }
+        }
+        let number: i32 = if h.field == 0 { n } else { n >> 1 }
+        let field: u8 = if h.field == 0 { 0 } else if n & 1 == 1 { h.field } else { 3 - h.field }
+        let which: u8 = if field == 0 { 3 } else { field }
+        let found: Option<Ref> = .None
+        for c in cards {
+            if long && c.long_refs & which == which && c.long == number { found = .Some(c.ref(field, true)) }
+            if !long && c.short & which == which && c.number == number { found = .Some(c.ref(field, false)) }
+        }
+        if at >= count { continue }
+        // One that isn't there still takes its place, and another will stand in for it.
+        let r: Ref = found ?? Ref {}
+        let rest: Vec<Ref> = []
+        for i in at..count { if r.id < 0 || list[i].id != r.id || list[i].field != r.field { rest.push(list[i]) } }
+        list.truncate(at)
+        list.push(r)
+        for x in rest { if list.len() < count { list.push(x) } }
+        while list.len() < count { list.push(Ref {}) }
+        at += 1
+    }
+}
+
+/// Any picture to refer to in place of one that's missing.
+priv fn stand_in(mut d: Decoder, list: Vec<Ref>, h: Head) -> Ref {
+    for r in list { if r.id >= 0 && (r.at == SELF || !d.frames[r.at].missing) { return r } }
+    let want: u8 = if h.field == 0 { 3 } else { h.field }
+    let best: Option<u64> = .None
+    for i in 0..d.frames.len() {
+        let f: Frame = d.frames[i]
+        if f.fields & want == want && !f.missing && f.across == d.across && f.down == d.down && (best is .None || f.id > d.frames[best ?? 0].id) { best = .Some(i) }
+    }
+    let at: u64 = match best {
+        .Some(i) => i,
+        .None => {
+            let film: Film = d.films[h.film].clone()
+            let f: Frame = new_frame(mut d, film)
+            let _ = std.slice.fill(mut f.y, 128)
+            let _ = std.slice.fill(mut f.u, 128)
+            let _ = std.slice.fill(mut f.v, 128)
+            f.fields = 3
+            f.order = d.job.now.order
+            d.frames.push(f)
+            d.frames.len() - 1
+        },
+    }
+    card(d.frames[at], at, h.number, 1 << 16).ref(h.field, false)
+}
+
+/// Fills in the blocks that never came, from the picture before.
+priv fn patch(mut j: Job, d: Decoder) {
+    let best: Option<u64> = .None
+    for i in 0..d.frames.len() {
+        let f: Frame = d.frames[i]
+        if f.fields == 3 && !f.missing && f.across == d.across && f.down == d.down && (best is .None || f.id > d.frames[best ?? 0].id) { best = .Some(i) }
+    }
+    for at in 0..j.across * j.down {
+        if j.blocks[at].slice != 0 { continue }
+        j.motion[at] = Motion {}
+        let (x, y) = if j.mixed { (at / 2 % j.across, at / 2 / j.across * 2 + at % 2) } else { (at % j.across, at / j.across) }
+        let twice: u64 = if j.head.field > 0 { 2 } else { 1 }
+        let start: u64 = if j.head.field == 2 { 1 } else { 0 }
+        for plane in 0..3u64 {
+            let size: u64 = if plane == 0 { 16 } else { 8 }
+            for r in 0..size {
+                let o: u64 = ((y * size + r) * twice + start) * j.across * size + x * size
+                let line: [u8; 16] = [128; 16]
+                if best is .Some(i) {
+                    for k in 0..size { line[k] = match plane { 0 => d.frames[i].y[o + k], 1 => d.frames[i].u[o + k], _ => d.frames[i].v[o + k] } }
+                }
+                for k in 0..size { match plane { 0 => { j.now.y[o + k] = line[k] }, 1 => { j.now.u[o + k] = line[k] }, _ => { j.now.v[o + k] = line[k] } } }
+            }
+        }
+    }
+}
+
+/// Works out what follows from how far apart in time the references are.
+@overflow(wrap)
+priv fn measure(mut j: Job) {
+    if j.head.kind != B { return }
+    j.parts.clear()
+    j.both.clear()
+    // For whole pictures or the current field, and then for blocks that are in top and in bottom fields.
+    for way in 0..(if j.mixed { 3u64 } else { 1 }) {
+        let field: u8 = if j.mixed { way.to_u8() } else { j.head.field }
+        let now: i32 = when(j.now.order, field)
+        for a in 0..32u64 {
+            let first: Ref = j.lists[if way == 0 { a } else { a >> 1 }]
+            if way > 0 { first.field = if a & 1 == 0 { field } else { 3 - field } }
+            let n: u64 = j.head.refs[0] * (if way == 0 { 1 } else { 2 })
+            let there: bool = a < n
+            j.parts.push(if there { part(j, first, 0, way, field, now) } else { 256 })
+            for k in 0..32u64 {
+                let w: i32 = 32
+                if j.head.weighing == 2 && there && k < j.head.refs[1] * (if way == 0 { 1 } else { 2 }) {
+                    let second: Ref = j.lists[32 + (if way == 0 { k } else { k >> 1 })]
+                    let f: i32 = part(j, first, k, way, field, now)
+                    w = if first.long || second.long || f >> 2 < -64 || f >> 2 > 128 || f == APART { 32 } else { f >> 2 }
+                }
+                j.both.push(w)
+            }
+        }
+    }
+}
+
+/// Stands for no movement that could be cut to size.
+priv const APART: i32 = 0x7fff
+
+priv fn when(order: [i32; 2], field: u8) -> i32 { if field == 0 { std.num.min(order[0], order[1]) } else { order[field.to_u64() - 1] } }
+
+/// How far along the current picture is between a reference and one from the second list, in 256ths.
+@overflow(wrap)
+priv fn part(j: Job, first: Ref, k: u64, way: u64, field: u8, now: i32) -> i32 {
+    let second: Ref = j.lists[32 + (if way == 0 { k } else { k >> 1 })]
+    if way > 0 { second.field = if k & 1 == 0 { field } else { 3 - field } }
+    let a: i32 = when(first.order, first.field)
+    let td: i32 = std.num.clamp(when(second.order, second.field) - a, -128, 127)
+    if td == 0 || first.long { return APART }
+    let tb: i32 = std.num.clamp(now - a, -128, 127)
+    let tx: i32 = (16384 + (td / 2).abs()) / td
+    std.num.clamp((tb * tx + 32) >> 6, -1024, 1023)
+}

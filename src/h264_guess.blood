@@ -1,0 +1,581 @@
+/// Making blocks: from the dots around them or from other pictures, and with the coefficients added.
+namespace bloodamp.h264
+
+@inline(always) @overflow(wrap)
+priv fn clip(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+/// Adds a piece of 4 by 4 to the picture, and clears its coefficients.
+@overflow(wrap)
+priv fn add_4(mut p: [u8], at: u64, stride: u64, mut c: [i32; 384], from: u64, count: u8) {
+    if count == 0 {
+        // Only the average is there.
+        let n: i32 = (c[from] + 32) >> 6
+        c[from] = 0
+        for y in 0..4u64 { let o: u64 = at + y * stride; for x in 0..4u64 { p[o + x] = clip(p[o + x].to_i32() + n) } }
+        return
+    }
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4u64 {
+        let o: u64 = from + i * 4
+        let a: i32 = c[o] + c[o + 2]
+        let b: i32 = c[o] - c[o + 2]
+        let e: i32 = (c[o + 1] >> 1) - c[o + 3]
+        let f: i32 = c[o + 1] + (c[o + 3] >> 1)
+        t[i] = a + f
+        t[4 + i] = b + e
+        t[8 + i] = b - e
+        t[12 + i] = a - f
+    }
+    for i in 0..16u64 { c[from + i] = 0 }
+    let r: [i32; 16] = [0; 16]
+    for i in 0..4u64 {
+        let a: i32 = t[i * 4] + t[i * 4 + 2] + 32
+        let b: i32 = t[i * 4] - t[i * 4 + 2] + 32
+        let e: i32 = (t[i * 4 + 1] >> 1) - t[i * 4 + 3]
+        let f: i32 = t[i * 4 + 1] + (t[i * 4 + 3] >> 1)
+        r[i] = (a + f) >> 6
+        r[4 + i] = (b + e) >> 6
+        r[8 + i] = (b - e) >> 6
+        r[12 + i] = (a - f) >> 6
+    }
+    for y in 0..4u64 { let o: u64 = at + y * stride; for x in 0..4u64 { p[o + x] = clip(p[o + x].to_i32() + r[y * 4 + x]) } }
+}
+
+/// The same for 8 by 8.
+@overflow(wrap)
+priv fn add_8(mut p: [u8], at: u64, stride: u64, mut c: [i32; 384], from: u64) {
+    let t: [i32; 64] = [0; 64]
+    for i in 0..64u64 { t[(i & 7) * 8 + (i >> 3)] = c[from + i]; c[from + i] = 0 }
+    let t: [i32; 64] = half_8(t)
+    let u: [i32; 64] = [0; 64]
+    for i in 0..64u64 { u[(i & 7) * 8 + (i >> 3)] = t[i] }
+    let t: [i32; 64] = half_8(u)
+    for y in 0..8u64 { let o: u64 = at + y * stride; for x in 0..8u64 { p[o + x] = clip(p[o + x].to_i32() + ((t[y * 8 + x] + 32) >> 6)) } }
+}
+
+/// Turns eight columns at a time from waves into steps.
+@inline(always) @overflow(wrap)
+priv fn half_8(t: [i32; 64]) -> [i32; 64] {
+    let one: simd<i32, 8> = std.simd.i32x8.splat(1)
+    let two: simd<i32, 8> = std.simd.i32x8.splat(2)
+    let s0: simd<i32, 8> = std.simd.i32x8.load_slice(t, 0)
+    let s1: simd<i32, 8> = std.simd.i32x8.load_slice(t, 8)
+    let s2: simd<i32, 8> = std.simd.i32x8.load_slice(t, 16)
+    let s3: simd<i32, 8> = std.simd.i32x8.load_slice(t, 24)
+    let s4: simd<i32, 8> = std.simd.i32x8.load_slice(t, 32)
+    let s5: simd<i32, 8> = std.simd.i32x8.load_slice(t, 40)
+    let s6: simd<i32, 8> = std.simd.i32x8.load_slice(t, 48)
+    let s7: simd<i32, 8> = std.simd.i32x8.load_slice(t, 56)
+    let a0: simd<i32, 8> = s0 + s4
+    let a1: simd<i32, 8> = s5 - s3 - s7 - (s7 >> one)
+    let a2: simd<i32, 8> = s0 - s4
+    let a3: simd<i32, 8> = s1 + s7 - s3 - (s3 >> one)
+    let a4: simd<i32, 8> = (s2 >> one) - s6
+    let a5: simd<i32, 8> = s7 - s1 + s5 + (s5 >> one)
+    let a6: simd<i32, 8> = s2 + (s6 >> one)
+    let a7: simd<i32, 8> = s3 + s5 + s1 + (s1 >> one)
+    let b0: simd<i32, 8> = a0 + a6
+    let b1: simd<i32, 8> = a1 + (a7 >> two)
+    let b2: simd<i32, 8> = a2 + a4
+    let b3: simd<i32, 8> = a3 + (a5 >> two)
+    let b4: simd<i32, 8> = a2 - a4
+    let b5: simd<i32, 8> = (a3 >> two) - a5
+    let b6: simd<i32, 8> = a0 - a6
+    let b7: simd<i32, 8> = a7 - (a1 >> two)
+    let out: [i32; 64] = [0; 64]
+    std.simd.i32x8.store_slice(b0 + b7, mut out, 0)
+    std.simd.i32x8.store_slice(b2 + b5, mut out, 8)
+    std.simd.i32x8.store_slice(b4 + b3, mut out, 16)
+    std.simd.i32x8.store_slice(b6 + b1, mut out, 24)
+    std.simd.i32x8.store_slice(b6 - b1, mut out, 32)
+    std.simd.i32x8.store_slice(b4 - b3, mut out, 40)
+    std.simd.i32x8.store_slice(b2 - b5, mut out, 48)
+    std.simd.i32x8.store_slice(b0 - b7, mut out, 56)
+    out
+}
+
+/// Adds everything there is to a block that was guessed from other pictures.
+@overflow(wrap)
+priv fn correct(mut j: Job) {
+    let me: Block = j.me
+    if me.pattern & 15 != 0 {
+        for q in 0..4u64 {
+            if me.pattern >> q.to_u8() & 1 == 0 { continue }
+            let corner: u64 = (q & 1) * 2 + (q >> 1) * 8
+            if me.big { add_8(mut j.now.y, j.luma + (corner >> 2) * 4 * j.stride + (corner & 3) * 4, j.stride, mut j.coefficients, q * 64); continue }
+            for i in PIECES {
+                let b: u64 = corner + i
+                if me.lit[b] > 0 { add_4(mut j.now.y, j.luma + (b >> 2) * 4 * j.stride + (b & 3) * 4, j.stride, mut j.coefficients, b * 16, me.lit[b]) }
+            }
+        }
+    }
+    correct_colour(mut j)
+}
+
+@overflow(wrap)
+priv fn correct_colour(mut j: Job) {
+    if j.me.pattern >> 4 == 0 { return }
+    let half: u64 = j.stride / 2
+    for i in 0..4u64 {
+        let o: u64 = j.chroma + (i >> 1) * 4 * half + (i & 1) * 4
+        if j.me.lit[16 + i] > 0 || j.coefficients[256 + i * 16] != 0 { add_4(mut j.now.u, o, half, mut j.coefficients, 256 + i * 16, j.me.lit[16 + i]) }
+        if j.me.lit[20 + i] > 0 || j.coefficients[320 + i * 16] != 0 { add_4(mut j.now.v, o, half, mut j.coefficients, 320 + i * 16, j.me.lit[20 + i]) }
+    }
+}
+
+/// Whether the dots of another block may be used to guess this one.
+@inline(always)
+priv fn usable(j: Job, m: u64, strict: bool) -> bool { m != NONE && !(strict && j.blocks[m].kind == INTER) }
+
+/// Makes a block out of what's around it.
+@overflow(wrap)
+priv fn guess_inside(mut j: Job, strict: bool, grey: bool) {
+    let up: bool = usable(j, j.up, strict)
+    let corner: bool = usable(j, j.up_left, strict)
+    let right: bool = usable(j, j.up_right, strict)
+    // To the left, each half can be another block, or every other row.
+    let lefts: [bool; 2] = [usable(j, j.lefts[0], strict), usable(j, j.lefts[2], strict)]
+    if j.crossed && !j.field && strict {
+        let pair: u64 = j.lefts[0] & 0xffff_ffff_ffff_fffe
+        lefts = [usable(j, pair, strict) && usable(j, pair + 1, strict); 2]
+    }
+    let me: Block = j.me
+    let stride: u64 = j.stride
+    if me.kind == INTRA_16 {
+        guess_whole(mut j.now.y, j.luma, stride, j.way, lefts[0] && lefts[1], up, corner)
+        for b in 0..16u64 {
+            if me.lit[b] > 0 || me.level & 1 == 1 && j.coefficients[b * 16] != 0 { add_4(mut j.now.y, j.luma + (b >> 2) * 4 * stride + (b & 3) * 4, stride, mut j.coefficients, b * 16, me.lit[b]) }
+        }
+    } else if me.kind == INTRA_8 {
+        for q in 0..4u64 {
+            let x: u64 = q & 1
+            let y: u64 = q >> 1
+            let o: u64 = j.luma + y * 8 * stride + x * 8
+            let a: bool = x == 1 || lefts[y]
+            let b: bool = y == 1 || up
+            let c: bool = if q == 0 { corner } else if q == 1 { up } else if q == 2 { lefts[0] } else { true }
+            let e: bool = if q == 0 { up } else if q == 1 { right } else { q == 2 }
+            guess_8(mut j.now.y, o, stride, me.ways[x * 2 + y * 8], a, b, c, e)
+            if me.pattern >> q.to_u8() & 1 == 1 { add_8(mut j.now.y, o, stride, mut j.coefficients, q * 64) }
+        }
+    } else {
+        for i in 0..16u64 {
+            let b: u64 = ORDER[i].to_u64()
+            let x: u64 = b & 3
+            let y: u64 = b >> 2
+            let o: u64 = j.luma + y * 4 * stride + x * 4
+            let a: bool = x > 0 || lefts[y >> 1]
+            let c: bool = if x > 0 { y > 0 || up } else if y > 0 { lefts[(y - 1) >> 1] } else { corner }
+            let e: bool = if y == 0 { if x < 3 { up } else { right } } else { x & 1 == 0 || x == 1 && y == 2 }
+            guess_4(mut j.now.y, o, stride, me.ways[b], a, y > 0 || up, c, e)
+            if me.lit[b] > 0 { add_4(mut j.now.y, o, stride, mut j.coefficients, b * 16, me.lit[b]) }
+        }
+    }
+    if grey { return }
+    guess_colour(mut j.now.u, j.chroma, stride / 2, me.colour_way, lefts, up, corner)
+    guess_colour(mut j.now.v, j.chroma, stride / 2, me.colour_way, lefts, up, corner)
+    correct_colour(mut j)
+}
+
+/// Fills a block with rows or columns.
+@inline(always) @overflow(wrap)
+priv fn fill(mut p: [u8], at: u64, stride: u64, size: u64, x: u8) { for r in 0..size { let o: u64 = at + r * stride; let _ = std.slice.fill(mut p[o..o + size], x) } }
+
+@overflow(wrap)
+priv fn guess_whole(mut p: [u8], at: u64, stride: u64, way: u8, left: bool, up: bool, corner: bool) {
+    // Damaged files can ask for what's not there.
+    let way: u8 = if way == 0 && !up || way == 1 && !left || way == 3 && !(up && left && corner) { 2 } else { way }
+    if way == 0 {
+        let row: [u8; 16] = [0; 16]
+        for x in 0..16u64 { row[x] = p[at - stride + x] }
+        for r in 0..16u64 { let _ = std.slice.copy_bytes(mut p[at + r * stride..at + r * stride + 16], row) }
+        return
+    }
+    if way == 1 { for r in 0..16u64 { let o: u64 = at + r * stride; let x: u8 = p[o - 1]; let _ = std.slice.fill(mut p[o..o + 16], x) }; return }
+    if way == 2 {
+        let sum: u32 = 0
+        if up { for x in 0..16u64 { sum += p[at - stride + x].to_u32() } }
+        if left { for r in 0..16u64 { sum += p[at + r * stride - 1].to_u32() } }
+        fill(mut p, at, stride, 16, (if up && left { (sum + 16) >> 5 } else if up || left { (sum + 8) >> 4 } else { 128 }).to_u8())
+        return
+    }
+    slope(mut p, at, stride, 16)
+}
+
+/// A slope that fits the dots above and to the left.
+@overflow(wrap)
+priv fn slope(mut p: [u8], at: u64, stride: u64, size: u64) {
+    let half: u64 = size / 2
+    let h: i32 = 0
+    let v: i32 = 0
+    let top: u64 = at - stride
+    for i in 1..half + 1 {
+        h += i.to_i32() * (p[top + half - 1 + i].to_i32() - p[top + half - 1 - i].to_i32())
+        v += i.to_i32() * (p[at + (half - 1 + i) * stride - 1].to_i32() - p[at + (half - 1) * stride - i * stride - 1].to_i32())
+    }
+    let b: i32 = if size == 16 { (5 * h + 32) >> 6 } else { (34 * h + 32) >> 6 }
+    let c: i32 = if size == 16 { (5 * v + 32) >> 6 } else { (34 * v + 32) >> 6 }
+    let a: i32 = 16 * (p[at + (size - 1) * stride - 1].to_i32() + p[top + size - 1].to_i32())
+    let back: i32 = half.to_i32() - 1
+    for r in 0..size {
+        let n: i32 = a + c * (r.to_i32() - back) - b * back + 16
+        let o: u64 = at + r * stride
+        for x in 0..size { p[o + x] = clip(n >> 5); n += b }
+    }
+}
+
+@overflow(wrap)
+priv fn guess_colour(mut p: [u8], at: u64, stride: u64, way: u8, lefts: [bool; 2], up: bool, corner: bool) {
+    let left: bool = lefts[0] && lefts[1]
+    let way: u8 = if way == 2 && !up || way == 1 && !left || way == 3 && !(up && left && corner) { 0 } else { way }
+    if way == 2 {
+        let row: [u8; 8] = [0; 8]
+        for x in 0..8u64 { row[x] = p[at - stride + x] }
+        for r in 0..8u64 { let _ = std.slice.copy_bytes(mut p[at + r * stride..at + r * stride + 8], row) }
+        return
+    }
+    if way == 1 { for r in 0..8u64 { let o: u64 = at + r * stride; let x: u8 = p[o - 1]; let _ = std.slice.fill(mut p[o..o + 8], x) }; return }
+    if way == 3 { slope(mut p, at, stride, 8); return }
+    let above: [u32; 2] = [0; 2]
+    let beside: [u32; 2] = [0; 2]
+    if up { for x in 0..8u64 { above[x >> 2] += p[at - stride + x].to_u32() } }
+    for r in 0..8u64 { if lefts[r >> 2] { beside[r >> 2] += p[at + r * stride - 1].to_u32() } }
+    for i in 0..4u64 {
+        let x: u64 = i & 1
+        let y: u64 = i >> 1
+        let sides: bool = lefts[y]
+        let n: u32 = if x == y { if up && sides { (above[x] + beside[y] + 4) >> 3 } else if up { (above[x] + 2) >> 2 } else if sides { (beside[y] + 2) >> 2 } else { 128 } }
+            else if x == 1 { if up { (above[1] + 2) >> 2 } else if sides { (beside[0] + 2) >> 2 } else { 128 } }
+            else if sides { (beside[1] + 2) >> 2 } else if up { (above[0] + 2) >> 2 } else { 128 }
+        fill(mut p, at + y * 4 * stride + x * 4, stride, 4, n.to_u8())
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn two(e: [i32; 28], i: u64) -> u8 { ((e[i] + e[i + 1] + 1) >> 1).to_u8() }
+@inline(always) @overflow(wrap)
+priv fn three(e: [i32; 28], i: u64) -> u8 { ((e[i - 1] + e[i] * 2 + e[i + 1] + 2) >> 2).to_u8() }
+
+/// Guesses 4 by 4 dots from those to the left, above, in the corner between, and further along the top.
+@overflow(wrap)
+priv fn guess_4(mut p: [u8], at: u64, stride: u64, way: u8, left: bool, up: bool, corner: bool, right: bool) {
+    // From the lowest on the left, up over the corner at 4, to the eighth along the top. One more at each end
+    // makes the last ones count again.
+    let e: [i32; 28] = [128; 28]
+    if left { for i in 0..4u64 { e[4 - i] = p[at + i * stride - 1].to_i32() } }
+    if corner { e[5] = p[at - stride - 1].to_i32() }
+    if up { for i in 0..4u64 { e[6 + i] = p[at - stride + i].to_i32() }; for i in 0..4u64 { e[10 + i] = if right { p[at - stride + 4 + i].to_i32() } else { e[9] } } }
+    e[14] = e[13]
+    e[0] = e[1]
+    bend(mut p, at, stride, 4, way, left, up, e, 5)
+}
+
+/// The nine ways to go on from the dots around a piece: `e[c]` is the corner, before it the left ones upwards
+/// and after it the ones above.
+@overflow(wrap)
+priv fn bend(mut p: [u8], at: u64, stride: u64, n: u64, way: u8, left: bool, up: bool, e: [i32; 28], c: u64) {
+    match way {
+        0 => for y in 0..n { for x in 0..n { p[at + y * stride + x] = e[c + 1 + x].to_u8() } },
+        1 => for y in 0..n { for x in 0..n { p[at + y * stride + x] = e[c - 1 - y].to_u8() } },
+        3 => for y in 0..n { for x in 0..n { p[at + y * stride + x] = three(e, c + 2 + x + y) } },
+        4 => for y in 0..n { for x in 0..n { p[at + y * stride + x] = three(e, c + x - y) } },
+        5 => for y in 0..n { for x in 0..n {
+            let back: u64 = y >> 1
+            p[at + y * stride + x] = if x < back { three(e, c + 1 + 2 * x - y) } else if y & 1 == 0 { two(e, c + x - back) } else { three(e, c + x - back) }
+        } },
+        6 => for y in 0..n { for x in 0..n {
+            let back: u64 = x >> 1
+            p[at + y * stride + x] = if y < back { three(e, c + x - 2 * y - 1) } else if x & 1 == 0 { two(e, c - 1 - (y - back)) } else { three(e, c - (y - back)) }
+        } },
+        7 => for y in 0..n { for x in 0..n { let k: u64 = c + 1 + x + (y >> 1); p[at + y * stride + x] = if y & 1 == 0 { two(e, k) } else { three(e, k + 1) } } },
+        8 => for y in 0..n { for x in 0..n {
+            let k: u64 = x + 2 * y
+            let last: u64 = 2 * n - 3
+            p[at + y * stride + x] = if k > last { e[1].to_u8() } else if k == last { ((e[2] + 3 * e[1] + 2) >> 2).to_u8() }
+                else if k & 1 == 0 { two(e, c - 2 - (k >> 1)) } else { three(e, c - 2 - (k >> 1)) }
+        } },
+        _ => {
+            let sum: i32 = 0
+            if up { for i in 0..n { sum += e[c + 1 + i] } }
+            if left { for i in 0..n { sum += e[c - 1 - i] } }
+            let shift: i32 = if n == 4 { 2 } else { 3 }
+            fill(mut p, at, stride, n, (if up && left { (sum + (1 << shift)) >> (shift + 1) } else if up || left { (sum + (1 << (shift - 1))) >> shift } else { 128 }).to_u8())
+        },
+    }
+}
+
+/// Guesses 8 by 8 dots, from a smoother version of what's around.
+@overflow(wrap)
+priv fn guess_8(mut p: [u8], at: u64, stride: u64, way: u8, left: bool, up: bool, corner: bool, right: bool) {
+    let r: [i32; 28] = [128; 28]
+    let c: u64 = 9
+    if left { for i in 0..8u64 { r[c - 1 - i] = p[at + i * stride - 1].to_i32() } }
+    if corner { r[c] = p[at - stride - 1].to_i32() }
+    if up { for i in 0..8u64 { r[c + 1 + i] = p[at - stride + i].to_i32() }; for i in 0..8u64 { r[c + 9 + i] = if right { p[at - stride + 8 + i].to_i32() } else { r[c + 8] } } }
+    let e: [i32; 28] = r
+    if up {
+        let first: i32 = if corner { r[c] } else { r[c + 1] }
+        e[c + 1] = (first + 2 * r[c + 1] + r[c + 2] + 2) >> 2
+        for i in 1..15u64 { e[c + 1 + i] = (r[c + i] + 2 * r[c + 1 + i] + r[c + 2 + i] + 2) >> 2 }
+        e[c + 16] = (r[c + 15] + 3 * r[c + 16] + 2) >> 2
+    }
+    if corner {
+        e[c] = if up && left { (r[c - 1] + 2 * r[c] + r[c + 1] + 2) >> 2 } else if up { (3 * r[c] + r[c + 1] + 2) >> 2 } else if left { (3 * r[c] + r[c - 1] + 2) >> 2 } else { r[c] }
+    }
+    if left {
+        let first: i32 = if corner { r[c] } else { r[c - 1] }
+        e[c - 1] = (first + 2 * r[c - 1] + r[c - 2] + 2) >> 2
+        for i in 1..7u64 { e[c - 1 - i] = (r[c - i] + 2 * r[c - 1 - i] + r[c - 2 - i] + 2) >> 2 }
+        e[c - 8] = (r[c - 7] + 3 * r[c - 8] + 2) >> 2
+    }
+    e[c + 17] = e[c + 16]
+    e[0] = e[1]
+    bend(mut p, at, stride, 8, way, left, up, e, c)
+}
+
+/// Makes a block out of other pictures, by how it moves.
+@overflow(wrap)
+priv fn shift_block(mut j: Job, d: Decoder) {
+    if j.me.whole { shift_part(mut j, d, 0, 0, 16); return }
+    let m: [Vector; 32] = j.shift.moves
+    let n: [i8; 8] = j.shift.refs
+    for q in 0..4u64 {
+        let x: u64 = (q & 1) * 2
+        let y: u64 = (q >> 1) * 2
+        let i: u64 = y * 4 + x
+        let k: u64 = 16 + i
+        let same: bool = m[i] == m[i + 1] && m[i] == m[i + 4] && m[i] == m[i + 5] && (n[4 + q] < 0 || m[k] == m[k + 1] && m[k] == m[k + 4] && m[k] == m[k + 5])
+        if same { shift_part(mut j, d, x, y, 8); continue }
+        for b in 0..2u64 { for a in 0..2u64 { shift_part(mut j, d, x + a, y + b, 4) } }
+    }
+}
+
+/// Makes a square out of one picture or the mean of two.
+@overflow(wrap)
+priv fn shift_part(mut j: Job, d: Decoder, x: u64, y: u64, size: u64) {
+    let q: u64 = (y >> 1) * 2 + (x >> 1)
+    let i: u64 = y * 4 + x
+    let first: i8 = j.shift.refs[q]
+    let second: i8 = j.shift.refs[4 + q]
+    let grey: bool = d.films[j.head.film].grey
+    if first >= 0 { let v: Vector = j.shift.moves[i]; fetch(mut j, d, 0, first.to_u64(), v, x, y, size, false, grey) }
+    if second >= 0 { let v: Vector = j.shift.moves[16 + i]; fetch(mut j, d, 1, second.to_u64(), v, x, y, size, first >= 0, grey) }
+    let o: u64 = y * 64 + x * 4
+    let c: u64 = y * 16 + x * 2
+    let half: u64 = size / 2
+    let cut: u64 = if j.mixed && j.field { 1 } else { 0 }
+    if first >= 0 && second >= 0 {
+        if j.head.weighing == 0 {
+            mean(mut j.guess, j.other, o, 16, size)
+            if !grey { mean(mut j.guess, j.other, 256 + c, 8, half); mean(mut j.guess, j.other, 320 + c, 8, half) }
+            return
+        }
+        if j.head.weighing == 2 {
+            let way: u64 = if cut == 1 { if j.low { 2 } else { 1 } } else { 0 }
+            let w: i32 = j.both[(way * 32 + first.to_u64()) * 32 + second.to_u64()]
+            weigh_both(mut j.guess, j.other, o, 16, size, 64 - w, w, 0, 5)
+            if !grey { weigh_both(mut j.guess, j.other, 256 + c, 8, half, 64 - w, w, 0, 5); weigh_both(mut j.guess, j.other, 320 + c, 8, half, 64 - w, w, 0, 5) }
+            return
+        }
+        let a: Weight = j.weights[(first.to_u64() >> cut) & 31]
+        let b: Weight = j.weights[32 + ((second.to_u64() >> cut) & 31)]
+        for p in 0..(if grey { 1u64 } else { 3 }) {
+            let (at, stride, n) = if p == 0 { (o, 16u64, size) } else { (192 + p * 64 + c, 8u64, half) }
+            weigh_both(mut j.guess, j.other, at, stride, n, a.by[p], b.by[p], (a.plus[p] + b.plus[p] + 1) >> 1, j.head.scale_bits[if p == 0 { 0u64 } else { 1 }].to_i32())
+        }
+        return
+    }
+    if j.head.weighing != 1 { return }
+    let w: Weight = if first >= 0 { j.weights[(first.to_u64() >> cut) & 31] } else { j.weights[32 + ((second.to_u64() >> cut) & 31)] }
+    if !w.on { return }
+    for p in 0..(if grey { 1u64 } else { 3 }) {
+        let (at, stride, n) = if p == 0 { (o, 16u64, size) } else { (192 + p * 64 + c, 8u64, half) }
+        weigh_one(mut j.guess, at, stride, n, w.by[p], w.plus[p], j.head.scale_bits[if p == 0 { 0u64 } else { 1 }].to_i32())
+    }
+}
+
+/// Copies what's in another picture, at most between its dots.
+@overflow(wrap)
+priv fn fetch(mut j: Job, d: Decoder, list: u64, r: u64, v: Vector, x: u64, y: u64, size: u64, aside: bool, grey: bool) {
+    let f: Ref = refer(j, list, r)
+    let twice: u64 = if f.field > 0 { 2 } else { 1 }
+    let start: u64 = if f.field == 2 { 1 } else { 0 }
+    let wide: u64 = j.across * 16
+    // Where the block is, in the picture or field that it's taken from.
+    let top: u64 = if j.mixed { let pair: u64 = j.at / 2 / j.across; if j.field { pair * 16 } else { pair * 32 + (if j.low { 16 } else { 0 }) } } else { j.at / j.across * 16 }
+    let high: u64 = if j.mixed && j.field { j.down * 8 } else { j.down * 16 }
+    let px: i64 = (j.x * 16 + x * 4).to_i64() + (v.x >> 2).to_i64()
+    let py: i64 = (top + y * 4).to_i64() + (v.y >> 2).to_i64()
+    // Fields are half a row apart, which matters for colour.
+    let vy: i64 = v.y.to_i64()
+    if f.field > 0 {
+        let own: u8 = if j.head.field > 0 { j.head.field } else if j.low { 2 } else { 1 }
+        if own != f.field { vy += if own == 2 { 2 } else { -2 } }
+    }
+    let cx: i64 = (j.x * 8 + x * 2).to_i64() + (v.x >> 3).to_i64()
+    let cy: i64 = (top / 2 + y * 2).to_i64() + (vy >> 3)
+    let fx: i16 = v.x & 7
+    let fy: i16 = (vy & 7).to_i16()
+    let s: Source = Source { stride: wide * twice, start: start * wide, w: wide, h: high }
+    let c: Source = Source { stride: wide / 2 * twice, start: start * wide / 2, w: wide / 2, h: high / 2 }
+    let o: u64 = y * 64 + x * 4
+    let q: u64 = 256 + y * 16 + x * 2
+    if f.at == SELF {
+        if aside {
+            shift_luma(mut j.other, o, j.now.y, s, px, py, size, (v.x & 3).to_u64(), (v.y & 3).to_u64())
+            if !grey { shift_colour(mut j.other, q, j.now.u, c, cx, cy, size / 2, fx, fy); shift_colour(mut j.other, q + 64, j.now.v, c, cx, cy, size / 2, fx, fy) }
+        } else {
+            shift_luma(mut j.guess, o, j.now.y, s, px, py, size, (v.x & 3).to_u64(), (v.y & 3).to_u64())
+            if !grey { shift_colour(mut j.guess, q, j.now.u, c, cx, cy, size / 2, fx, fy); shift_colour(mut j.guess, q + 64, j.now.v, c, cx, cy, size / 2, fx, fy) }
+        }
+        return
+    }
+    if aside {
+        shift_luma(mut j.other, o, d.frames[f.at].y, s, px, py, size, (v.x & 3).to_u64(), (v.y & 3).to_u64())
+        if !grey { shift_colour(mut j.other, q, d.frames[f.at].u, c, cx, cy, size / 2, fx, fy); shift_colour(mut j.other, q + 64, d.frames[f.at].v, c, cx, cy, size / 2, fx, fy) }
+    } else {
+        shift_luma(mut j.guess, o, d.frames[f.at].y, s, px, py, size, (v.x & 3).to_u64(), (v.y & 3).to_u64())
+        if !grey { shift_colour(mut j.guess, q, d.frames[f.at].u, c, cx, cy, size / 2, fx, fy); shift_colour(mut j.guess, q + 64, d.frames[f.at].v, c, cx, cy, size / 2, fx, fy) }
+    }
+}
+
+/// How a picture, or a field of one, lies in memory.
+@derive(Copy)
+priv struct Source { stride: u64, start: u64, w: u64, h: u64 }
+
+/// A copy of a part that's partly outside, where the outermost dots go on forever.
+@cold @overflow(wrap)
+priv fn stretch(p: [u8], s: Source, x: i64, y: i64, w: u64, h: u64) -> [u8; 1024] {
+    let out: [u8; 1024] = [0; 1024]
+    for r in 0..h {
+        let line: u64 = s.start + std.num.clamp(y + r.to_i64(), 0, s.h.to_i64() - 1).to_u64() * s.stride
+        for i in 0..w { out[r * 32 + i] = p[line + std.num.clamp(x + i.to_i64(), 0, s.w.to_i64() - 1).to_u64()] }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn shift_luma(mut to: [u8; 384], at: u64, p: [u8], s: Source, x: i64, y: i64, size: u64, fx: u64, fy: u64) {
+    let n: i64 = size.to_i64()
+    if x < 2 || y < 2 || x + n + 3 > s.w.to_i64() || y + n + 3 > s.h.to_i64() {
+        let part: [u8; 1024] = stretch(p, s, x - 2, y - 2, size + 5, size + 5)
+        shift_inside(mut to, at, part, 66, 32, size, fx, fy)
+        return
+    }
+    shift_inside(mut to, at, p, s.start + y.to_u64() * s.stride + x.to_u64(), s.stride, size, fx, fy)
+}
+
+@inline(always) @overflow(wrap)
+priv fn wide(p: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load(p, at)) }
+
+/// Halfway between two dots, by three on either side that are `step` apart, times 32.
+@inline(always) @overflow(wrap)
+priv fn six(p: [u8], at: u64, step: u64) -> simd<i16, 16> {
+    let a: simd<i16, 16> = wide(p, at - 2 * step) + wide(p, at + 3 * step)
+    let b: simd<i16, 16> = wide(p, at - step) + wide(p, at + 2 * step)
+    let c: simd<i16, 16> = wide(p, at) + wide(p, at + step)
+    a - b * std.simd.i16x16.splat(5) + c * std.simd.i16x16.splat(20)
+}
+
+@inline(always) @overflow(wrap)
+priv fn half(p: [u8], at: u64, step: u64) -> simd<u8, 16> { bloodamp.dots.narrow((six(p, at, step) + std.simd.i16x16.splat(16)) >> std.simd.i16x16.splat(5)) }
+
+@overflow(wrap)
+priv fn shift_inside(mut to: [u8; 384], at: u64, p: [u8], o: u64, stride: u64, size: u64, fx: u64, fy: u64) {
+    if fx == 0 && fy == 0 { for r in 0..size { bloodamp.dots.save(mut to, at + r * 16, std.simd.u8x16.load(p, o + r * stride), size) }; return }
+    if fy == 0 {
+        for r in 0..size {
+            let s: u64 = o + r * stride
+            let b: simd<u8, 16> = half(p, s, 1)
+            bloodamp.dots.save(mut to, at + r * 16, if fx == 2 { b } else { bloodamp.dots.between(b, std.simd.u8x16.load(p, s + fx / 2)) }, size)
+        }
+        return
+    }
+    if fx == 0 {
+        for r in 0..size {
+            let s: u64 = o + r * stride
+            let b: simd<u8, 16> = half(p, s, stride)
+            bloodamp.dots.save(mut to, at + r * 16, if fy == 2 { b } else { bloodamp.dots.between(b, std.simd.u8x16.load(p, s + fy / 2 * stride)) }, size)
+        }
+        return
+    }
+    if fx != 2 && fy != 2 {
+        for r in 0..size {
+            let s: u64 = o + r * stride
+            bloodamp.dots.save(mut to, at + r * 16, bloodamp.dots.between(half(p, s + fy / 2 * stride, 1), half(p, s + fx / 2, stride)), size)
+        }
+        return
+    }
+    // Halfway between dots both ways.
+    let rows: [i16; 336] = [0; 336]
+    for r in 0..size + 5 { std.simd.i16x16.store_slice(six(p, o + r * stride - 2 * stride, 1), mut rows, r * 16) }
+    for r in 0..size {
+        let a: simd<i16, 16> = std.simd.i16x16.load_slice(rows, r * 16) + std.simd.i16x16.load_slice(rows, r * 16 + 80)
+        let b: simd<i16, 16> = std.simd.i16x16.load_slice(rows, r * 16 + 16) + std.simd.i16x16.load_slice(rows, r * 16 + 64)
+        let c: simd<i16, 16> = std.simd.i16x16.load_slice(rows, r * 16 + 32) + std.simd.i16x16.load_slice(rows, r * 16 + 48)
+        let two: simd<i16, 16> = std.simd.i16x16.splat(2)
+        // a - 5b + 20c without ever getting too large.
+        let x: simd<i16, 16> = (std.simd.i16x16.sat_add(((a - b) >> two) - b, c) >> two) + c
+        let m: simd<u8, 16> = bloodamp.dots.narrow((x + std.simd.i16x16.splat(32)) >> std.simd.i16x16.splat(6))
+        if fx != 2 { m = bloodamp.dots.between(m, half(p, o + r * stride + fx / 2, stride)) }
+        else if fy != 2 { m = bloodamp.dots.between(m, half(p, o + (r + fy / 2) * stride, 1)) }
+        bloodamp.dots.save(mut to, at + r * 16, m, size)
+    }
+}
+
+@overflow(wrap)
+priv fn shift_colour(mut to: [u8; 384], at: u64, p: [u8], s: Source, x: i64, y: i64, size: u64, fx: i16, fy: i16) {
+    let n: i64 = size.to_i64()
+    if x < 0 || y < 0 || x + n + 1 > s.w.to_i64() || y + n + 1 > s.h.to_i64() {
+        let part: [u8; 1024] = stretch(p, s, x, y, size + 1, size + 1)
+        blend(mut to, at, part, 0, 32, size, fx, fy)
+        return
+    }
+    blend(mut to, at, p, s.start + y.to_u64() * s.stride + x.to_u64(), s.stride, size, fx, fy)
+}
+
+@overflow(wrap)
+priv fn blend(mut to: [u8; 384], at: u64, p: [u8], o: u64, stride: u64, size: u64, fx: i16, fy: i16) {
+    if fx == 0 && fy == 0 { for r in 0..size { bloodamp.dots.save(mut to, at + r * 8, std.simd.u8x16.load(p, o + r * stride), size) }; return }
+    let a: simd<i16, 16> = std.simd.i16x16.splat((8 - fx) * (8 - fy))
+    let b: simd<i16, 16> = std.simd.i16x16.splat(fx * (8 - fy))
+    let c: simd<i16, 16> = std.simd.i16x16.splat((8 - fx) * fy)
+    let e: simd<i16, 16> = std.simd.i16x16.splat(fx * fy)
+    for r in 0..size {
+        let s: u64 = o + r * stride
+        let x: simd<i16, 16> = wide(p, s) * a + wide(p, s + 1) * b + wide(p, s + stride) * c + wide(p, s + stride + 1) * e
+        bloodamp.dots.save(mut to, at + r * 8, bloodamp.dots.narrow((x + std.simd.i16x16.splat(32)) >> std.simd.i16x16.splat(6)), size)
+    }
+}
+
+@overflow(wrap)
+priv fn mean(mut a: [u8; 384], b: [u8; 384], at: u64, stride: u64, size: u64) {
+    for r in 0..size {
+        let o: u64 = at + r * stride
+        if size == 16 { std.simd.u8x16.store(bloodamp.dots.between(std.simd.u8x16.load(a, o), std.simd.u8x16.load(b, o)), mut a, o) }
+        else { for x in 0..size { a[o + x] = ((a[o + x].to_u32() + b[o + x].to_u32() + 1) >> 1).to_u8() } }
+    }
+}
+
+@overflow(wrap)
+priv fn weigh_both(mut a: [u8; 384], b: [u8; 384], at: u64, stride: u64, size: u64, wa: i32, wb: i32, plus: i32, bits: i32) {
+    for r in 0..size { let o: u64 = at + r * stride; for x in 0..size { a[o + x] = clip(((a[o + x].to_i32() * wa + b[o + x].to_i32() * wb + (1 << bits)) >> (bits + 1)) + plus) } }
+}
+
+@overflow(wrap)
+priv fn weigh_one(mut a: [u8; 384], at: u64, stride: u64, size: u64, by: i32, plus: i32, bits: i32) {
+    let round: i32 = if bits > 0 { 1 << (bits - 1) } else { 0 }
+    for r in 0..size { let o: u64 = at + r * stride; for x in 0..size { a[o + x] = clip(((a[o + x].to_i32() * by + round) >> bits) + plus) } }
+}
+
+/// Puts the guess into the picture.
+@overflow(wrap)
+priv fn put_block(mut j: Job, grey: bool) {
+    for r in 0..16u64 { std.simd.u8x16.store(std.simd.u8x16.load(j.guess, r * 16), mut j.now.y, j.luma + r * j.stride) }
+    if grey { return }
+    let half: u64 = j.stride / 2
+    for r in 0..8u64 {
+        std.bytes.store_u64_le_slice(mut j.now.u, j.chroma + r * half, std.bytes.load_u64_le(j.guess, 256 + r * 8))
+        std.bytes.store_u64_le_slice(mut j.now.v, j.chroma + r * half, std.bytes.load_u64_le(j.guess, 320 + r * 8))
+    }
+}

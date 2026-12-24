@@ -1,0 +1,824 @@
+/// H.264 video, as Recommendation ITU-T H.264 describes it: packets in, pictures out.
+///
+/// A picture is made of blocks of 16 by 16 dots, each guessed from its surroundings or from other pictures,
+/// even later ones, and then corrected. When all are done, the seams between them are smoothed. Pictures
+/// come in the order they're needed in, so they wait here until it's their turn to be shown.
+namespace bloodamp.h264
+
+/// A movement in quarters of a dot.
+@derive(Copy, Eq)
+priv struct Vector { x: i16 = 0, y: i16 = 0 }
+priv const STILL: Vector = Vector { x: 0, y: 0 }
+
+/// How a block moved. The first half of each list is for the first list of pictures, the rest for the second.
+@derive(Copy)
+priv struct Motion {
+    moves: [Vector; 32] = [STILL; 32],
+    /// For each quarter: which picture in the list, or -1 for none, and which that really was.
+    refs: [i8; 8] = [-1; 8],
+    pics: [i32; 8] = [-1; 8],
+    field: bool = false,
+}
+
+// How a block is guessed.
+priv const INTER: u8 = 0
+priv const INTRA_4: u8 = 1
+priv const INTRA_8: u8 = 2
+priv const INTRA_16: u8 = 3
+priv const PCM: u8 = 4
+
+/// What later blocks, and the smoothing, need to know about one.
+@derive(Copy)
+priv struct Block {
+    /// The slice it's in, counted from 1, or 0 if it's still missing.
+    slice: u32 = 0,
+    kind: u8 = INTER,
+    qp: u8 = 0,
+    /// Which quarters have coefficients, and 16 or 32 for those in colour.
+    pattern: u8 = 0,
+    /// Whether the averages had coefficients: 1 for brightness, 2 and 4 for colour, and 8 and 16 if so here.
+    level: u8 = 0,
+    /// Quarters that move as their surroundings do.
+    direct: u8 = 0,
+    skip: bool = false,
+    big: bool = false,
+    field: bool = false,
+    colour_way: u8 = 0,
+    /// How many coefficients each piece of 4 by 4 has: 16 of brightness, row by row, and 4 for each colour.
+    lit: [u8; 24] = [0; 24],
+    /// A bit for each piece that has any, for the smoothing, and whether all pieces move alike.
+    marks: u32 = 0,
+    whole: bool = false,
+    ways: [u8; 16] = [2; 16],
+}
+
+/// How far the movements of a block were from what was expected.
+@derive(Copy)
+priv struct Swing { x: [u8; 32] = [0; 32], y: [u8; 32] = [0; 32] }
+
+/// A picture while it's needed, as reference or because it hasn't been shown.
+priv struct Frame {
+    y: Vec<u8> = [],
+    u: Vec<u8> = [],
+    v: Vec<u8> = [],
+    /// Its place in the order to show pictures in, for each of its two fields.
+    order: [i32; 2] = [0; 2],
+    number: i32 = 0,
+    /// The same, but never above the current picture's.
+    unwrapped: i32 = 0,
+    long: i32 = 0,
+    /// Which fields can still be referred to: 1 for the top one, 2 for the bottom one.
+    short_refs: u8 = 0,
+    long_refs: u8 = 0,
+    /// Which fields there are.
+    fields: u8 = 0,
+    by_field: bool = false,
+    mixed: bool = false,
+    /// It's still to be shown, or on its way out.
+    waits: bool = false,
+    leaves: bool = false,
+    missing: bool = false,
+    used: bool = false,
+    key: bool = false,
+    across: u64 = 0,
+    down: u64 = 0,
+    cut: [u64; 4] = [0; 4],
+    time: u64 = 0,
+    id: i32 = 0,
+    /// How everything moved: in the whole picture or the top field, and in the bottom field.
+    motion: Vec<Motion> = [],
+    motion_low: Vec<Motion> = [],
+}
+
+/// The current picture's place in a list of references.
+priv const SELF: u64 = 0xffff_ffff
+
+/// A picture that's referred to. `field` is 0 for all of it, or 1 or 2 for one of its fields.
+@derive(Copy)
+priv struct Ref {
+    at: u64 = SELF,
+    field: u8 = 0,
+    id: i32 = -1,
+    long: bool = false,
+    order: [i32; 2] = [0; 2],
+}
+
+/// What a guess from another picture is multiplied by and what's added to that, for each plane.
+@derive(Copy)
+priv struct Weight { on: bool = false, by: [i32; 3] = [1; 3], plus: [i32; 3] = [0; 3] }
+
+/// What applies to many pictures (a sequence parameter set).
+priv struct Film {
+    ok: bool = false,
+    profile: u32 = 0,
+    level: u32 = 0,
+    grey: bool = false,
+    number_bits: u64 = 4,
+    order_kind: u32 = 0,
+    order_bits: u64 = 4,
+    no_deltas: bool = false,
+    aside: i32 = 0,
+    bottom: i32 = 0,
+    cycle: Vec<i32> = [],
+    refs: u64 = 0,
+    across: u64 = 0,
+    /// In blocks, for a whole picture.
+    down: u64 = 0,
+    whole: bool = true,
+    mixed: bool = false,
+    direct_8: bool = false,
+    cut: [u64; 4] = [0; 4],
+    own_scales: bool = false,
+    scales: [u8; 224] = [16; 224],
+    wide: u32 = 1,
+    high: u32 = 1,
+    matrix: u32 = 2,
+    full: bool = false,
+    /// How many pictures can come before ones that are shown earlier.
+    ahead: u64 = 16,
+    room: u64 = 16,
+}
+
+/// What applies to a few pictures (a picture parameter set).
+priv struct Style {
+    ok: bool = false,
+    film: u64 = 0,
+    arithmetic: bool = false,
+    bottom_order: bool = false,
+    refs: [u64; 2] = [1; 2],
+    weighted: bool = false,
+    both: u32 = 0,
+    qp: i32 = 26,
+    colour: [i32; 2] = [0; 2],
+    smoothing: bool = false,
+    strict: bool = false,
+    spares: bool = false,
+    big: bool = false,
+    own_scales: bool = false,
+    scales: [u8; 224] = [16; 224],
+}
+
+// Kinds of slice.
+priv const P: u32 = 0
+priv const B: u32 = 1
+priv const I: u32 = 2
+
+/// The start of a slice.
+@derive(Copy)
+priv struct Head {
+    first: u64 = 0,
+    kind: u32 = I,
+    style: u64 = 0,
+    film: u64 = 0,
+    number: i32 = 0,
+    /// 0 for a whole picture, 1 for a top field, 2 for a bottom one.
+    field: u8 = 0,
+    key: bool = false,
+    key_id: u32 = 0,
+    importance: u8 = 0,
+    order_low: i32 = 0,
+    order_bottom: i32 = 0,
+    deltas: [i32; 2] = [0; 2],
+    spatial: bool = false,
+    refs: [u64; 2] = [0; 2],
+    start: u32 = 0,
+    qp: i32 = 0,
+    /// 0 to smooth all seams, 1 for none, 2 for those within the slice.
+    smooth: u32 = 0,
+    alpha: i32 = 0,
+    beta: i32 = 0,
+    scale_bits: [u64; 2] = [0; 2],
+    weighing: u32 = 0,
+}
+
+/// What smoothing has to know of a slice.
+@derive(Copy)
+priv struct Seams { smooth: u32 = 0, alpha: i32 = 0, beta: i32 = 0, colour: [i32; 2] = [0; 2] }
+
+/// A change to which pictures can be referred to.
+@derive(Copy)
+priv struct Change { what: u32, a: i32, b: i32 }
+
+/// Everything that changes while a picture is being made.
+pub struct Job {
+    open: bool = false,
+    head: Head = Head {},
+    now: Frame = Frame {},
+    /// The size of what's being made, a picture or a field, in blocks.
+    across: u64 = 0,
+    down: u64 = 0,
+    mixed: bool = false,
+    blocks: Vec<Block> = [],
+    motion: Vec<Motion> = [],
+    swings: Vec<Swing> = [],
+    seams: Vec<Seams> = [],
+    made: u64 = 0,
+    changes: Vec<Change> = [],
+    window: bool = true,
+    keep_long: bool = false,
+
+    // The slice.
+    slice: u32 = 0,
+    lists: [Ref; 64] = [Ref {}; 64],
+    weights: Vec<Weight> = [],
+    /// How much of the way each reference in the first list is, by which the movements are cut to size.
+    parts: Vec<i32> = [],
+    both: Vec<i32> = [],
+    data: Vec<u8> = [],
+    bits: Bits = Bits { at: 0, end: 0 },
+    odds: Arithmetic = Arithmetic {},
+    states: [u8; 460] = [0; 460],
+    qp: i32 = 0,
+    turned: bool = false,
+
+    // The block.
+    at: u64 = 0,
+    x: u64 = 0,
+    /// Its first dot, and how far it is from one row to the next.
+    luma: u64 = 0,
+    chroma: u64 = 0,
+    stride: u64 = 0,
+    field: bool = false,
+    low: bool = false,
+    /// The blocks around this one, or NONE. To the left there can be two, so there's one for each piece on
+    /// that side, and which row of pieces it is.
+    lefts: [u64; 4] = [NONE; 4],
+    left_rows: [u64; 4] = [0; 4],
+    up: u64 = NONE,
+    up_right: u64 = NONE,
+    up_left: u64 = NONE,
+    up_left_row: u64 = 3,
+    /// Whether the left one is laid out another way.
+    crossed: bool = false,
+    me: Block = Block {},
+    shift: Motion = Motion {},
+    swing: Swing = Swing {},
+    /// Movements and references around the current piece, 8 to a row: first a row above and a column to the
+    /// left, for both lists.
+    near_moves: [Vector; 80] = [STILL; 80],
+    near_refs: [i8; 80] = [-2; 80],
+    near_x: [u8; 80] = [0; 80],
+    near_y: [u8; 80] = [0; 80],
+    /// How a whole block is guessed from its surroundings, and which quarters are divided further.
+    way: u8 = 0,
+    fine: u8 = 0,
+    levels: [i32; 16] = [0; 16],
+    coefficients: [i32; 384] = [0; 384],
+    guess: [u8; 384] = [0; 384],
+    other: [u8; 384] = [0; 384],
+}
+
+priv const NONE: u64 = 0xffff_ffff_ffff
+
+pub struct Decoder {
+    priv films: Vec<Film> = [],
+    priv styles: Vec<Style> = [],
+    /// Pictures that may be referred to or are still to be shown, and room for more.
+    priv frames: Vec<Frame> = [],
+    priv spare: Vec<Frame> = [],
+    priv job: Job = Job {},
+    priv film: u64 = 0,
+    /// What coefficients are multiplied by, for six lists of 16 and two of 64, for each of six steps.
+    priv scales_4: [i32; 576] = [0; 576],
+    priv scales_8: [i32; 768] = [0; 768],
+    priv scaled: u64 = NONE,
+    priv last: Last = Last {},
+    priv next_id: i32 = 0,
+    /// Pictures to be shown now, in order.
+    priv ready: Vec<i32> = [],
+    /// Nothing can be made of what comes before a picture that needs no others.
+    priv started: bool = false,
+    priv fresh: bool = false,
+    /// Where in the order it started. Pictures before that would refer to some that were never seen.
+    priv since: i32 = 0,
+    priv across: u64 = 0,
+    priv down: u64 = 0,
+}
+
+/// What the numbers in the next picture count from.
+@derive(Copy)
+priv struct Last {
+    number: i32 = 0,
+    ref_number: i32 = 0,
+    high: i32 = 0,
+    low: i32 = 0,
+    offset: i32 = 0,
+    reset: bool = false,
+    reset_bottom: bool = false,
+}
+
+/// The most dots a picture can have.
+priv const MOST: u64 = 40_000_000
+
+pub fn decoder() -> Decoder {
+    let d: Decoder = Decoder {}
+    for _ in 0..32u64 { d.films.push(Film {}) }
+    for _ in 0..256u64 { d.styles.push(Style {}) }
+    d
+}
+
+/// What the pictures look like.
+@derive(Copy)
+pub struct Look { pub w: u64, pub h: u64, pub wide: u32, pub high: u32, pub matrix: u32, pub full: bool }
+
+/// Takes in what a file says before the first packet (an avcC box). Answers how many bytes the lengths in
+/// packets have, or nothing if it's of a kind that can't be decoded.
+pub fn Decoder.set_up(mut d: Decoder, s: [u8]) -> Option<u64> {
+    if s.len() < 7 || s[0] != 1 { return .None }
+    let at: u64 = 6
+    let good: bool = false
+    for round in 0..2u64 {
+        let n: u64 = if round == 0 { (s[5] & 31).to_u64() } else { if at >= s.len() { return .None }; at += 1; s[at - 1].to_u64() }
+        for _ in 0..n {
+            if at + 2 > s.len() { return .None }
+            let len: u64 = std.bytes.load_u16_be(s, at).to_u64()
+            at += 2
+            if at + len > s.len() { return .None }
+            if len > 1 { good = take_part(mut d, s[at..at + len], 0) || good }
+            at += len
+        }
+    }
+    if !good || d.look().is_none() { return .None }
+    .Some((s[4] & 3).to_u64() + 1)
+}
+
+/// The size and shape of the pictures, once that's known.
+pub fn Decoder.look(d: Decoder) -> Option<Look> {
+    for f in d.films {
+        if !f.ok { continue }
+        let (w, h) = size(f)
+        return .Some(Look { w, h, wide: f.wide, high: f.high, matrix: f.matrix, full: f.full })
+    }
+    .None
+}
+
+priv fn size(f: Film) -> (u64, u64) { (f.across * 16 - f.cut[0] - f.cut[1], f.down * 16 - f.cut[2] - f.cut[3]) }
+
+/// Whether pictures from this packet on need none before it. `size` is how many bytes the lengths in it have.
+pub fn is_key(p: [u8], size: u64) -> bool {
+    let at: u64 = 0
+    while next_part(p, size, mut at) is .Some(r) {
+        let (from, to) = r
+        let kind: u8 = p[from] & 31
+        if kind == 5 { return true }
+        if kind == 1 || kind == 2 { return false }
+        // A point that a decoder can start from, though a few pictures may refer back.
+        if kind == 6 && to > from + 2 && p[from + 1] == 6 { return true }
+    }
+    false
+}
+
+/// Whether no other picture needs what's in this packet.
+pub fn is_spare(p: [u8], size: u64) -> bool {
+    let at: u64 = 0
+    let any: bool = false
+    while next_part(p, size, mut at) is .Some(r) {
+        let kind: u8 = p[r.0] & 31
+        if kind == 7 || kind == 8 { return false }
+        if kind >= 1 && kind <= 5 { if p[r.0] & 0x60 != 0 { return false }; any = true }
+    }
+    any
+}
+
+priv fn next_part(p: [u8], size: u64, mut at: u64) -> Option<(u64, u64)> {
+    loop {
+        if at + size >= p.len() { return .None }
+        let len: u64 = 0
+        for _ in 0..size { len = len << 8 | p[at].to_u64(); at += 1 }
+        if len > p.len() - at { len = p.len() - at }
+        let from: u64 = at
+        at += len
+        if len > 0 { return .Some((from, at)) }
+    }
+}
+
+/// Decodes a packet, whose pictures are to be shown at `time`.
+pub fn Decoder.decode(mut d: Decoder, p: [u8], size: u64, time: u64) {
+    let at: u64 = 0
+    while next_part(p, size, mut at) is .Some(r) { let (from, to) = r; let _ = take_part(mut d, p[from..to], time) }
+    // A field on its own waits for the other one.
+    finish(mut d)
+}
+
+/// Decodes one part of a stream that has them one after another.
+pub fn Decoder.decode_part(mut d: Decoder, p: [u8], time: u64) { if !p.is_empty() { let _ = take_part(mut d, p, time) } }
+
+/// There's nothing more to come, so everything can be shown.
+pub fn Decoder.end(mut d: Decoder) {
+    finish(mut d)
+    put_away(mut d)
+    show_all(mut d)
+}
+
+/// Forgets all pictures, to go on somewhere else.
+pub fn Decoder.reset(mut d: Decoder) {
+    d.job.open = false
+    d.job.now.fields = 0
+    for f in mut d.frames { f.waits = false; f.leaves = false }
+    d.ready.clear()
+    forget(mut d)
+    d.last = Last {}
+    d.started = false
+}
+
+/// The next picture to show and its time, if there's one by now.
+pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> {
+    if d.ready.is_empty() { return .None }
+    let id: i32 = d.ready.remove(0) ?? 0
+    for f in mut d.frames {
+        if f.id != id { continue }
+        f.leaves = false
+        let x: u64 = f.cut[0]
+        let y: u64 = f.cut[2]
+        let w: u64 = f.across * 16 - x - f.cut[1]
+        let h: u64 = f.down * 16 - y - f.cut[3]
+        p.w = w
+        p.h = h
+        copy_out(mut p.y, f.y, f.across * 16, x, y, w, h)
+        copy_out(mut p.u, f.u, f.across * 8, x / 2, y / 2, (w + 1) / 2, (h + 1) / 2)
+        copy_out(mut p.v, f.v, f.across * 8, x / 2, y / 2, (w + 1) / 2, (h + 1) / 2)
+        return .Some(f.time)
+    }
+    .None
+}
+
+priv fn copy_out(mut to: Vec<u8>, from: [u8], stride: u64, x: u64, y: u64, w: u64, h: u64) {
+    to.clear()
+    to.reserve(w * h)
+    for r in 0..h { let o: u64 = (y + r) * stride + x; to.push_bytes(from[o..o + w]) }
+}
+
+/// Does what one part of a packet says. False if it's nothing that can be used.
+priv fn take_part(mut d: Decoder, p: [u8], time: u64) -> bool {
+    let kind: u8 = p[0] & 31
+    match kind {
+        1 | 5 => slice(mut d, p, time),
+        7 => {
+            let b: Bits = Bits { at: 0, end: 0 }
+            let s: Vec<u8> = unwrap(p, mut b)
+            let (n, f) = read_film(s, mut b)
+            if !f.ok { return false }
+            // The pictures made so far belong to the film as it was.
+            if d.job.open && d.job.head.film == n { finish(mut d) }
+            d.films[n] = f
+            d.scaled = NONE
+            true
+        },
+        8 => {
+            let b: Bits = Bits { at: 0, end: 0 }
+            let s: Vec<u8> = unwrap(p, mut b)
+            let (n, y) = read_style(s, mut b, d.films)
+            if !y.ok { return false }
+            if d.job.open && d.job.head.style == n { finish(mut d) }
+            d.styles[n] = y
+            d.scaled = NONE
+            true
+        },
+        // A place to start from, even if no picture there is complete in itself.
+        6 => { if p.len() > 1 && p[1] == 6 { d.started = true }; false },
+        _ => false,
+    }
+}
+
+/// Takes out the bytes that only keep a part from looking like the start of another. Zeros after the end
+/// let anything read a little too far.
+priv fn unwrap(p: [u8], mut b: Bits) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.with_capacity(p.len() + 16)
+    let from: u64 = 1
+    let i: u64 = 3
+    while i < p.len() {
+        if p[i] > 3 { i += 3; continue }
+        if p[i] == 3 && p[i - 1] == 0 && p[i - 2] == 0 && i >= from + 2 { out.push_bytes(p[from..i]); from = i + 1; i += 3; continue }
+        i += 1
+    }
+    if from < p.len() { out.push_bytes(p[from..]) }
+    let n: u64 = out.len()
+    while n > 0 && out[n - 1] == 0 { n -= 1 }
+    // The last 1 only marks the end.
+    b.at = 0
+    b.end = if n == 0 { 0 } else { n * 8 - 1 - out[n - 1].trailing_zeros().to_u64() }
+    for _ in 0..16u64 { out.push(0) }
+    out
+}
+
+/// Reads how finely coefficients are stored. Lists that aren't there are like an earlier one, or like `usual`.
+priv fn read_scales(s: [u8], mut b: Bits, count: u64, usual: [u8; 224], common: bool) -> [u8; 224] {
+    let out: [u8; 224] = usual
+    for i in 0..8u64 {
+        let from: u64 = if i < 6 { i * 16 } else { 96 + (i - 6) * 64 }
+        let n: u64 = if i < 6 { 16 } else { 64 }
+        let there: bool = i < count && b.bit(s)
+        if !there {
+            if i == 0 || i == 3 || i >= 6 { if common { scale_default(mut out, i) } }
+            else { for k in 0..16u64 { out[from + k] = out[from - 16 + k] } }
+            continue
+        }
+        let last: i32 = 8
+        let next: i32 = 8
+        for k in 0..n {
+            if next != 0 {
+                next = (last + b.signed(s)) & 255
+                if k == 0 && next == 0 { scale_default(mut out, i); break }
+            }
+            if next != 0 { last = next }
+            out[from + k] = last.to_u8()
+        }
+    }
+    out
+}
+
+priv fn scale_default(mut out: [u8; 224], i: u64) {
+    if i < 6 { for k in 0..16u64 { out[i * 16 + k] = SCALES_4X4[i / 3 * 16 + k] } }
+    else { for k in 0..64u64 { out[96 + (i - 6) * 64 + k] = SCALES_8X8[(i - 6) * 64 + k] } }
+}
+
+priv fn defaults() -> [u8; 224] {
+    let out: [u8; 224] = [16; 224]
+    for i in 0..8u64 { scale_default(mut out, i) }
+    out
+}
+
+/// How many blocks of pictures a decoder has to be able to hold, by level.
+priv fn room(level: u32) -> u64 {
+    if level <= 10 { return 396 }
+    if level == 11 { return 900 }
+    if level <= 20 { return 2376 }
+    if level == 21 { return 4752 }
+    if level <= 30 { return 8100 }
+    if level == 31 { return 18000 }
+    if level == 32 { return 20480 }
+    if level <= 41 { return 32768 }
+    if level == 42 { return 34816 }
+    if level == 50 { return 110400 }
+    if level <= 52 { return 184320 }
+    696320
+}
+
+@overflow(wrap)
+priv fn read_film(s: [u8], mut b: Bits) -> (u64, Film) {
+    let f: Film = Film {}
+    f.profile = b.take(s, 8)
+    let limits: u32 = b.take(s, 8)
+    f.level = b.take(s, 8)
+    let n: u64 = b.number(s).to_u64()
+    if n > 31 { return (0, f) }
+    let high: bool = match f.profile { 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135 => true, _ => false }
+    if high {
+        let chroma: u32 = b.number(s)
+        // Only half as many dots for colour each way, or none, and only 8 bits for each dot.
+        if chroma > 1 || b.number(s) != 0 || b.number(s) != 0 { return (0, f) }
+        f.grey = chroma == 0
+        // One way to keep everything exactly as it was works quite differently.
+        if b.bit(s) { return (0, f) }
+        f.own_scales = b.bit(s)
+        if f.own_scales { f.scales = read_scales(s, mut b, 8, defaults(), true) }
+    }
+    f.number_bits = b.number(s).to_u64() + 4
+    f.order_kind = b.number(s)
+    if f.number_bits > 16 || f.order_kind > 2 { return (0, f) }
+    if f.order_kind == 0 { f.order_bits = b.number(s).to_u64() + 4; if f.order_bits > 16 { return (0, f) } }
+    if f.order_kind == 1 {
+        f.no_deltas = b.bit(s)
+        f.aside = b.signed(s)
+        f.bottom = b.signed(s)
+        let k: u32 = b.number(s)
+        if k > 255 { return (0, f) }
+        for _ in 0..k { f.cycle.push(b.signed(s)) }
+    }
+    f.refs = b.number(s).to_u64()
+    let _ = b.bit(s)
+    f.across = b.number(s).to_u64() + 1
+    f.down = b.number(s).to_u64() + 1
+    f.whole = b.bit(s)
+    if !f.whole { f.down *= 2; f.mixed = b.bit(s) }
+    f.direct_8 = b.bit(s)
+    if f.refs > 16 || f.across > 4096 || f.down > 4096 || f.across * f.down * 256 > MOST { return (0, f) }
+    if b.bit(s) {
+        let tall: u64 = if f.whole { 2 } else { 4 }
+        for i in 0..4u64 { f.cut[i] = b.number(s).to_u64() * (if i < 2 { 2 } else { tall }) }
+        if f.cut[0] + f.cut[1] >= f.across * 16 || f.cut[2] + f.cut[3] >= f.down * 16 { f.cut = [0; 4] }
+    }
+    f.room = std.num.clamp(room(if f.level == 11 && limits & 16 != 0 && !high { 10 } else { f.level }) / (f.across * f.down), 1, 16)
+    f.room = std.num.max(f.room, f.refs)
+    f.ahead = f.room
+    if f.order_kind == 2 { f.ahead = 0 }
+    if high && limits & 16 != 0 && (f.profile == 100 || f.profile == 110 || f.profile == 122 || f.profile == 244 || f.profile == 44 || f.profile == 86) { f.ahead = 0 }
+    if b.bit(s) { read_extras(s, mut b, mut f) }
+    f.ok = b.at <= b.end + 32
+    (n, f)
+}
+
+priv const SHAPES: [u32; 34] = [1, 1, 1, 1, 12, 11, 10, 11, 16, 11, 40, 33, 24, 11, 20, 11, 32, 11, 80, 33, 18, 11, 15, 11, 64, 33, 160, 99, 4, 3, 3, 2, 2, 1]
+
+/// The part that isn't needed to decode, but to show things right.
+@overflow(wrap)
+priv fn read_extras(s: [u8], mut b: Bits, mut f: Film) {
+    if b.bit(s) {
+        let kind: u32 = b.take(s, 8)
+        if kind == 255 { f.wide = b.take(s, 16); f.high = b.take(s, 16) }
+        else if kind < 17 { f.wide = SHAPES[kind.to_u64() * 2]; f.high = SHAPES[kind.to_u64() * 2 + 1] }
+        if f.wide == 0 || f.high == 0 { f.wide = 1; f.high = 1 }
+    }
+    if b.bit(s) { let _ = b.bit(s) }
+    if b.bit(s) {
+        let _ = b.take(s, 3)
+        f.full = b.bit(s)
+        if b.bit(s) { let _ = b.take(s, 16); f.matrix = b.take(s, 8) }
+    }
+    if b.bit(s) { let _ = b.number(s); let _ = b.number(s) }
+    if b.bit(s) { let _ = b.take(s, 32); let _ = b.take(s, 32); let _ = b.bit(s) }
+    let timed: bool = false
+    for _ in 0..2u64 {
+        if !b.bit(s) { continue }
+        timed = true
+        let n: u32 = b.number(s)
+        if n > 31 { return }
+        let _ = b.take(s, 8)
+        for _ in 0..n + 1 { let _ = b.number(s); let _ = b.number(s); let _ = b.bit(s) }
+        let _ = b.take(s, 20)
+    }
+    if timed { let _ = b.bit(s) }
+    let _ = b.bit(s)
+    if b.bit(s) {
+        let _ = b.bit(s)
+        for _ in 0..4u64 { let _ = b.number(s) }
+        let ahead: u64 = b.number(s).to_u64()
+        let room: u64 = b.number(s).to_u64()
+        if b.at <= b.end && ahead <= room && room <= 16 { f.ahead = ahead; f.room = std.num.max(room, std.num.max(f.refs, 1)) }
+    }
+}
+
+@overflow(wrap)
+priv fn read_style(s: [u8], mut b: Bits, films: Vec<Film>) -> (u64, Style) {
+    let y: Style = Style {}
+    let n: u64 = b.number(s).to_u64()
+    y.film = b.number(s).to_u64()
+    if n > 255 || y.film > 31 { return (0, y) }
+    y.arithmetic = b.bit(s)
+    y.bottom_order = b.bit(s)
+    // Several groups of slices in one picture were hardly ever used, and never in files.
+    if b.number(s) != 0 { return (0, y) }
+    for i in 0..2u64 { y.refs[i] = b.number(s).to_u64() + 1; if y.refs[i] > 32 { return (0, y) } }
+    y.weighted = b.bit(s)
+    y.both = b.take(s, 2)
+    y.qp = 26 + b.signed(s)
+    let _ = b.signed(s)
+    y.colour[0] = std.num.clamp(b.signed(s), -12, 12)
+    y.colour[1] = y.colour[0]
+    y.smoothing = b.bit(s)
+    y.strict = b.bit(s)
+    y.spares = b.bit(s)
+    if b.at < b.end {
+        y.big = b.bit(s)
+        y.own_scales = b.bit(s)
+        if y.own_scales {
+            let f: Film = films[y.film].clone()
+            y.scales = read_scales(s, mut b, if y.big { 8 } else { 6 }, if f.own_scales { f.scales } else { defaults() }, !f.own_scales)
+        }
+        y.colour[1] = std.num.clamp(b.signed(s), -12, 12)
+    }
+    y.ok = true
+    (n, y)
+}
+
+/// Works out what coefficients are multiplied by.
+@overflow(wrap)
+priv fn rescale(mut d: Decoder, style: u64) {
+    if d.scaled == style { return }
+    d.scaled = style
+    let film: u64 = d.styles[style].film
+    let w: [u8; 224] = if d.styles[style].own_scales { d.styles[style].scales } else { d.films[film].scales }
+    let steps: [i32; 18] = [10, 16, 13, 11, 18, 14, 13, 20, 16, 14, 23, 18, 16, 25, 20, 18, 29, 23]
+    for list in 0..6u64 { for m in 0..6u64 { for k in 0..16u64 {
+        let at: u64 = ORDER_4X4[k].to_u64()
+        let odd: u64 = (at & 1) + (at >> 2 & 1)
+        let step: i32 = steps[m * 3 + (if odd == 0 { 0 } else if odd == 2 { 1 } else { 2u64 })]
+        d.scales_4[(list * 6 + m) * 16 + at] = step * w[list * 16 + k].to_i32()
+    } } }
+    let steps: [i32; 36] = [20, 18, 32, 19, 25, 24, 22, 19, 35, 21, 28, 26, 26, 23, 42, 24, 33, 31, 28, 25, 45, 26, 35, 33, 32, 28, 51, 30, 40, 38, 36, 32, 58, 34, 46, 43]
+    for list in 0..2u64 { for m in 0..6u64 { for k in 0..64u64 {
+        let at: u64 = ORDER_8X8[k].to_u64()
+        let x: u64 = at & 3
+        let y: u64 = at >> 3 & 3
+        let which: u64 = if x == 0 && y == 0 { 0 } else if x & 1 == 1 && y & 1 == 1 { 1 } else if x == 2 && y == 2 { 2 }
+            else if x == 0 && y & 1 == 1 || x & 1 == 1 && y == 0 { 3 } else if x == 0 && y == 2 || x == 2 && y == 0 { 4 } else { 5 }
+        d.scales_8[(list * 6 + m) * 64 + at] = steps[m * 6 + which] * w[96 + list * 64 + k].to_i32()
+    } } }
+}
+
+/// Reads the start of a slice and decodes it.
+priv fn slice(mut d: Decoder, p: [u8], time: u64) -> bool {
+    let b: Bits = Bits { at: 0, end: 0 }
+    let s: Vec<u8> = unwrap(p, mut b)
+    let h: Head = Head { importance: p[0] >> 5 & 3, key: p[0] & 31 == 5 }
+    if !read_head(mut d, s, mut b, mut h, time) { return false }
+    // Everything that changes goes to one place, and everything else stays where it is.
+    let j: Job = std.mem.replace(mut d.job, Job {})
+    j.data = s
+    j.bits = b
+    make_slice(mut j, d)
+    d.job = j
+    true
+}
+
+priv fn starts_picture(d: Decoder, a: Head, h: Head) -> bool {
+    a.style != h.style && d.styles[a.style].film != h.film || a.number != h.number || a.field != h.field || (a.importance == 0) != (h.importance == 0) || a.key != h.key
+        || h.key && a.key_id != h.key_id || a.order_low != h.order_low || a.order_bottom != h.order_bottom || a.deltas[0] != h.deltas[0] || a.deltas[1] != h.deltas[1]
+}
+
+@overflow(wrap)
+priv fn read_head(mut d: Decoder, s: [u8], mut b: Bits, mut h: Head, time: u64) -> bool {
+    h.first = b.number(s).to_u64()
+    h.kind = b.number(s) % 5
+    // Kinds 3 and 4 switch between streams, which only one rare profile has.
+    if h.kind > 2 { return false }
+    h.style = b.number(s).to_u64()
+    if h.style > 255 || !d.styles[h.style].ok { return false }
+    h.film = d.styles[h.style].film
+    if !d.films[h.film].ok { return false }
+    let film: Film = d.films[h.film].clone()
+    h.number = b.take(s, film.number_bits).to_i32()
+    if !film.whole && b.bit(s) { h.field = if b.bit(s) { 2 } else { 1 } }
+    let bottom: bool = d.styles[h.style].bottom_order && h.field == 0
+    if h.key { h.key_id = b.number(s) }
+    if film.order_kind == 0 { h.order_low = b.take(s, film.order_bits).to_i32(); if bottom { h.order_bottom = b.signed(s) } }
+    if film.order_kind == 1 && !film.no_deltas { h.deltas[0] = b.signed(s); if bottom { h.deltas[1] = b.signed(s) } }
+    // The same picture again, in case the first was lost.
+    if d.styles[h.style].spares && b.number(s) > 0 { return false }
+
+    let mixed: bool = film.mixed && h.field == 0
+    let size: u64 = film.across * film.down / (if h.field > 0 || mixed { 2 } else { 1 })
+    if h.first >= size { return false }
+    if !d.job.open || starts_picture(d, d.job.head, h) {
+        finish(mut d)
+        // Nothing can be made of pictures that build on ones that were never there.
+        if !d.started && h.kind != I { return false }
+        begin(mut d, h, film, time)
+        // Even if the rest of the slice turns out to be damaged, this is the picture that's being made.
+        d.job.head = h
+        d.job.mixed = mixed
+    }
+
+    if h.kind == B { h.spatial = b.bit(s) }
+    if h.kind != I {
+        h.refs = [d.styles[h.style].refs[0], if h.kind == B { d.styles[h.style].refs[1] } else { 0 }]
+        if b.bit(s) { h.refs[0] = b.number(s).to_u64() + 1; if h.kind == B { h.refs[1] = b.number(s).to_u64() + 1 } }
+        let most: u64 = if h.field > 0 { 32 } else { 16 }
+        if h.refs[0] > most || h.refs[1] > most { return false }
+        make_lists(mut d, h, s, mut b)
+    }
+    h.weighing = if h.kind == P && d.styles[h.style].weighted { 1 } else if h.kind == B && d.styles[h.style].both < 3 { d.styles[h.style].both } else { 0 }
+    d.job.weights.clear()
+    if h.weighing == 1 { read_weights(mut d, s, mut b, mut h, film.grey) }
+    if h.importance > 0 { read_changes(mut d.job, s, mut b, h) }
+    if d.styles[h.style].arithmetic && h.kind != I { h.start = b.number(s); if h.start > 2 { return false } }
+    h.qp = d.styles[h.style].qp + b.signed(s)
+    if h.qp < 0 || h.qp > 51 { return false }
+    if d.styles[h.style].smoothing {
+        h.smooth = b.number(s)
+        if h.smooth > 2 { return false }
+        if h.smooth != 1 { h.alpha = std.num.clamp(b.signed(s) * 2, -12, 12); h.beta = std.num.clamp(b.signed(s) * 2, -12, 12) }
+    }
+    if b.at >= b.end { return false }
+    d.job.head = h
+    d.job.mixed = mixed
+    d.job.slice += 1
+    d.job.seams.push(Seams { smooth: h.smooth, alpha: h.alpha, beta: h.beta, colour: d.styles[h.style].colour })
+    rescale(mut d, h.style)
+    true
+}
+
+@overflow(wrap)
+priv fn read_weights(mut d: Decoder, s: [u8], mut b: Bits, mut h: Head, grey: bool) {
+    h.scale_bits[0] = std.num.min(b.number(s), 7).to_u64()
+    if !grey { h.scale_bits[1] = std.num.min(b.number(s), 7).to_u64() }
+    for list in 0..2u64 {
+        for i in 0..32u64 {
+            let w: Weight = Weight { by: [1 << h.scale_bits[0].to_i32(), 1 << h.scale_bits[1].to_i32(), 1 << h.scale_bits[1].to_i32()] }
+            if i < h.refs[list] {
+                if b.bit(s) { w.on = true; w.by[0] = b.signed(s); w.plus[0] = b.signed(s) }
+                if !grey && b.bit(s) { w.on = true; for k in 1..3u64 { w.by[k] = b.signed(s); w.plus[k] = b.signed(s) } }
+            }
+            d.job.weights.push(w)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn read_changes(mut j: Job, s: [u8], mut b: Bits, h: Head) {
+    j.changes.clear()
+    j.window = true
+    j.keep_long = false
+    if h.key { let _ = b.bit(s); j.keep_long = b.bit(s); return }
+    if !b.bit(s) { return }
+    j.window = false
+    for _ in 0..66u64 {
+        let what: u32 = b.number(s)
+        if what == 0 || what > 6 { return }
+        let c: Change = Change { what, a: 0, b: 0 }
+        if what == 1 || what == 3 { c.a = b.number(s).to_i32() + 1 }
+        if what == 2 || what == 4 || what == 6 { c.a = b.number(s).to_i32() }
+        if what == 3 { c.b = b.number(s).to_i32() }
+        j.changes.push(c)
+    }
+}

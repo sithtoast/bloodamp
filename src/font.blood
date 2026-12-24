@@ -270,13 +270,15 @@ pub struct Type {
 pub fn empty() -> Type { Type {} }
 
 /// The families that suit a window best, in order, then those that know the most characters.
-priv const GOOD: [str; 9] = ["adwaitasans-regular", "inter", "notosans[wght]", "notosans-regular", "dejavusans", "ubuntu-r", "liberationsans-regular", "roboto-regular", "freesans"]
+priv const GOOD: [str; 10] = ["segoeui", "adwaitasans-regular", "inter", "notosans[wght]", "notosans-regular", "dejavusans", "ubuntu-r", "liberationsans-regular", "roboto-regular", "freesans"]
+priv const WINDOWS: [str; 3] = ["seguisym", "msyh", "malgun"]
 priv const BROAD: [str; 5] = ["droidsansfallback", "notosanscjk", "unifont", "arialunicode", "wqy"]
 
 priv fn rank(name: str) -> u64 {
     let n: str = std.text.ascii_lower_str(name)
     let stem: str = if n.ends_with(".ttf") || n.ends_with(".ttc") { n[..n.len() - 4].clone() } else { return 1000 }
     for i in 0..GOOD.len() { if stem == GOOD[i] { return i } }
+    for i in 0..WINDOWS.len() { if stem == WINDOWS[i] { return 15 + i } }
     for i in 0..BROAD.len() { if stem.starts_with(BROAD[i]) { return 20 + i } }
     if stem.contains("mono") || stem.contains("italic") || stem.contains("bold") || stem.contains("oblique") { 60 } else { 50 }
 }
@@ -293,7 +295,12 @@ priv fn find(dir: str, depth: u64, mut out: Vec<(u64, str)>) needs { std.sys.Fs 
 pub fn load() -> Option<Type> needs { std.sys.Env, std.sys.Fs } {
     let home: str = std.sys.Env.var("HOME") ?? ""
     let found: Vec<(u64, str)> = []
-    for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts"] { find(dir, 0, mut found) }
+    if std.os.target() is .Windows {
+        let system: str = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+        let mine: str = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        for dir in ["$system\\Fonts", "$mine\\Microsoft\\Windows\\Fonts"] { find(dir, 6, mut found) }
+    }
+    else { for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts"] { find(dir, 0, mut found) } }
     found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
     let t: Type = Type {}
     // The last is taken first.

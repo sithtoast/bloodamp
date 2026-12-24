@@ -1,0 +1,359 @@
+/// The part of the window that finds something to open: folders, and the songs and films in them. It covers
+/// the rest while it's there, and what's playing goes on.
+namespace bloodamp.window
+
+pub struct Browser {
+    pub on: bool = false,
+    pub dir: str = "",
+    pub items: Vec<bloodamp.browse.Item> = [],
+    /// How many of the items are files.
+    pub files: u64 = 0,
+    pub places: Vec<bloodamp.browse.Place> = [],
+    /// How far it's scrolled, in dots, and the item that the pointer or the keys are on.
+    pub scroll: f32 = 0.0,
+    pub at: Option<u64> = .None,
+}
+
+/// Where things are, in dots.
+@derive(Copy)
+pub struct Shelf { pub u: f32, pub left: f32, pub right: f32, pub places: f32, pub path: f32, pub list: f32, pub end: f32, pub row: f32 }
+
+pub fn Window.shelf(w: Window) -> Shelf {
+    let u: f32 = w.x.scale()
+    // On a wide screen, a column in the middle.
+    let side: f32 = std.f32.max((w.c.w.to_f32() - 760.0 * u) * 0.5, 0.0) + 16.0 * u
+    Shelf { u, left: side, right: w.c.w.to_f32() - side, places: 68.0 * u, path: 102.0 * u, list: 122.0 * u, end: w.c.h.to_f32() - 48.0 * u, row: 28.0 * u }
+}
+
+pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
+
+/// Opens the browser where it was last, or else at what's playing, or else among the films.
+pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, std.sys.Fs } {
+    if !w.x.is_open() { return }
+    w.browser.places = bloodamp.browse.places(w.home)
+    let videos: str = ""
+    for p in w.browser.places { if p.name == "Videos" { videos = p.path.clone() } }
+    let near: str = if playing.is_empty() { videos } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
+    for dir in [w.browser.dir.clone(), near, w.home.clone(), bloodamp.browse.ROOT] {
+        if !dir.is_empty() && w.look_in(dir, "") { break }
+    }
+    w.browser.on = true
+    w.over = .Nothing
+    w.held = .Nothing
+    w.changed = true
+    w.x.pointer(true)
+}
+
+pub fn Window.stop_browsing(mut w: Window) {
+    w.browser.on = false
+    w.over = .Nothing
+    w.held = .Nothing
+    w.bare = false
+    w.changed = true
+}
+
+/// Shows what's in `dir`, with `name` picked out. False if it can't be read, and then nothing changes.
+priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { bloodamp.win.Api, std.sys.Fs } {
+    w.changed = true
+    let items: Vec<bloodamp.browse.Item> = try { bloodamp.browse.list(dir)? } catch { _ => return false }
+    w.browser.dir = dir.clone()
+    w.notice = ""
+    w.browser.items = items
+    w.browser.files = 0
+    w.browser.scroll = 0.0
+    w.browser.at = .None
+    for i in 0..w.browser.items.len() {
+        if !w.browser.items[i].folder { w.browser.files += 1 }
+        if !name.is_empty() && w.browser.items[i].name == name { w.pick(i) }
+    }
+    true
+}
+
+priv fn Window.go_to(mut w: Window, dir: str, name: str) needs { bloodamp.win.Api, std.sys.Fs } {
+    if !w.look_in(dir, name) { w.say("${bloodamp.player.name(dir)} can't be opened") }
+}
+
+priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, std.sys.Fs } {
+    let from: str = w.browser.dir.clone()
+    if bloodamp.browse.up(from) is .Some(dir) { w.go_to(dir, bloodamp.browse.last(from)) }
+}
+
+/// Puts item `n` in view and picks it.
+priv fn Window.pick(mut w: Window, n: u64) {
+    w.browser.at = .Some(n)
+    let s: Shelf = w.shelf()
+    let top: f32 = n.to_f32() * s.row
+    let room: f32 = s.end - s.list
+    if top < w.browser.scroll { w.browser.scroll = top } else if top + s.row > w.browser.scroll + room { w.browser.scroll = top + s.row - room }
+    w.keep_shelf()
+}
+
+priv fn Window.shelf_most(w: Window, s: Shelf) -> f32 { std.f32.max(w.browser.items.len().to_f32() * s.row + 4.0 * s.u - (s.end - s.list), 0.0) }
+
+/// Keeps the list from scrolling past its ends.
+pub fn Window.keep_shelf(mut w: Window) {
+    let most: f32 = w.shelf_most(w.shelf())
+    w.browser.scroll = std.f32.clamp(w.browser.scroll, 0.0, most)
+}
+
+priv fn Window.shelf_handle(w: Window, s: Shelf) -> Option<(f32, f32)> {
+    let most: f32 = w.shelf_most(s)
+    let room: f32 = s.end - s.list
+    if most <= 0.0 || room <= 0.0 { return .None }
+    let tall: f32 = std.f32.min(std.f32.max(room * room / (room + most), 24.0 * s.u), room)
+    .Some((s.list + (room - tall) * std.f32.min(w.browser.scroll / most, 1.0), tall))
+}
+
+/// Where the buttons for places start and end. Those that don't fit are left out.
+priv fn Window.chips(w: Window, s: Shelf) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let x: f32 = s.left
+    for p in w.browser.places {
+        let wide: f32 = w.text.width(p.name, 12.0 * s.u) + 20.0 * s.u
+        if x + wide > s.right { break }
+        out.push((x, x + wide))
+        x += wide + 6.0 * s.u
+    }
+    out
+}
+
+/// Where the button that plays the whole folder starts.
+priv fn Window.all_from(w: Window, s: Shelf) -> f32 { s.right - w.text.width(w.all_text(), 12.0 * s.u) - 24.0 * s.u }
+priv fn Window.all_text(w: Window) -> str { if w.browser.files == 1 { "Play it" } else { "Play all ${w.browser.files}" } }
+
+pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
+    let s: Shelf = w.shelf()
+    let x: f32 = px.to_f32()
+    let y: f32 = py.to_f32()
+    let u: f32 = s.u
+    if (y - 28.0 * u).abs() <= 16.0 * u && (x - (s.right - 12.0 * u)).abs() <= 16.0 * u { return .Shut }
+    if (y - s.places).abs() <= 13.0 * u {
+        let chips: Vec<(f32, f32)> = w.chips(s)
+        for i in 0..chips.len() { if x >= chips[i].0 && x < chips[i].1 { return .Place { n: i } } }
+        return .Nothing
+    }
+    if (y - s.path).abs() <= 14.0 * u { return if x >= s.left - 4.0 * u && x < s.right { .Up } else { .Nothing } }
+    if y >= s.end { return if w.browser.files > 0 && x >= w.all_from(s) && x < s.right && (y - s.end - 24.0 * u).abs() <= 15.0 * u { .All } else { .Nothing } }
+    if y < s.list { return .Nothing }
+    if x >= s.right && x < s.right + 14.0 * u && w.shelf_handle(s).is_some() { return .Rail }
+    let n: u64 = std.f32.max((y - s.list + w.browser.scroll) / s.row, 0.0).to_u64()
+    if n < w.browser.items.len() && x >= s.left - 8.0 * u && x < s.right { .Item { n } } else { .Nothing }
+}
+
+/// Opens item `n`: goes into a folder, or plays a file.
+priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, std.sys.Fs } {
+    if n >= w.browser.items.len() { return }
+    let it: bloodamp.browse.Item = w.browser.items[n].clone()
+    if it.folder { w.go_to(it.path, "") } else { w.wanted = [it.path]; w.stop_browsing() }
+}
+
+pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Api, std.sys.Fs } {
+    w.changed = true
+    match w.shelf_spot(x, y) {
+        .Shut => w.stop_browsing(),
+        .Place { n } => { let to: str = w.browser.places[n].path.clone(); w.go_to(to, "") },
+        .Up => w.go_up(),
+        .Item { n } => w.take_item(n),
+        .All => {
+            let all: Vec<str> = []
+            for it in w.browser.items { if !it.folder { all.push(it.path.clone()) } }
+            w.wanted = all
+            w.stop_browsing()
+        },
+        .Rail => {
+            let .Some(h) = w.shelf_handle(w.shelf()) else { return }
+            let into: f32 = y.to_f32() - h.0
+            w.at = if into >= 0.0 && into <= h.1 { into } else { h.1 * 0.5 }
+            w.held = .Rail
+            w.shelf_move(x, y)
+        },
+        _ => (),
+    }
+    // Something else may be under the pointer now.
+    if w.browser.on && w.held == .Nothing { w.over = w.shelf_spot(x, y) }
+}
+
+pub fn Window.shelf_move(mut w: Window, x: i64, y: i64) {
+    w.changed = true
+    if w.held == .Rail {
+        let s: Shelf = w.shelf()
+        let .Some(h) = w.shelf_handle(s) else { return }
+        let room: f32 = s.end - s.list - h.1
+        if room > 0.0 { w.browser.scroll = std.f32.clamp((y.to_f32() - w.at - s.list) / room, 0.0, 1.0) * w.shelf_most(s) }
+        return
+    }
+    w.over = w.shelf_spot(x, y)
+    if w.over is .Item { n } { w.browser.at = .Some(n) }
+}
+
+pub fn Window.shelf_wheel(mut w: Window, x: i64, y: i64, up: bool) {
+    w.browser.scroll += w.shelf().row * (if up { -3.0 } else { 3.0 })
+    w.keep_shelf()
+    w.shelf_move(x, y)
+}
+
+/// A key while the browser is open. A letter goes to the next name that starts with it.
+pub fn Window.shelf_key(mut w: Window, sym: u32, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, std.sys.Fs } {
+    w.changed = true
+    let count: u64 = w.browser.items.len()
+    let s: Shelf = w.shelf()
+    let page: u64 = std.num.max(((s.end - s.list) / s.row).to_u64(), 2) - 1
+    if sym == bloodamp.x11.ESCAPE { w.stop_browsing(); return }
+    if sym == bloodamp.x11.BACKSPACE || sym == bloodamp.x11.LEFT { w.go_up(); return }
+    if sym == 32 { out.push(.Pause); return }
+    if count == 0 { return }
+    if sym == bloodamp.x11.ENTER || sym == bloodamp.x11.PAD_ENTER || sym == bloodamp.x11.RIGHT {
+        let .Some(n) = w.browser.at else { return }
+        if sym != bloodamp.x11.RIGHT || n < count && w.browser.items[n].folder { w.take_item(n) }
+        return
+    }
+    let last: u64 = count - 1
+    let now: Option<u64> = w.browser.at
+    let from: u64 = now ?? 0
+    if sym == bloodamp.x11.DOWN { w.pick(if now.is_none() { 0 } else { std.num.min(from + 1, last) }) }
+    else if sym == bloodamp.x11.UP { w.pick(from - std.num.min(from, 1)) }
+    else if sym == bloodamp.x11.PAGE_DOWN { w.pick(std.num.min(from + page, last)) }
+    else if sym == bloodamp.x11.PAGE_UP { w.pick(from - std.num.min(from, page)) }
+    else if sym == bloodamp.x11.HOME { w.pick(0) }
+    else if sym == bloodamp.x11.END { w.pick(last) }
+    else if sym > 32 && sym < 127 {
+        let c: u8 = std.text.ascii_lower(sym.to_u8())
+        for i in 1..=count {
+            let n: u64 = (if now.is_none() { i - 1 } else { from + i }) % count
+            if std.text.ascii_lower(w.browser.items[n].name.byte(0)) == c { w.pick(n); break }
+        }
+    }
+}
+
+/// The end of `text`, with "…" in front if it's wider than `room`.
+priv fn Window.fit_end(w: Window, text: str, size: f32, room: f32) -> str {
+    if w.text.width(text, size) <= room { return text.clone() }
+    for i in 1..text.len() {
+        // Not in the middle of a letter.
+        if text.byte(i) & 0xc0 == 0x80 { continue }
+        let rest: str = "…${text[i..]}"
+        if w.text.width(rest, size) <= room { return rest }
+    }
+    ""
+}
+
+/// A folder's picture, with its middle at `x`, `y`.
+pub fn Window.draw_folder(mut w: Window, x: f32, y: f32, u: f32, color: u32) {
+    w.c.round(x - 8.0 * u, y - 7.0 * u, 7.0 * u, 5.0 * u, 1.5 * u, color)
+    w.c.round(x - 8.0 * u, y - 5.0 * u, 16.0 * u, 11.0 * u, 1.5 * u, color)
+}
+
+pub fn Window.draw_browser(mut w: Window) {
+    let s: Shelf = w.shelf()
+    let u: f32 = s.u
+    let wide: i64 = w.c.w.to_i64()
+    let high: i64 = w.c.h.to_i64()
+    w.keep_shelf()
+    w.c.fill(0, 0, wide, high, GROUND)
+    for i in (w.browser.scroll / s.row).to_u64()..w.browser.items.len() {
+        let y: f32 = s.list + i.to_f32() * s.row - w.browser.scroll
+        if y >= s.end { break }
+        let on: bool = w.browser.at is .Some(n) && n == i
+        if on { w.c.round(s.left - 8.0 * u, y, s.right - s.left + 6.0 * u, s.row, 6.0 * u, LIFT) }
+        let mid: f32 = y + s.row * 0.5
+        let x: f32 = s.left + 8.0 * u
+        let folder: bool = w.browser.items[i].folder
+        let color: u32 = if on { TEXT } else { DIM }
+        if folder { w.draw_folder(x, mid, u, if on { BRIGHT } else { BLOOD }) }
+        else if w.browser.items[i].film {
+            w.c.round(x - 8.0 * u, mid - 6.0 * u, 16.0 * u, 12.0 * u, 2.0 * u, color)
+            w.c.polygon([(x - 2.5 * u, mid - 3.5 * u), (x + 3.5 * u, mid), (x - 2.5 * u, mid + 3.5 * u)], GROUND)
+        }
+        else {
+            w.c.round(x - 5.0 * u, mid + 1.0 * u, 6.0 * u, 5.0 * u, 2.5 * u, color)
+            w.c.round(x - 0.5 * u, mid - 7.0 * u, 1.5 * u, 11.0 * u, 0.0, color)
+            w.c.polygon([(x - 0.5 * u, mid - 7.0 * u), (x + 5.0 * u, mid - 4.0 * u), (x + 5.0 * u, mid - 1.0 * u), (x - 0.5 * u, mid - 4.0 * u)], color)
+        }
+        let from: f32 = s.left + 26.0 * u
+        let name: str = w.text.fit(bloodamp.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
+        let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+    }
+    if w.browser.items.is_empty() { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
+    // Rows can stick out at both ends.
+    w.c.fill(0, 0, wide, s.list.to_i64(), GROUND)
+    w.c.fill(0, s.end.to_i64(), wide, high - s.end.to_i64(), GROUND)
+    if w.browser.scroll > 0.0 { w.c.fill(0, s.list.to_i64() - 1, wide, 1, LIFT) }
+    w.c.fill(0, s.end.to_i64(), wide, 1, LIFT)
+    if w.shelf_handle(s) is .Some(h) {
+        let lit: bool = w.over == .Rail || w.held == .Rail
+        w.c.round(s.right + 4.0 * u, h.0 + 2.0 * u, 5.0 * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
+    }
+
+    let _ = w.text.write(mut w.c, "Open", s.left, 34.0 * u, 18.0 * u, TEXT)
+    let x: f32 = s.right - 12.0 * u
+    let y: f32 = 28.0 * u
+    if w.over == .Shut { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+    let color: u32 = if w.over == .Shut { TEXT } else { DIM }
+    for a in [-1.0f32, 1.0] {
+        let r: f32 = 5.5 * u
+        let t: f32 = 0.8 * u
+        w.c.polygon([(x - r - t, y - a * (r - t)), (x - r + t, y - a * (r + t)), (x + r + t, y + a * (r - t)), (x + r - t, y + a * (r + t))], color)
+    }
+
+    let chips: Vec<(f32, f32)> = w.chips(s)
+    for i in 0..chips.len() {
+        let here: bool = w.browser.places[i].path == w.browser.dir
+        let over: bool = w.over == Spot.Place { n: i }
+        w.c.round(chips[i].0, s.places - 12.0 * u, chips[i].1 - chips[i].0, 24.0 * u, 12.0 * u, if here { DARK_BLOOD } else if over { TRACK } else { LIFT })
+        let name: str = w.browser.places[i].name.clone()
+        let _ = w.text.write(mut w.c, name, chips[i].0 + 10.0 * u, s.places + 4.0 * u, 12.0 * u, if here || over { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+    }
+
+    let top: bool = w.browser.dir == bloodamp.browse.ROOT
+    let lit: bool = w.over == .Up && !top
+    if lit { w.c.round(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + 6.0 * u, 26.0 * u, 6.0 * u, PANEL) }
+    if !top {
+        // An arrow, up to the folder this one is in.
+        let color: u32 = if lit { TEXT } else { DIM }
+        let x: f32 = s.left + 8.0 * u
+        w.c.polygon([(x, s.path - 6.5 * u), (x + 6.0 * u, s.path), (x - 6.0 * u, s.path)], color)
+        w.c.round(x - 1.25 * u, s.path - 1.0 * u, 2.5 * u, 7.0 * u, 0.0, color)
+    }
+    let from: f32 = s.left + (if top { 0.0 } else { 26.0 * u })
+    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { bloodamp.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from)
+    let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { DIM })
+
+    let folders: u64 = w.browser.items.len() - w.browser.files
+    let base: f32 = s.end + 28.0 * u
+    let count: str = "${many(folders, "folder")}, ${many(w.browser.files, "file")}"
+    let _ = w.text.write(mut w.c, count, s.left, base, 12.0 * u, DIM)
+    if w.browser.files > 0 {
+        let x: f32 = w.all_from(s)
+        w.c.round(x, s.end + 10.0 * u, s.right - x, 28.0 * u, 14.0 * u, if w.over == .All { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD })
+        let _ = w.text.write(mut w.c, w.all_text(), x + 12.0 * u, base, 12.0 * u, 0xffffff)
+    }
+}
+
+priv fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// Writes `text` in the middle of the window, cut short if it has to be.
+pub fn Window.write_mid(mut w: Window, text: str, y: f32, size: f32, color: u32) {
+    let fits: str = w.text.fit(text, size, w.c.w.to_f32() - 32.0 * w.x.scale())
+    let x: f32 = (w.c.w.to_f32() - w.text.width(fits, size)) * 0.5
+    let _ = w.text.write(mut w.c, fits, x, y, size, color)
+}
+
+/// What lies over everything else: a word about something that went wrong, and where files can be dropped.
+pub fn Window.draw_over(mut w: Window) {
+    let u: f32 = w.x.scale()
+    let wide: f32 = w.c.w.to_f32()
+    let high: f32 = w.c.h.to_f32()
+    if w.dragged {
+        let t: f32 = 4.0 * u
+        for b in [(0.0f32, 0.0f32, wide, t), (0.0f32, high - t, wide, t), (0.0f32, 0.0f32, t, high), (wide - t, 0.0f32, t, high)] { w.c.round(b.0, b.1, b.2, b.3, 0.0, BLOOD) }
+        w.sign("Drop to play", high * 0.5, BLOOD)
+    }
+    if !w.notice.is_empty() { let text: str = w.notice.clone(); w.sign(text, high - 74.0 * u, TRACK) }
+}
+
+priv fn Window.sign(mut w: Window, text: str, y: f32, color: u32) {
+    let u: f32 = w.x.scale()
+    let room: f32 = std.f32.min(w.text.width(text, 13.0 * u), w.c.w.to_f32() - 32.0 * u) + 28.0 * u
+    w.c.round((w.c.w.to_f32() - room) * 0.5, y - 17.0 * u, room, 34.0 * u, 17.0 * u, color)
+    w.write_mid(text, y + 4.5 * u, 13.0 * u, 0xffffff)
+}

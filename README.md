@@ -1,11 +1,13 @@
 # Bloodamp
 
-A music player for the terminal or a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that talks to the sound server, opens the window and draws the letters. The project contains no C code.
+A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project contains no C code. It runs on Linux and Windows.
 
 It plays:
 
 - WAV, FLAC, MP3 and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264 or VP8 pictures and AAC or Vorbis sound
+- M4A: AAC sound on its own
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
 
@@ -27,42 +29,83 @@ tools/build
 
 `./bloodamp --window FILE or FOLDER...` opens a window instead, with a spectrum and the list of songs. The keys are the same. Click a song to play it, drag the two sliders, and scroll over the volume to change it. The window stays open when the list is over.
 
-`--volume` and `--start` set where it begins, `--info` shows what files are, and `--wav OUT` decodes a song to a file. `--help` lists them.
+The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
+
+Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer.
+
+A video fills the window, which takes on its size. The controls show while the mouse moves. In the terminal, only its sound is played.
+
+| In a video | Does |
+|---|---|
+| `f`, or a double click | full screen and back. Esc also leaves it. |
+| `v` | shows the list of songs beside the picture, and hides it again |
+
+The two buttons at the top right do the same.
+
+`--volume` and `--start` set where it begins, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
 
 Songs with the same sample rate and number of channels follow each other without a gap. Others have a short pause between them.
 
+## Windows
+
+`tools/build-windows` tests and builds the Windows version from WSL. The top of the script says what it needs. It makes two programs, which are the same but for one mark in the file:
+
+- `bloodamp.exe` opens the window, with the browser if no files are named. Files can be dropped on its icon too.
+- `bloodamp-console.exe` is for a command prompt, where it can print what `--info`, `--wav` and `--help` have to say. It plays in the window as well: there's no player in the terminal on Windows.
+
+Neither is signed, so Windows may warn before it runs a copy that was downloaded.
+
 ## What it needs
+
+- Windows 10 (version 1703) or later, or Linux as follows
 
 - Linux with PulseAudio, or PipeWire's version of it. WSL has this built in.
 - For the window: an X display, which Wayland desktops offer through Xwayland, and any common TrueType font
-- To build: Blood 0.0.20, which `tools/env` expects in `~/.local/blood`
+- To build on Linux: Blood 0.0.20, which `tools/env` expects in `~/.local/blood`
 
 ## What it doesn't do yet
 
-- Opus, AAC, ALAC and other formats, saved playlists, an equalizer, or video
+- Opus, ALAC and other formats, saved playlists, or an equalizer
+- The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac).
+- VP9, AV1 and H.265 pictures. A WebM file with VP8 pictures and Opus sound plays without its sound, and one with VP9 pictures and Vorbis sound without its pictures.
+- H.264 with more than 8 bits a colour, with colour at more than half size (4:2:2 and 4:4:4), or in the slice arrangements that hardly anything but video calls used
+- MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
+- Every 4K film without a hitch: pictures are decoded on one processor core. 1080p H.264 takes a new computer 7 to 18 ms a picture.
+- Subtitles, a choice of audio track, or decoding on the graphics card
+- Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
 - S3M files for AdLib cards. In a song that mixes both, only the sampled instruments are heard.
 - MOD files with 15 samples, or without a known mark, and XM files from before FastTracker 2.04
 - MP3 files that change sample rate partway: only the parts at the first rate are played
 - Tracker music sounds close to other players, not the same: they all differ in small ways. Songs that rely on a tracker's odder habits can be off.
-- In the window: dropping files onto it, opening it without naming files, kerning, and scripts written from right to left. Letters that no font at hand has show as boxes.
-- Files are read into memory whole, so a very large WAV takes as much memory as its size
+- In the window: kerning, and scripts written from right to left. Letters that no font at hand has show as boxes.
+- Music files are read into memory whole, so a very large WAV takes as much memory as its size
 
 ## Layout
 
-- `src/pulse.blood`: sound output
-- `src/wav.blood`, `flac.blood`, `mp3.blood`, `mp3_frame.blood`: the decoders. `song.blood` picks one.
+- `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on both systems. On Linux they use `pulse.blood` and `x11.blood`, and on Windows `wave.blood` and `glass.blood`. `win.blood` lists the functions of Windows that are called.
+- `src/wav.blood`, `flac.blood`, `mp3.blood`, `mp3_frame.blood`: the decoders. `song.blood` picks one, and `save.blood` writes what comes out to a file.
 - `src/ogg.blood`, `vorbis.blood`, `vorbis_setup.blood`, `vorbis_block.blood`: Ogg files and Vorbis
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
-- `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, `font.blood` reads fonts, and `x11.blood` talks to the display.
+- `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
+- `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
+- `src/h264.blood`: H.264 pictures, starting with what a stream says about itself. `h264_bits.blood` reads the codes, `h264_slice.blood` the blocks and `h264_move.blood` how they move. `h264_refs.blood` keeps the pictures that others refer to, `h264_guess.blood` makes the blocks, `h264_smooth.blood` smooths the seams, and `h264_tables.blood` has the numbers.
+- `src/aac.blood`, `aac_tables.blood`: AAC sound
+- `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it.
+- `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. `dots.blood` is what both kinds of pictures share.
+- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it.
 - `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 
 ## Tests
 
-`tools/env blood test` runs the unit tests. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed.
+`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` compares every picture of the official VP8 test files, `tools/check_h264.py` does the same for H.264, and `tools/check_aac.py` compares sound with the official AAC test files. Each says where to get the files it needs.
 
 ## Credits
 
 The MP3 decoder follows [minimp3](https://github.com/lieff/minimp3), and its tables are converted from there. minimp3 is in the public domain (CC0 1.0).
+
+The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AAC code tables come from VisualOn's encoder, vo-aacenc. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of both.
+
+The H.264 decoder follows Recommendation ITU-T H.264, and its tables come from there. Patents may still cover H.264 in some countries, which matters mostly to those who sell or hand out players.

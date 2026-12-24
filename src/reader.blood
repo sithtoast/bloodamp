@@ -1,0 +1,75 @@
+/// Files that hold a film or its sound, whichever kind they are.
+namespace bloodamp.reader
+
+pub struct Reader {
+    pub size: u64 = 0,
+    pub kind: str = "",
+    pub tracks: Vec<bloodamp.webm.Track> = [],
+    /// In billionths of a second, or 0 if the file doesn't say.
+    pub length: u64 = 0,
+    pub title: str = "",
+    pub artist: str = "",
+    priv webm: Option<bloodamp.webm.Reader> = .None,
+    priv mp4: Option<bloodamp.mp4.Reader> = .None,
+}
+
+pub fn is_film(d: [u8]) -> bool { bloodamp.webm.is_webm(d) || bloodamp.mp4.is_mp4(d) }
+
+pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    let d: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 16, mut d)?
+    } catch { std.sys.IoError { .. } => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    if bloodamp.mp4.is_mp4(d) {
+        let r: bloodamp.mp4.Reader = bloodamp.mp4.open(path)?
+        let tracks: Vec<bloodamp.webm.Track> = std.mem.replace(mut r.tracks, [])
+        for t in tracks { r.tracks.push(bloodamp.webm.Track { number: t.number }) }
+        return Reader { size: r.size, kind: r.kind.clone(), tracks, length: r.length, title: r.title.clone(), artist: r.artist.clone(), mp4: .Some(r) }
+    }
+    let r: bloodamp.webm.Reader = bloodamp.webm.open(path)?
+    let tracks: Vec<bloodamp.webm.Track> = std.mem.replace(mut r.tracks, [])
+    Reader { size: r.size, kind: r.kind.clone(), tracks, length: r.length, title: r.title.clone(), artist: r.artist.clone(), webm: .Some(r) }
+}
+
+/// The next packet of a track. Answers when it's shown or heard, which can be before the start of the film.
+pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<i64> needs { std.sys.Fs } {
+    let time: Option<i64> = .None
+    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { time = m.next(number, mut out); r.mp4 = .Some(m); return time }, .None => () }
+    match move std.mem.replace(mut r.webm, .None) { .Some(w) => { if w.next(number, mut out) is .Some(t) { time = .Some(t.to_i64()) }; r.webm = .Some(w) }, .None => () }
+    time
+}
+
+/// Goes to a place in the file that's no later than `to`. Pictures from there on can still need earlier ones.
+pub fn Reader.seek(mut r: Reader, number: u64, to: u64) needs { std.sys.Fs } {
+    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { m.seek(number, to.to_i64()); r.mp4 = .Some(m) }, .None => () }
+    match move std.mem.replace(mut r.webm, .None) { .Some(w) => { w.seek(to); r.webm = .Some(w) }, .None => () }
+}
+
+/// Whether the file itself says that the last packet needs no others.
+pub fn Reader.is_key(r: Reader) -> bool { if r.mp4 is .Some(m) { m.key } else { false } }
+
+/// When a track is to end, if the file says so.
+pub fn Reader.ends(r: Reader, number: u64) -> Option<i64> { if r.mp4 is .Some(m) { m.ends(number) } else { .None } }
+
+/// About when a track's last packet is, or 0 if that isn't known.
+pub fn Reader.last(r: Reader, number: u64) -> i64 { if r.mp4 is .Some(m) { m.last(number) } else { r.length.to_i64() } }
+
+/// Where a reader is.
+@derive(Copy)
+pub enum Place { Webm { p: bloodamp.webm.Place }, Mp4 { p: bloodamp.mp4.Place }, Nowhere }
+
+pub fn Reader.place(r: Reader, number: u64) -> Place {
+    if r.mp4 is .Some(m) { return .Mp4 { p: m.place(number) } }
+    if r.webm is .Some(w) { return .Webm { p: w.place() } }
+    .Nowhere
+}
+
+pub fn Reader.go_back(mut r: Reader, number: u64, to: Place) {
+    match to {
+        .Mp4 { p } => match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { m.go_back(number, p); r.mp4 = .Some(m) }, .None => () },
+        .Webm { p } => match move std.mem.replace(mut r.webm, .None) { .Some(w) => { w.go_back(p); r.webm = .Some(w) }, .None => () },
+        .Nowhere => (),
+    }
+}

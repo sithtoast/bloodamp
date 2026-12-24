@@ -1,0 +1,47 @@
+namespace bloodamp
+
+test "names sort the way people do" {
+    let names: Vec<str> = ["Film 10.mp4", "film 2.mp4", "b", "Film 02 b.mp4", "A", "film 2.mp4 x"]
+    names.sort_by { a, b => bloodamp.browse.order(a, b) }
+    assert names == ["A", "b", "Film 02 b.mp4", "film 2.mp4", "film 2.mp4 x", "Film 10.mp4"]
+}
+
+test "a folder shows its folders, and then what can be played" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        for d in ["/m/Zoo", "/m/.hidden"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["/m/Zoo/a.mp3", "/m/b 10.MP4", "/m/b 9.flac", "/m/notes.txt", "/m/.hidden/x.mp3", "/m/.y.mp3"] { std.sys.Fs.write(f, b"x")? }
+        let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list("/m")?
+        assert l.len() == 3
+        assert l[0].name == "Zoo" && l[0].folder && l[0].path.replace("\\", "/") == "/m/Zoo"
+        assert l[1].name == "b 9.flac" && !l[1].film && l[2].name == "b 10.MP4" && l[2].film
+        // Everything in it, and in the folders inside. What's named itself is taken as it is.
+        let s: bloodamp.browse.Search = bloodamp.browse.search(["/m/notes.txt", "/m"])
+        let out: Vec<str> = []
+        while s.step(mut out) {}
+        for i in 0..out.len() { out[i] = out[i].replace("\\", "/") }
+        assert out == ["/m/notes.txt", "/m/Zoo/a.mp3", "/m/b 9.flac", "/m/b 10.MP4"]
+    }
+}
+
+test "folders lead up to the root" {
+    assert (bloodamp.browse.up("/a/b") ?? "") == "/a" && (bloodamp.browse.up("/a") ?? "") == "/" && bloodamp.browse.up("/").is_none()
+}
+
+test "dropped files are found by their addresses" {
+    let l: str = "# from a test\r\nfile:///a/%C3%BC%20%23%25.mp4\r\nfile://localhost/b\r\nhttps://example.com/c\r\nfile:/d\r\nfile:///bad%zz\r\nfile://host"
+    assert bloodamp.browse.from_uris(l) == ["/a/ü #%.mp4", "/b", "/d"]
+}
+
+test "every folder has the way up, to the drives on Windows" {
+    if std.os.target() is .Windows {
+        assert bloodamp.browse.up("C:\\Users\\me") == .Some("C:\\Users")
+        assert bloodamp.browse.up("C:\\Users") == .Some("C:\\")
+        assert bloodamp.browse.up("C:\\") == .Some(bloodamp.browse.ROOT)
+        assert bloodamp.browse.last("C:\\") == "C:" && bloodamp.browse.last("C:\\Users") == "Users"
+    } else {
+        assert bloodamp.browse.up("/home/me") == .Some("/home")
+        assert bloodamp.browse.up("/home") == .Some(bloodamp.browse.ROOT)
+        assert bloodamp.browse.last("/home") == "home"
+    }
+    assert bloodamp.browse.up(bloodamp.browse.ROOT).is_none()
+}

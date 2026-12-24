@@ -1,7 +1,26 @@
-/// `bloodamp`: plays music files from a terminal. Everything, decoders included, is Blood.
+/// `bloodamp`: plays music and films, from a terminal or in a window. Everything, decoders included, is Blood.
 Package {
     name: "bloodamp"
     version: "0.1.0"
     entry: "bloodamp.main"
-    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock]
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
+    // Functions of Windows itself, for the Windows version. The Linux one calls none.
+    ffi: Ffi {
+        symbols: [
+            "GetCurrentThreadId", "PostThreadMessageW", "PeekMessageW", "GetMessageW", "TranslateMessage",
+            "DispatchMessageW", "DefWindowProcW", "MsgWaitForMultipleObjectsEx", "CreateEventW", "SetEvent",
+            "CloseHandle", "GetLastError", "GetLogicalDrives", "GetConsoleWindow", "GlobalAlloc", "GlobalFree",
+            "RtlMoveMemory", "SetProcessDpiAwarenessContext", "RegisterClassExW", "CreateWindowExW", "DestroyWindow",
+            "PostQuitMessage", "PostMessageW", "SendMessageW", "ShowWindow", "SetWindowLongPtrW",
+            "GetWindowLongPtrW", "SetWindowTextW", "GetDpiForWindow", "AdjustWindowRectExForDpi", "SetWindowPos",
+            "GetWindowRect", "GetClientRect", "GetWindowPlacement", "SetWindowPlacement", "MonitorFromWindow",
+            "GetMonitorInfoW", "ValidateRect", "LoadCursorW", "SetCursor", "SetCapture", "ReleaseCapture",
+            "TrackMouseEvent", "ScreenToClient", "DwmSetWindowAttribute", "MessageBoxW", "GetDC", "ReleaseDC",
+            "SetDIBitsToDevice", "CreateBitmap", "DeleteObject", "CreateIconIndirect", "DragAcceptFiles",
+            "DragQueryFileW", "DragFinish", "timeBeginPeriod", "waveOutOpen", "waveOutPrepareHeader",
+            "waveOutUnprepareHeader", "waveOutWrite", "waveOutGetPosition", "waveOutSetVolume", "waveOutPause",
+            "waveOutRestart", "waveOutReset", "waveOutClose", "bloodamp_window",
+        ]
+        windows: Link { libs: ["user32", "gdi32", "winmm", "shell32", "dwmapi"] }
+    }
 }

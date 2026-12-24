@@ -39,8 +39,10 @@ test "a small WAV file decodes, and can be moved about in" {
 }
 
 test "what isn't music is refused" {
-    let refused: bool = try { let _ = bloodamp.song.open("x", b"just some words, not a song at all")?; false } catch { bloodamp.pcm.Error { .. } => true }
-    assert refused
+    provide { std.sys.Host } {
+        let refused: bool = try { let _ = bloodamp.song.open("x", b"just some words, not a song at all")?; false } catch { bloodamp.pcm.Error { .. } => true }
+        assert refused
+    }
 }
 
 test "bits of a Vorbis packet come lowest first" {
@@ -72,27 +74,52 @@ priv fn tiny_mod() -> Vec<u8> {
 }
 
 test "a small MOD plays for as long as its rows say" {
-    let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod())?
-    // 64 rows of 6 ticks, each a fiftieth of a second.
-    assert s.info.frames == 64 * 6 * 960
-    let all: Vec<f32> = []
-    while s.next(mut all) > 0 {}
-    assert all.len() == 64 * 6 * 960 * 2
-    let top: f32 = 0.0
-    for x in all { top = std.num.max(top, x.abs()) }
-    assert top > 0.05 && top < 1.0
-    s.seek(200_000)
-    let rest: Vec<f32> = []
-    while s.next(mut rest) > 0 {}
-    assert rest.len() == all.len() - 400_000
-    assert (rest[1000] - all[401_000]).abs() < 0.001
+    provide { std.sys.Host } {
+        let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod())?
+        // 64 rows of 6 ticks, each a fiftieth of a second.
+        assert s.info.frames == 64 * 6 * 960
+        let all: Vec<f32> = []
+        while s.next(mut all) > 0 {}
+        assert all.len() == 64 * 6 * 960 * 2
+        let top: f32 = 0.0
+        for x in all { top = std.num.max(top, x.abs()) }
+        assert top > 0.05 && top < 1.0
+        s.seek(200_000)
+        let rest: Vec<f32> = []
+        while s.next(mut rest) > 0 {}
+        assert rest.len() == all.len() - 400_000
+        assert (rest[1000] - all[401_000]).abs() < 0.001
+    }
+}
+
+test "a song is saved whole, or not at all" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod())?
+        let size: u64 = s.info.frames * 8
+        assert bloodamp.save.save(mut s, "a.wav", size)?.frames == s.info.frames
+        let file: Vec<u8> = std.sys.Fs.read("a.wav")?
+        assert file.len() == size + 44
+        let w: bloodamp.wav.Decoder = bloodamp.wav.open(file)?
+        assert w.info.frames == s.info.frames && w.info.format == s.info.format
+        s.seek(0)
+        let (all, back): (Vec<f32>, Vec<f32>) = ([], [])
+        while s.next(mut all) > 0 {}
+        while w.next(file, mut back) > 0 {}
+        assert all == back
+        // One byte too few to hold it. What was there before stays, and nothing else is left behind.
+        s.seek(0)
+        let refused: bool = try { let _ = bloodamp.save.save(mut s, "a.wav", size - 1)?; false } catch { bloodamp.pcm.Error { .. } => true }
+        assert refused && std.sys.Fs.read("a.wav")? == file && std.sys.Fs.list(".")?.len() == 1
+    }
 }
 
 test "a MOD that's cut off plays what there is" {
-    let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod()[0..1100].to_vec())?
-    let all: Vec<f32> = []
-    while s.next(mut all) > 0 {}
-    assert all.len() == 64 * 6 * 960 * 2
+    provide { std.sys.Host } {
+        let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod()[0..1100].to_vec())?
+        let all: Vec<f32> = []
+        while s.next(mut all) > 0 {}
+        assert all.len() == 64 * 6 * 960 * 2
+    }
 }
 
 /// The bars for a tone, of which there are 48.

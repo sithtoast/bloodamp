@@ -33,6 +33,18 @@ pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
     for r in y0..y1 { for i in r * c.w + x0..r * c.w + x1 { c.px[i] = color } }
 }
 
+/// Darkens the rows from `y` on towards `color`, from `a` of 256 parts of it to `b`.
+@overflow(wrap)
+pub fn Canvas.shade(mut c: Canvas, y: i64, h: i64, a: u32, b: u32, color: u32) {
+    for i in 0..std.num.max(h, 0) {
+        let r: i64 = y + i
+        if r < 0 || r >= c.h.to_i64() { continue }
+        let part: u32 = (a.to_i64() + (b.to_i64() - a.to_i64()) * i / h).to_u32()
+        let o: u64 = r.to_u64() * c.w
+        for k in o..o + c.w { c.px[k] = mix(c.px[k], color, part) }
+    }
+}
+
 /// A shape as how much of each pixel it covers, worked out from its outline.
 ///
 /// Each edge adds, to every row it crosses, the change in cover it makes there. Adding those up from

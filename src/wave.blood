@@ -1,0 +1,242 @@
+/// Plays sound on Windows, through the functions it has had for that since it was young. They take floats of
+/// any rate, follow the default output when it changes, and know which frame is being heard.
+namespace bloodamp.wave
+
+priv const HEADER: u32 = 48
+/// Blocks in a buffer. Each is a twentieth of a second.
+priv const BLOCKS: u64 = 20
+priv const BAD_FORMAT: u32 = 32
+
+/// The device, with at most one stream on it. It works like `bloodamp.pulse.Server`.
+pub struct Server {
+    priv wave: u64 = 0,
+    /// Set whenever a block has been played.
+    pub event: u64 = 0,
+    /// The blocks' sound and headers, in memory that stays put.
+    priv data: u64 = 0,
+    priv headers: u64 = 0,
+    /// Frames in a full block, and in each as it is now.
+    priv block: u64 = 0,
+    priv sizes: Vec<u64> = [],
+    /// The next to be written, and how many the device has.
+    priv next: u64 = 0,
+    priv busy: u64 = 0,
+    priv pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv rate: u64 = 0,
+    priv frame: u64 = 0,
+    priv channels: u64 = 0,
+    /// It only takes two channels, so the rest are mixed into those.
+    priv mixed: bool = false,
+    pub wanted: u64 = 0,
+    pub given: u64 = 0,
+    /// The frame that the device counts from.
+    priv base: u64 = 0,
+    priv heard: u64 = 0,
+    priv heard_at: u64 = 0,
+    priv running: bool = false,
+    priv corked: bool = false,
+    priv draining: bool = false,
+    pub drained: bool = false,
+    pub lost: Option<str> = .None,
+}
+
+pub fn none() -> Server { Server {} }
+
+pub fn connect() -> Server needs { bloodamp.win.Api } fails { bloodamp.pulse.Error } {
+    if !(std.os.target() is .Windows) { return Server {} }
+    // Otherwise waiting is a sixty-fourth of a second at best, and pictures come late.
+    let _ = bloodamp.win.Api.finer_time(1)
+    Server { event: bloodamp.win.Api.event(0, 0, 0, 0) }
+}
+
+pub fn Server.close(mut s: Server) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    s.end()
+    let _ = bloodamp.win.Api.close_handle(s.event)
+}
+
+/// Which loudspeakers the channels are for, in the order WAV and FLAC files keep them.
+priv fn speakers(channels: u32) -> u32 {
+    match channels { 1 => 0x4, 2 => 0x3, 3 => 0x7, 4 => 0x33, 5 => 0x37, 6 => 0x3f, 7 => 0x70f, _ => 0x63f }
+}
+
+pub fn Server.open(mut s: Server, rate: u32, channels: u32, volume: u32) needs { std.sys.Clock, bloodamp.win.Api } fails { bloodamp.pulse.Error } {
+    if !(std.os.target() is .Windows) { return }
+    s.mixed = false
+    let error: u32 = 0
+    let wave: u64 = 0
+    for n in [channels, 2] {
+        let frame: u32 = n * 4
+        let f: bloodamp.win.Format = bloodamp.win.Format { channels: n.to_u16(), rate, speed: rate * frame, frame: frame.to_u16(), speakers: speakers(n) }
+        error = bloodamp.win.Api.wave_open(mut wave, 0xffff_ffff, f, s.event, 0, 0x50000)
+        if error != BAD_FORMAT || channels <= 2 { break }
+        s.mixed = n != 2
+    }
+    if error != 0 { fail bloodamp.pulse.Error { why: if error == 2 || error == 6 { "There's nothing to play sound on." } else { "Windows can't play this kind of sound (error $error)." } } }
+    s.wave = wave
+    s.rate = rate.to_u64()
+    s.channels = channels.to_u64()
+    s.frame = s.channels * 4
+    s.block = std.num.max(s.rate / BLOCKS, 1)
+    let size: u64 = s.block * s.out_frame()
+    s.data = bloodamp.win.Api.memory(0x40, size * BLOCKS)
+    s.headers = bloodamp.win.Api.memory(0x40, HEADER.to_u64() * BLOCKS)
+    if s.data == 0 || s.headers == 0 { fail bloodamp.pulse.Error { why: "There isn't enough memory to play sound." } }
+    s.sizes = std.Vec.filled(BLOCKS, 0u64)
+    for i in 0..BLOCKS {
+        let h: std.bytes.Bytes = std.bytes.Bytes.new()
+        h.push_u64_le(s.data + i * size)
+        h.push_u32_le(size.to_u32())
+        bloodamp.win.Api.copy_in(s.header(i), h)
+        let _ = bloodamp.win.Api.wave_ready(s.wave, s.header(i), HEADER)
+    }
+    s.given = 0
+    s.corked = false
+    s.start_over()
+    s.set_volume(volume)
+}
+
+priv fn Server.header(s: Server, i: u64) -> u64 { s.headers + i * HEADER.to_u64() }
+priv fn Server.out_frame(s: Server) -> u64 { if s.mixed { 8 } else { s.frame } }
+
+/// Nothing is with the device: it counts from here.
+priv fn Server.start_over(mut s: Server) needs { std.sys.Clock } {
+    s.next = 0
+    s.busy = 0
+    s.pending.clear()
+    s.wanted = s.block * BLOCKS * s.frame
+    s.base = s.given
+    s.heard = s.given
+    s.heard_at = std.sys.Clock.now()
+    s.running = false
+    s.draining = false
+    s.drained = false
+}
+
+pub fn Server.is_open(s: Server) -> bool { s.wave != 0 }
+
+/// Takes interleaved samples, and hands them on by the block.
+pub fn Server.play(mut s: Server, samples: [f32]) needs { bloodamp.win.Api } {
+    if s.mixed {
+        loop (at: u64 = 0) {
+            if at + s.channels > samples.len() { break }
+            let (l, r) = mix(samples[at..at + s.channels])
+            s.pending.push_u32_le(l.to_bits())
+            s.pending.push_u32_le(r.to_bits())
+            continue(at + s.channels)
+        }
+    }
+    else { for x in samples { s.pending.push_u32_le(x.to_bits()) } }
+    s.wanted -= std.num.min(s.wanted, samples.len() * 4)
+    s.given += samples.len() / s.channels
+    while s.pending.len() >= s.block * s.out_frame() && s.lost.is_none() { s.write(s.block) }
+}
+
+/// Any number of channels in two, with the front left and right at half, so that it can't get too loud.
+priv fn mix(x: [f32]) -> (f32, f32) {
+    let l: f32 = x[0]
+    let r: f32 = x[1]
+    // Three and more than four have one in the middle, and after that, but for five, comes the low one.
+    let n: u64 = x.len()
+    let i: u64 = 2
+    if n == 3 || n > 4 { l += x[2] * 0.7; r += x[2] * 0.7; i = 3 }
+    if n > 5 { i = 4 }
+    if n == 7 { l += x[4] * 0.5; r += x[4] * 0.5; i = 5 }
+    while i + 1 < n { l += x[i] * 0.7; r += x[i + 1] * 0.7; i += 2 }
+    (l * 0.5, r * 0.5)
+}
+
+/// Gives the device a block of `frames`.
+priv fn Server.write(mut s: Server, frames: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if s.busy == BLOCKS { return }
+    let size: u64 = frames * s.out_frame()
+    let h: u64 = s.header(s.next)
+    bloodamp.win.Api.copy_in(s.data + s.next * s.block * s.out_frame(), s.pending.view_range(0, size))
+    s.pending.consume(size)
+    let len: std.bytes.Bytes = std.bytes.Bytes.new()
+    len.push_u32_le(size.to_u32())
+    bloodamp.win.Api.copy_in(h + 8, len)
+    let error: u32 = bloodamp.win.Api.wave_write(s.wave, h, HEADER)
+    if error != 0 { s.lost = .Some("The sound output is gone (error $error)."); return }
+    s.sizes[s.next] = frames
+    s.next = (s.next + 1) % BLOCKS
+    s.busy += 1
+}
+
+/// Sees which blocks have been played, and where the device is. Call it often.
+pub fn Server.look(mut s: Server) needs { std.sys.Clock, bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if s.wave == 0 { return }
+    while s.busy > 0 {
+        let first: u64 = (s.next + BLOCKS - s.busy) % BLOCKS
+        let flags: u32 = 0
+        bloodamp.win.Api.copy_u32(mut flags, s.header(first) + 24, 4)
+        if (flags & 1) == 0 { break }
+        s.busy -= 1
+        s.wanted += s.sizes[first] * s.frame
+    }
+    // The end can be shorter than a block, and there has to be room for it.
+    if s.draining && !s.pending.is_empty() && s.busy < BLOCKS { s.write(s.pending.len() / s.out_frame()) }
+    if s.draining && s.busy == 0 && s.pending.is_empty() { s.draining = false; s.drained = true; s.heard = s.given; s.running = false; return }
+
+    let now: u64 = std.sys.Clock.now()
+    if now < s.heard_at + 10_000_000 { return }
+    let p: bloodamp.win.Place = bloodamp.win.Place {}
+    if bloodamp.win.Api.wave_place(s.wave, mut p, 12) != 0 { return }
+    let told: i64 = (s.base + (if p.kind == 4 { p.at.to_u64() / s.out_frame() } else { p.at.to_u64() })).to_i64()
+    let guess: i64 = s.heard_now().to_i64()
+    let off: i64 = told - guess
+    // It counts in steps of a hundredth of a second or so. The clock runs smoothly between them.
+    let at: i64 = if !s.running || off.abs() > (s.rate / 12).to_i64() { told } else { guess + off / 8 }
+    s.heard = std.num.clamp(at, 0, s.given.to_i64()).to_u64()
+    s.heard_at = now
+    s.running = !s.corked && s.busy > 0 && told > s.base.to_i64()
+}
+
+pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
+    if !s.running { return s.heard }
+    std.num.min(s.heard + (std.sys.Clock.now() - s.heard_at) / 1000 * s.rate / 1_000_000, s.given)
+}
+
+pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock, bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if s.wave == 0 { return }
+    s.heard = s.heard_now()
+    s.heard_at = std.sys.Clock.now()
+    s.running = false
+    s.corked = on
+    let _ = if on { bloodamp.win.Api.wave_pause(s.wave) } else { bloodamp.win.Api.wave_go_on(s.wave) }
+}
+
+pub fn Server.flush(mut s: Server) needs { std.sys.Clock, bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if s.wave == 0 { return }
+    let _ = bloodamp.win.Api.wave_reset(s.wave)
+    let _ = if s.corked { bloodamp.win.Api.wave_pause(s.wave) } else { bloodamp.win.Api.wave_go_on(s.wave) }
+    s.start_over()
+}
+
+/// Takes PulseAudio's kind of volume, which is on a curve. Windows' own is not.
+pub fn Server.set_volume(mut s: Server, v: u32) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if s.wave == 0 { return }
+    let x: f32 = v.to_f32() / bloodamp.pulse.FULL_VOLUME.to_f32()
+    let one: u32 = (x * x * x * 65535.0 + 0.5).to_u32()
+    let _ = bloodamp.win.Api.wave_volume(s.wave, one | one << 16)
+}
+
+pub fn Server.drain(mut s: Server) { if s.wave != 0 { s.draining = true } }
+
+pub fn Server.end(mut s: Server) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if s.wave == 0 { return }
+    let _ = bloodamp.win.Api.wave_reset(s.wave)
+    for i in 0..BLOCKS { let _ = bloodamp.win.Api.wave_done(s.wave, s.header(i), HEADER) }
+    let _ = bloodamp.win.Api.wave_close(s.wave)
+    let _ = bloodamp.win.Api.free(s.headers)
+    let _ = bloodamp.win.Api.free(s.data)
+    s.wave = 0
+    s.busy = 0
+    s.wanted = 0
+}

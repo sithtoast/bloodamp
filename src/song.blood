@@ -7,6 +7,7 @@ pub enum Decoder {
     Mp3 { d: bloodamp.mp3.Decoder }
     Vorbis { d: bloodamp.vorbis.Decoder }
     Tracker { d: bloodamp.tracker.Decoder }
+    Film { d: bloodamp.film.Decoder }
     /// Only while another function holds the real one.
     Away
 }
@@ -19,8 +20,15 @@ pub struct Song {
     priv dec: Decoder,
 }
 
+/// Whether a file that starts with `d` is read as it plays, and `open` needs no more of it.
+pub fn is_streamed(d: [u8]) -> bool { bloodamp.film.is_film(d) }
+
 /// Works out what `data` is from its contents, not its name.
-pub fn open(path: str, move data: Vec<u8>) -> Song fails { bloodamp.pcm.Error } {
+pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    if is_streamed(data) {
+        let d: bloodamp.film.Decoder = bloodamp.film.open(path)?
+        return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Film { d } }
+    }
     let skip: u64 = bloodamp.tags.id3v2_len(data)
     let dec: Decoder = if bloodamp.wav.is_wav(data) { .Wav { d: bloodamp.wav.open(data)? } }
         else if bloodamp.flac.is_flac(data) { .Flac { d: bloodamp.flac.open(data)? } }
@@ -47,7 +55,7 @@ pub fn open(path: str, move data: Vec<u8>) -> Song fails { bloodamp.pcm.Error } 
         }
         else {
             try { .Mp3 { d: bloodamp.mp3.open(data)? } } catch {
-                bloodamp.pcm.Error { why } => fail bloodamp.pcm.Error { why: if why.is_empty() { "it isn't a kind of music file Bloodamp knows" } else { why } },
+                bloodamp.pcm.Error { why } => fail bloodamp.pcm.Error { why: if why.is_empty() { "it isn't a kind of file Bloodamp knows" } else { why } },
             }
         }
     Song { path: path.clone(), info: dec.info(), data, dec }
@@ -61,18 +69,19 @@ pub fn Decoder.info(d: Decoder) -> bloodamp.pcm.Info {
         .Mp3 { d } => d.info.clone(),
         .Vorbis { d } => d.info.clone(),
         .Tracker { d } => d.info.clone(),
+        .Film { d } => d.info.clone(),
         .Away => bloodamp.pcm.Info { format: bloodamp.pcm.Format { rate: 1, channels: 1 } },
     }
 }
 
 /// The frame the next sound starts at.
-pub fn Song.pos(s: Song) -> u64 { match s.dec { .Wav { d } => d.pos, .Flac { d } => d.pos, .Mp3 { d } => d.pos, .Vorbis { d } => d.pos, .Tracker { d } => d.place(), .Away => 0 } }
+pub fn Song.pos(s: Song) -> u64 { match s.dec { .Wav { d } => d.pos, .Flac { d } => d.pos, .Mp3 { d } => d.pos, .Vorbis { d } => d.pos, .Tracker { d } => d.place(), .Film { d } => d.pos, .Away => 0 } }
 
 /// How many damaged frames have been left out.
-pub fn Song.bad(s: Song) -> u64 { match s.dec { .Wav { .. } => 0, .Flac { d } => d.bad, .Mp3 { d } => d.bad, .Vorbis { d } => d.bad, .Tracker { .. } => 0, .Away => 0 } }
+pub fn Song.bad(s: Song) -> u64 { match s.dec { .Wav { .. } => 0, .Flac { d } => d.bad, .Mp3 { d } => d.bad, .Vorbis { d } => d.bad, .Tracker { .. } => 0, .Film { d } => d.bad(), .Away => 0 } }
 
 /// Adds the next piece of sound to `out`, interleaved. Answers its length in frames, 0 at the end.
-pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 {
+pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
     let n: u64 = 0
     match move std.mem.replace(mut s.dec, .Away) {
         .Wav { d } => { n = d.next(s.data, mut out); s.dec = .Wav { d } },
@@ -80,19 +89,24 @@ pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 {
         .Mp3 { d } => { n = d.next(s.data, mut out); s.dec = .Mp3 { d } },
         .Vorbis { d } => { n = d.next(s.data, mut out); s.dec = .Vorbis { d } },
         .Tracker { d } => { n = d.next(mut out); s.dec = .Tracker { d } },
+        .Film { d } => { n = d.next(mut out); s.dec = .Film { d } },
         .Away => (),
     }
     n
 }
 
 /// Moves to `frame`, or to the end if that's sooner.
-pub fn Song.seek(mut s: Song, frame: u64) {
+pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
     match move std.mem.replace(mut s.dec, .Away) {
         .Wav { d } => { d.seek(frame); s.dec = .Wav { d } },
         .Flac { d } => { d.seek(s.data, frame); s.dec = .Flac { d } },
         .Mp3 { d } => { d.seek(s.data, frame); s.dec = .Mp3 { d } },
         .Vorbis { d } => { d.seek(frame); s.dec = .Vorbis { d } },
         .Tracker { d } => { d.seek(frame); s.dec = .Tracker { d } },
+        .Film { d } => { d.seek(frame); s.dec = .Film { d } },
         .Away => (),
     }
 }
+
+/// The pictures that go with it, if it's a film whose pictures can be shown.
+pub fn Song.shape(s: Song) -> Option<bloodamp.film.Shape> { match s.dec { .Film { d } => d.shape, _ => .None } }

@@ -1,0 +1,798 @@
+/// AAC sound: the plain kind (Low Complexity), which nearly everything uses.
+///
+/// The kinds made for few bits a second (HE-AAC) have the same thing inside, with half the sample rate,
+/// and tell how to make up the high tones that are missing. This plays what's inside.
+namespace bloodamp.aac
+
+/// Frames in a packet.
+pub const FRAMES: u64 = 1024
+/// The most channels there can be.
+priv const CHANNELS: u64 = 8
+
+/// The books that aren't codes for numbers: nothing there, noise, and the left channel again.
+priv const NOTHING: u8 = 0
+priv const NOISE: u8 = 13
+priv const AGAIN_FLIPPED: u8 = 14
+priv const AGAIN: u8 = 15
+
+/// The kinds of block.
+priv const LONG: u8 = 0
+priv const STARTING: u8 = 1
+priv const EIGHT: u8 = 2
+priv const STOPPING: u8 = 3
+
+/// A book of codes: the short ones by what's next in the packet, and all of them in order.
+priv struct Book { quick: Vec<u16> = [], order: Vec<(u32, u16)> = [] }
+
+/// How the frequencies of a block are laid out.
+@derive(Copy)
+priv struct Layout {
+    kind: u8 = 0,
+    /// Whether its slopes are Kaiser and Bessel's, or plain sines.
+    steep: bool = false,
+    bands: u64 = 0,
+    /// Short blocks come in groups that share how loud they are.
+    groups: u64 = 1,
+    sizes: [u64; 8] = [1, 0, 0, 0, 0, 0, 0, 0],
+}
+
+/// A filter that shapes noise in time, over some of the frequencies.
+@derive(Copy)
+priv struct Filter { block: u64, from: u64, to: u64, order: u64, down: bool, by: [f32; 32] }
+
+priv struct Channel {
+    layout: Layout = Layout {},
+    /// For each band of each group: its book, and how loud it is.
+    books: [u8; 512] = [0; 512],
+    levels: [i32; 512] = [0; 512],
+    filters: Vec<Filter> = [],
+    lines: Vec<f32> = std.Vec.filled(1024, 0.0f32),
+    /// What of the last block goes into the next, and the shape of its slope.
+    rest: Vec<f32> = std.Vec.filled(1024, 0.0f32),
+    steep: bool = false,
+}
+
+/// One, two or no channels that come together: what kind, its number, and which channels it gives.
+@derive(Copy)
+priv struct Element { kind: u8, tag: u8, to: [u64; 2] }
+
+/// A channel that's mixed into others, for sounds that come from everywhere.
+priv struct Shared {
+    tag: u8 = 0,
+    used: bool = false,
+    /// When to mix it in: before the filters, after them, or once it's sound.
+    stage: u32 = 0,
+    /// What kind of element to, its number, and which of its channels: 1 for the right one, 2 for the left,
+    /// 3 for both on their own, or 0 for both alike.
+    to: Vec<(u8, u8, u32)> = [],
+    gains: Vec<Vec<f32>> = [],
+    c: Channel = Channel {},
+    sound: Vec<f32> = [],
+}
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    /// Packets that were damaged.
+    pub bad: u64 = 0,
+    /// It's of a kind whose high tones are missing here.
+    pub dull: bool = false,
+    priv rate: u64 = 0,
+    priv elements: Vec<Element> = [],
+    /// Whether the elements go by their numbers, or by the order they come in.
+    priv tagged: bool = false,
+    priv books: Vec<Book> = [],
+    priv long: bloodamp.vorbis.Turn = bloodamp.vorbis.turn(2048),
+    priv short: bloodamp.vorbis.Turn = bloodamp.vorbis.turn(256),
+    /// The rising halves of the slopes: sines and steep ones, long and short.
+    priv slopes: [Vec<f32>; 4] = [sines(1024), steep(1024, 4.0), sines(128), steep(128, 6.0)],
+    /// The loudness of each level, from a quarter of a power of two to the next, and numbers to 4/3.
+    priv gains: Vec<f32> = [],
+    priv powers: Vec<f32> = [],
+    priv channels: Vec<Channel> = [],
+    /// The element that each channel came in, by kind and number, and which half of it.
+    priv names: [(u8, u8, u8); 8],
+    priv shared: Vec<Shared> = [],
+    /// A packet with some zeros after it, and where in it we are, in bits.
+    priv data: Vec<u8> = [],
+    priv at: u64 = 0,
+    priv seed: u32 = 1,
+    priv block: Vec<f32> = std.Vec.filled(2048, 0.0f32),
+    priv one: Vec<f32> = std.Vec.filled(1024, 0.0f32),
+    priv out: Vec<f32> = [],
+}
+
+priv struct Broken {}
+
+priv fn sines(n: u64) -> Vec<f32> {
+    let w: Vec<f32> = []
+    for i in 0..n { w.push(std.f64.sin((i.to_f64() + 0.5) / n.to_f64() * std.f64.PI / 2.0).to_f32()) }
+    w
+}
+
+/// Kaiser and Bessel's slope.
+priv fn steep(n: u64, alpha: f64) -> Vec<f32> {
+    let sums: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..n + 1 {
+        let r: f64 = 2.0 * i.to_f64() / n.to_f64() - 1.0
+        let x: f64 = std.f64.PI * alpha * std.f64.sqrt(std.f64.max(1.0 - r * r, 0.0)) / 2.0
+        let (term, bessel) = (1.0f64, 1.0f64)
+        for k in 1..60 { term *= x / k.to_f64() * (x / k.to_f64()); bessel += term }
+        sum += bessel
+        sums.push(sum)
+    }
+    let w: Vec<f32> = []
+    for i in 0..n { w.push(std.f64.sqrt(sums[i] / sum).to_f32()) }
+    w
+}
+
+priv fn book(n: u64) -> Book {
+    let b: Book = Book { quick: std.Vec.filled(1024, 0u16) }
+    for i in 0..BOOKS[n + 1] - BOOKS[n] {
+        let len: u32 = LENGTHS[BOOKS[n] + i].to_u32()
+        let code: u32 = CODES[BOOKS[n] + i] << (32 - len)
+        let what: u16 = (i << 5).to_u16() | len.to_u16()
+        b.order.push((code, what))
+        if len <= 10 { for k in 0..1u32 << (10 - len) { b.quick[((code >> 22) + k).to_u64()] = what } }
+    }
+    b.order.sort_by { x, y => x.0.cmp(y.0) }
+    b
+}
+
+/// Makes a decoder from what a file says about its sound.
+pub fn decoder(setup: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    let broken: bloodamp.pcm.Error = bloodamp.pcm.Error { why: "its sound is damaged" }
+    if setup.len() < 2 { fail broken }
+    let d: Decoder = Decoder { names: [(9, 0, 0); 8], info: bloodamp.pcm.Info { kind: "AAC", format: bloodamp.pcm.Format { rate: 0, channels: 0 } } }
+    d.load(setup)
+    let kind: u32 = d.kind()
+    let (rate, own) = d.rate()
+    let channels: u32 = d.take(4)
+    if kind == 5 || kind == 29 {
+        // The rate with the high tones, and then the kind that's inside.
+        let _ = d.rate()
+        kind = d.kind()
+        d.dull = true
+    }
+    if kind != 2 {
+        let name: str = match kind { 1 => "AAC Main", 3 => "AAC SSR", 4 => "AAC LTP", 23 => "AAC-LD", 39 => "AAC-ELD", 42 => "xHE-AAC", _ => "a rare kind of AAC" }
+        fail bloodamp.pcm.Error { why: "its sound is $name, which Bloodamp can't play yet" }
+    }
+    if d.take(1) == 1 { fail bloodamp.pcm.Error { why: "its sound is a kind of AAC for broadcasting, which Bloodamp can't play yet" } }
+    if d.take(1) == 1 { let _ = d.take(14) }
+    let _ = d.take(1)
+    d.rate = own
+    let count: u64 = 0
+    if channels == 0 {
+        d.tagged = true
+        let _ = d.take(4)
+        try { count = d.program()? } catch { Broken {} => fail broken }
+    } else { count = d.usual(channels) }
+    // The same can also be said at the end, for players that know of it.
+    if !d.dull && d.at + 17 <= setup.len() * 8 && d.take(11) == 0x2b7 && d.kind() == 5 { d.dull = d.take(1) == 1 }
+    if count == 0 || d.at > setup.len() * 8 { fail broken }
+    if count > CHANNELS { fail bloodamp.pcm.Error { why: "its sound has $count channels, and up to 8 are supported" } }
+    d.info.format = bloodamp.pcm.check(bloodamp.pcm.Format { rate, channels: count.to_u32() })?
+    for i in 0..12u64 { d.books.push(book(i)) }
+    for i in 0..4 { d.gains.push(std.f64.pow(2.0, i.to_f64() / 4.0).to_f32()) }
+    for i in 0..8192 { d.powers.push(std.f64.pow(i.to_f64(), 4.0 / 3.0).to_f32()) }
+    for _ in 0..count { d.channels.push(Channel {}) }
+    d
+}
+
+priv fn Decoder.load(mut d: Decoder, p: [u8]) {
+    d.data.clear()
+    d.data.push_bytes(p)
+    for _ in 0..16u64 { d.data.push(0) }
+    d.at = 0
+}
+
+/// The next 32 bits, or zeros past the end.
+@inline(always) @overflow(wrap)
+priv fn Decoder.peek(d: Decoder) -> u32 {
+    let i: u64 = d.at >> 3
+    if i + 8 > d.data.len() { return 0 }
+    ((std.bytes.load_u64_be(d.data, i) << (d.at & 7)) >> 32).to_u32()
+}
+
+@inline(always) @overflow(wrap)
+priv fn Decoder.take(mut d: Decoder, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let x: u32 = d.peek() >> (32 - n)
+    d.at += n.to_u64()
+    x
+}
+
+/// Whether more was read than there is.
+priv fn Decoder.over(d: Decoder) -> bool { d.at > (d.data.len() - 16) * 8 }
+
+priv fn Decoder.kind(mut d: Decoder) -> u32 { let k: u32 = d.take(5); if k == 31 { 32 + d.take(6) } else { k } }
+
+/// A sample rate, and the number of the tables that go with it.
+priv fn Decoder.rate(mut d: Decoder) -> (u32, u64) {
+    let n: u64 = d.take(4).to_u64()
+    if n < 13 { return (RATES[n], std.num.min(n, 11)) }
+    let rate: u32 = d.take(24)
+    let near: u64 = 0
+    let limits: [u32; 11] = [92017, 75132, 55426, 46009, 37566, 27713, 23004, 18783, 13856, 11502, 9391]
+    while near < 11 && rate < limits[near] { near += 1 }
+    (rate, near)
+}
+
+/// The channels in one of the usual arrangements. Players want them in another order than AAC has them.
+priv fn Decoder.usual(mut d: Decoder, n: u32) -> u64 {
+    let (one, two, low) = (0u8, 1u8, 3u8)
+    match n {
+        1 => { d.elements = [element(one, 0, 0, 0)]; 1 },
+        // Two single ones are rare, but there's no other way to take them.
+        2 => { d.elements = [element(two, 0, 0, 1), element(one, 0, 0, 0), element(one, 1, 1, 1)]; 2 },
+        3 => { d.elements = [element(one, 0, 2, 2), element(two, 0, 0, 1)]; 3 },
+        4 => { d.elements = [element(one, 0, 2, 2), element(two, 0, 0, 1), element(one, 1, 3, 3)]; 4 },
+        5 => { d.elements = [element(one, 0, 2, 2), element(two, 0, 0, 1), element(two, 1, 3, 4)]; 5 },
+        6 => { d.elements = [element(one, 0, 2, 2), element(two, 0, 0, 1), element(two, 1, 4, 5), element(low, 0, 3, 3)]; 6 },
+        7 | 12 => { d.elements = [element(one, 0, 2, 2), element(two, 0, 0, 1), element(two, 1, 6, 7), element(two, 2, 4, 5), element(low, 0, 3, 3)]; 8 },
+        11 => { d.elements = [element(one, 0, 2, 2), element(two, 0, 0, 1), element(two, 1, 5, 6), element(one, 1, 4, 4), element(low, 0, 3, 3)]; 7 },
+        _ => 0,
+    }
+}
+
+priv fn element(kind: u8, tag: u8, a: u64, b: u64) -> Element { Element { kind, tag, to: [a, b] } }
+
+/// The channels as a file lists them itself.
+priv fn Decoder.program(mut d: Decoder) -> u64 fails { Broken } {
+    let _ = d.take(6)
+    let counts: [u64; 4] = [0; 4]
+    for i in 0..3u64 { counts[i] = d.take(4).to_u64() }
+    counts[3] = d.take(2).to_u64()
+    let data: u32 = d.take(3)
+    let mixers: u32 = d.take(4)
+    if d.take(1) == 1 { let _ = d.take(4) }
+    if d.take(1) == 1 { let _ = d.take(4) }
+    if d.take(1) == 1 { let _ = d.take(3) }
+    // Each channel's place among all that there could be, and then only those that there are.
+    let found: Vec<(u64, u8, u8, u64)> = []
+    for i in 0..4u64 {
+        // In front: left, right, middle, and two more. Beside, behind, and the low one.
+        let pairs: [u64; 4] = [0, 9, 4, 3]
+        let single: [u64; 4] = [2, 9, 8, 3]
+        let (singles, twos) = (0u64, 0u64)
+        for k in 0..counts[i] {
+            let two: bool = i < 3 && d.take(1) == 1
+            let tag: u8 = d.take(4).to_u8()
+            if two {
+                let at: u64 = if i == 0 && twos > 0 { 6 } else { pairs[i] }
+                found.push((at * 100 + k * 2, 1, tag, 0))
+                found.push((at * 100 + 100 + k * 2, 1, tag, 1))
+                twos += 1
+            } else { found.push((single[i] * 100 + singles, if i == 3 { 3 } else { 0 }, tag, 0)); singles += 1 }
+        }
+    }
+    for _ in 0..data { let _ = d.take(4) }
+    for _ in 0..mixers { let _ = d.take(5) }
+    d.at = (d.at + 7) / 8 * 8
+    let n: u32 = d.take(8)
+    d.at += n.to_u64() * 8
+    if d.over() { fail Broken {} }
+    d.elements.clear()
+    for i in 0..found.len() {
+        let (place, kind, tag, half) = found[i]
+        let to: u64 = 0
+        for f in found { if f.0 < place { to += 1 } }
+        let known: bool = false
+        for e in mut d.elements { if e.kind == kind && e.tag == tag { e.to[half] = to; known = true } }
+        if !known { d.elements.push(Element { kind, tag, to: [to; 2] }) }
+    }
+    found.len()
+}
+
+/// Forgets what came before, to go on from somewhere else.
+pub fn Decoder.cut(mut d: Decoder) { for c in mut d.channels { std.slice.fill(mut c.rest, 0.0); c.steep = false }; d.shared.clear() }
+
+/// Decodes a packet and adds its sound to `out`. Answers how many frames that is.
+pub fn Decoder.feed(mut d: Decoder, p: [u8], mut out: Vec<f32>) -> u64 {
+    if p.is_empty() { return 0 }
+    d.load(p)
+    let count: u64 = d.channels.len()
+    d.clear()
+    let good: bool = true
+    let given: u32 = 0
+    try { given = d.packet()? } catch { Broken {} => good = false }
+    // Better a gap than a bang.
+    if !good || d.over() { d.bad += 1; d.clear() }
+    for i in 0..d.shared.len() {
+        if !d.shared[i].used { continue }
+        let s: Shared = std.mem.replace(mut d.shared[i], Shared {})
+        shape(mut s.c)
+        if s.stage == 3 { d.sound(mut s.c); s.sound = d.one.clone() }
+        d.shared[i] = s
+    }
+    if d.out.len() != FRAMES * count { d.out = std.Vec.filled(FRAMES * count, 0.0f32) }
+    for i in 0..count {
+        let c: Channel = std.mem.replace(mut d.channels[i], Channel {})
+        d.mix(i, 0, mut c.lines)
+        shape(mut c)
+        d.mix(i, 1, mut c.lines)
+        d.sound(mut c)
+        d.channels[i] = c
+        let one: Vec<f32> = std.mem.replace(mut d.one, [])
+        d.mix(i, 3, mut one)
+        for k in 0..FRAMES { d.out[k * count + i] = one[k] }
+        d.one = one
+    }
+    // One channel where two were promised is for both.
+    if count == 2 && given == 1 && !d.tagged { for i in 0..FRAMES { d.out[2 * i + 1] = d.out[2 * i] } }
+    for x in d.out { out.push(x) }
+    FRAMES
+}
+
+/// Has nothing in any channel.
+priv fn Decoder.clear(mut d: Decoder) {
+    for c in mut d.channels { std.slice.fill(mut c.lines, 0.0); c.filters.clear(); c.layout = Layout { steep: c.steep } }
+    for s in mut d.shared { s.used = false }
+    d.names = [(9, 0, 0); 8]
+}
+
+/// Mixes into channel `n` what's shared with it at this stage.
+@overflow(wrap)
+priv fn Decoder.mix(d: Decoder, n: u64, stage: u32, mut into: [f32]) {
+    let (kind, tag, half) = d.names[n]
+    for s in d.shared {
+        if !s.used || s.stage != stage { continue }
+        let list: u64 = 0
+        for (k, t, which) in s.to {
+            let second: u64 = if which == 3 { 1 } else { 0 }
+            if k == kind && t == tag && (kind == 0 || which == 0 || which == 3 || which == 2 && half == 0 || which == 1 && half == 1) {
+                let gains: Vec<f32> = s.gains[list + (if half == 1 { second } else { 0 })].clone()
+                if stage == 3 { for i in 0..FRAMES { into[i] += s.sound[i] * gains[0] } }
+                else {
+                    let l: Layout = s.c.layout
+                    let block: u64 = 0
+                    for g in 0..l.groups {
+                        for b in 0..l.bands {
+                            if s.c.books[g * 64 + b] == NOTHING { continue }
+                            for w in block..block + l.sizes[g] {
+                                for i in w * 128 + edge(d.rate, l.kind == EIGHT, b)..w * 128 + edge(d.rate, l.kind == EIGHT, b + 1) { into[i] += s.c.lines[i] * gains[g * 64 + b] }
+                            }
+                        }
+                        block += l.sizes[g]
+                    }
+                }
+            }
+            list += 1 + second
+        }
+    }
+}
+
+/// Reads a channel that's for others.
+priv fn Decoder.shared(mut d: Decoder, tag: u8) fails { Broken } {
+    let at: u64 = d.shared.len()
+    for i in 0..d.shared.len() { if d.shared[i].tag == tag { at = i } }
+    if at == d.shared.len() { d.shared.push(Shared { tag }) }
+    let s: Shared = std.mem.replace(mut d.shared[at], Shared { tag })
+    s.to.clear()
+    s.gains.clear()
+    std.slice.fill(mut s.c.lines, 0.0)
+    let alone: bool = d.take(1) == 1
+    let lists: u64 = 0
+    for _ in 0..d.take(3) + 1 {
+        let kind: u8 = d.take(1).to_u8()
+        let to: u8 = d.take(4).to_u8()
+        let which: u32 = if kind == 1 { d.take(2) } else { 2 }
+        s.to.push((kind, to, which))
+        lists += if which == 3 { 2 } else { 1 }
+    }
+    let after: u32 = d.take(1)
+    s.stage = if alone { 3 } else { after }
+    let signs: bool = d.take(1) == 1
+    let step: f64 = [0.125f64, 0.25, 0.5, 1.0][d.take(2).to_u64()]
+    d.channel(mut s.c, false)?
+    let l: Layout = s.c.layout
+    for n in 0..lists {
+        let gains: Vec<f32> = std.Vec.filled(512, 1.0f32)
+        if n > 0 {
+            let same: bool = alone || d.take(1) == 1
+            let gain: i32 = if same { d.symbol(0)?.to_i32() - 60 } else { 0 }
+            if same { std.slice.fill(mut gains, std.f64.pow(2.0, - gain.to_f64() * step).to_f32()) }
+            else {
+                for g in 0..l.groups {
+                    for b in 0..l.bands {
+                        if s.c.books[g * 64 + b] == NOTHING { continue }
+                        gain += d.symbol(0)?.to_i32() - 60
+                        let by: f64 = std.f64.pow(2.0, - (if signs { gain >> 1 } else { gain }).to_f64() * step)
+                        gains[g * 64 + b] = (if signs && gain & 1 == 1 { - by } else { by }).to_f32()
+                    }
+                }
+            }
+        }
+        s.gains.push(gains)
+    }
+    s.used = true
+    d.shared[at] = s
+}
+
+/// Reads a packet. Answers which channels were in it, a bit for each.
+priv fn Decoder.packet(mut d: Decoder) -> u32 fails { Broken } {
+    let seen: [u8; 4] = [0; 4]
+    let given: u32 = 0
+    loop {
+        if d.over() { fail Broken {} }
+        let kind: u32 = d.take(3)
+        if kind == 7 { return given }
+        if kind == 6 {
+            // Filling, which can also be how to make high tones.
+            let n: u32 = d.take(4)
+            if n == 15 { n = 14 + d.take(8) }
+            d.at += n.to_u64() * 8
+            continue
+        }
+        let tag: u8 = d.take(4).to_u8()
+        match kind {
+            4 => {
+                let whole: bool = d.take(1) == 1
+                let n: u32 = d.take(8)
+                if n == 255 { n += d.take(8) }
+                if whole { d.at = (d.at + 7) / 8 * 8 }
+                d.at += n.to_u64() * 8
+            },
+            5 => { let keep: Vec<Element> = d.elements.clone(); let _ = d.program()?; d.elements = keep },
+            2 => d.shared(tag)?,
+            _ => {
+                let name: u8 = if d.tagged { tag } else { seen[kind.to_u64()] }
+                seen[kind.to_u64()] += 1
+                let to: Option<[u64; 2]> = .None
+                for e in d.elements { if e.kind == kind.to_u8() && e.tag == name && to.is_none() { to = .Some(e.to) } }
+                // One that nobody told of still has to be read.
+                let spare: [Channel; 2] = [Channel {}, Channel {}]
+                let (a, b) = match to { .Some(t) => (t[0], t[1]), .None => (0u64, 1u64) }
+                if to.is_some() {
+                    given |= 1 << a.to_u32()
+                    d.names[a] = (kind.to_u8(), tag, 0)
+                    if kind == 1 { given |= 1 << b.to_u32(); d.names[b] = (1, tag, 1) }
+                }
+                if to.is_some() { spare[0] = std.mem.replace(mut d.channels[a], Channel {}); if kind == 1 { spare[1] = std.mem.replace(mut d.channels[b], Channel {}) } }
+                let good: bool = true
+                try { if kind == 1 { d.pair(mut spare)? } else { d.channel(mut spare[0], false)? } } catch { Broken {} => good = false }
+                if to.is_some() {
+                    if kind == 1 { d.channels[b] = std.mem.replace(mut spare[1], Channel {}) }
+                    d.channels[a] = std.mem.replace(mut spare[0], Channel {})
+                }
+                if !good { fail Broken {} }
+            },
+        }
+    }
+}
+
+/// How a block's frequencies are laid out.
+priv fn Decoder.layout(mut d: Decoder) -> Layout fails { Broken } {
+    let _ = d.take(1)
+    let l: Layout = Layout { kind: d.take(2).to_u8(), steep: d.take(1) == 1 }
+    if l.kind == EIGHT {
+        l.bands = d.take(4).to_u64()
+        let same: u32 = d.take(7)
+        for i in 0..7u32 { if same >> (6 - i) & 1 == 1 { l.sizes[l.groups - 1] += 1 } else { l.sizes[l.groups] = 1; l.groups += 1 } }
+        if l.bands > SHORT_COUNT[d.rate] { fail Broken {} }
+    } else {
+        l.bands = d.take(6).to_u64()
+        // Guessing from earlier blocks isn't part of this kind of AAC.
+        if d.take(1) == 1 || l.bands > LONG_COUNT[d.rate] { fail Broken {} }
+    }
+    l
+}
+
+/// Where band `n` starts.
+@inline(always)
+priv fn edge(rate: u64, short: bool, n: u64) -> u64 { if short { SHORT_BANDS[SHORT_AT[rate] + n] } else { LONG_BANDS[LONG_AT[rate] + n] }.to_u64() }
+
+/// Two channels that belong together.
+priv fn Decoder.pair(mut d: Decoder, mut c: [Channel; 2]) fails { Broken } {
+    let together: bool = d.take(1) == 1
+    let how: u32 = 0
+    let mixed: [bool; 512] = [false; 512]
+    if together {
+        let l: Layout = d.layout()?
+        c[0].layout = l
+        c[1].layout = l
+        how = d.take(2)
+        if how == 3 { fail Broken {} }
+        if how > 0 { for g in 0..l.groups { for b in 0..l.bands { mixed[g * 64 + b] = how == 2 || d.take(1) == 1 } } }
+    }
+    d.channel(mut c[0], together)?
+    d.channel(mut c[1], together)?
+    if together {
+        let l: Layout = c[0].layout
+        let short: bool = l.kind == EIGHT
+        let block: u64 = 0
+        for g in 0..l.groups {
+            for b in 0..l.bands {
+                let k: u64 = g * 64 + b
+                let what: u8 = c[1].books[k]
+                let again: bool = what == AGAIN || what == AGAIN_FLIPPED
+                if !again && (!mixed[k] || what == NOISE || c[0].books[k] == NOISE) { continue }
+                let (from, to) = (edge(d.rate, short, b), edge(d.rate, short, b + 1))
+                let by: f32 = 0.0
+                if again { by = d.gain(100 - c[1].levels[k]); if (what == AGAIN_FLIPPED) != (how == 1 && mixed[k]) { by = - by } }
+                for w in block..block + l.sizes[g] {
+                    for i in w * 128 + from..w * 128 + to {
+                        let x: f32 = c[0].lines[i]
+                        if again { c[1].lines[i] = x * by } else { let y: f32 = c[1].lines[i]; c[0].lines[i] = x + y; c[1].lines[i] = x - y }
+                    }
+                }
+            }
+            block += l.sizes[g]
+        }
+        // Noise that's marked as mixed is the same on both sides.
+        if how > 0 { same_noise(d.rate, mut c, mixed, d.gains) }
+    }
+}
+
+priv fn same_noise(rate: u64, mut c: [Channel; 2], mixed: [bool; 512], gains: [f32]) {
+    let l: Layout = c[0].layout
+    let block: u64 = 0
+    for g in 0..l.groups {
+        for b in 0..l.bands {
+            let k: u64 = g * 64 + b
+            if !mixed[k] || c[0].books[k] != NOISE || c[1].books[k] != NOISE { continue }
+            let by: f32 = loudness(gains, c[1].levels[k] - c[0].levels[k] + 100)
+            for w in block..block + l.sizes[g] {
+                for i in w * 128 + edge(rate, l.kind == EIGHT, b)..w * 128 + edge(rate, l.kind == EIGHT, b + 1) { c[1].lines[i] = c[0].lines[i] * by }
+            }
+        }
+        block += l.sizes[g]
+    }
+}
+
+/// The next symbol of a book.
+@inline(always) @overflow(wrap)
+priv fn Decoder.symbol(mut d: Decoder, n: u64) -> u32 fails { Broken } {
+    let next: u32 = d.peek()
+    let what: u16 = d.books[n].quick[(next >> 22).to_u64()]
+    if what == 0 { what = d.search(n, next) }
+    let len: u64 = (what & 31).to_u64()
+    if len == 0 { fail Broken {} }
+    d.at += len
+    (what >> 5).to_u32()
+}
+
+/// Finds a long code: the last one that isn't past what's next.
+priv fn Decoder.search(d: Decoder, n: u64, next: u32) -> u16 {
+    let lo: u64 = 0
+    let hi: u64 = d.books[n].order.len()
+    while lo < hi { let mid: u64 = (lo + hi) / 2; if d.books[n].order[mid].0 <= next { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 { 0 } else { d.books[n].order[lo - 1].1 }
+}
+
+/// 2 to the power of (n - 100) / 4.
+priv fn loudness(gains: [f32], n: i32) -> f32 {
+    let x: i32 = std.num.clamp(n - 100, -400, 400)
+    let whole: i32 = x >> 2
+    gains[(x & 3).to_u64()] * std.f32.from_bits(((whole + 127).to_u32()) << 23)
+}
+priv fn Decoder.gain(d: Decoder, n: i32) -> f32 { loudness(d.gains, n) }
+
+/// Reads a channel's frequencies.
+priv fn Decoder.channel(mut d: Decoder, mut c: Channel, known: bool) fails { Broken } {
+    let first: i32 = d.take(8).to_i32()
+    if !known { c.layout = d.layout()? }
+    let l: Layout = c.layout
+    let short: bool = l.kind == EIGHT
+    c.filters.clear()
+
+    // Which book each band uses, in runs of bands with the same.
+    let bits: u32 = if short { 3 } else { 5 }
+    let most: u32 = (1 << bits) - 1
+    for g in 0..l.groups {
+        let b: u64 = 0
+        while b < l.bands {
+            let n: u8 = d.take(4).to_u8()
+            if n == 12 || d.over() { fail Broken {} }
+            let run: u64 = 0
+            loop { let x: u32 = d.take(bits); run += x.to_u64(); if x != most || d.over() { break } }
+            if run == 0 || b + run > l.bands { fail Broken {} }
+            for i in b..b + run { c.books[g * 64 + i] = n }
+            b += run
+        }
+    }
+
+    // How loud each band is, as a change from the one before.
+    let (level, place, noise) = (first, 0i32, first - 90)
+    let noisy: bool = false
+    for g in 0..l.groups {
+        for b in 0..l.bands {
+            let k: u64 = g * 64 + b
+            match c.books[k] {
+                NOTHING => c.levels[k] = 0,
+                AGAIN | AGAIN_FLIPPED => { place += d.symbol(0)?.to_i32() - 60; c.levels[k] = place },
+                NOISE => {
+                    noise += if noisy { d.symbol(0)?.to_i32() - 60 } else { d.take(9).to_i32() - 256 }
+                    noisy = true
+                    c.levels[k] = noise
+                },
+                _ => { level += d.symbol(0)?.to_i32() - 60; if level < 0 || level > 255 { fail Broken {} }; c.levels[k] = level },
+            }
+        }
+    }
+
+    // Single lines that stick out.
+    let pulses: Vec<(u64, i32)> = []
+    if d.take(1) == 1 {
+        let n: u32 = d.take(2) + 1
+        let b: u64 = d.take(6).to_u64()
+        if short || b >= LONG_COUNT[d.rate] { fail Broken {} }
+        let at: u64 = edge(d.rate, false, b)
+        for _ in 0..n { at += d.take(5).to_u64(); let by: i32 = d.take(4).to_i32(); if at > 1023 { fail Broken {} }; pulses.push((at, by)) }
+    }
+    if d.take(1) == 1 { d.filters(mut c)? }
+    if d.take(1) == 1 { fail Broken {} }
+    d.lines(mut c, pulses)?
+    if d.over() { fail Broken {} }
+}
+
+/// The filters that shape noise in time.
+priv fn Decoder.filters(mut d: Decoder, mut c: Channel) fails { Broken } {
+    let l: Layout = c.layout
+    let short: bool = l.kind == EIGHT
+    let longs: [u64; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39]
+    let shorts: [u64; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14]
+    let most: u64 = std.num.min(l.bands, if short { shorts[d.rate] } else { longs[d.rate] })
+    let count: u64 = if short { SHORT_COUNT[d.rate] } else { LONG_COUNT[d.rate] }
+    for w in 0..if short { 8u64 } else { 1 } {
+        let n: u32 = d.take(if short { 1 } else { 2 })
+        if n == 0 { continue }
+        let fine: u32 = d.take(1)
+        let top: u64 = count
+        for _ in 0..n {
+            let len: u64 = d.take(if short { 4 } else { 6 }).to_u64()
+            let order: u64 = d.take(if short { 3 } else { 5 }).to_u64()
+            let low: u64 = top - std.num.min(len, top)
+            if order > 0 {
+                if order > 20 { fail Broken {} }
+                let down: bool = d.take(1) == 1
+                let bits: u32 = 3 + fine - d.take(1)
+                let half: f64 = (1u32 << (2 + fine)).to_f64()
+                // From steps to how much is thrown back, and from that to a filter.
+                let by: [f64; 32] = [0.0; 32]
+                for i in 0..order {
+                    let x: i32 = d.take(bits).to_i32()
+                    if x >> (bits.to_i32() - 1) == 1 { x -= 1 << bits.to_i32() }
+                    let k: f64 = std.f64.sin(x.to_f64() * std.f64.PI / 2.0 / (if x >= 0 { half - 0.5 } else { half + 0.5 }))
+                    let was: [f64; 32] = by
+                    for j in 0..i { by[j] = was[j] + k * was[i - 1 - j] }
+                    by[i] = k
+                }
+                let f: Filter = Filter { block: w, from: edge(d.rate, short, std.num.min(low, most)), to: edge(d.rate, short, std.num.min(top, most)), order, down, by: [0.0; 32] }
+                for i in 0..order { f.by[i] = by[i].to_f32() }
+                c.filters.push(f)
+            }
+            top = low
+        }
+    }
+}
+
+/// Reads the frequencies themselves, and makes them as loud as they should be.
+@overflow(wrap)
+priv fn Decoder.lines(mut d: Decoder, mut c: Channel, pulses: Vec<(u64, i32)>) fails { Broken } {
+    let l: Layout = c.layout
+    let short: bool = l.kind == EIGHT
+    let start: u64 = 0
+    for g in 0..l.groups {
+        for b in 0..l.bands {
+            let k: u64 = g * 64 + b
+            let n: u8 = c.books[k]
+            if n == NOTHING || n >= AGAIN_FLIPPED { continue }
+            let (from, to) = (edge(d.rate, short, b), edge(d.rate, short, b + 1))
+            for w in start..start + l.sizes[g] {
+                let o: u64 = w * 128 + from
+                if n == NOISE { d.noise(mut c.lines, o, w * 128 + to, c.levels[k]); continue }
+                let by: f32 = d.gain(c.levels[k])
+                let i: u64 = o
+                while i < w * 128 + to {
+                    let s: u32 = d.symbol(n.to_u64())?
+                    if n <= 4 {
+                        let x: [u32; 4] = [s / 27, s / 9 % 3, s / 3 % 3, s % 3]
+                        for j in 0..4u64 {
+                            let v: f32 = if n <= 2 { x[j].to_f32() - 1.0 } else { d.powers[x[j].to_u64()] }
+                            if n > 2 && x[j] > 0 && d.take(1) == 1 { v = - v }
+                            c.lines[i + j] = v * by
+                        }
+                        i += 4
+                        continue
+                    }
+                    let side: u32 = if n <= 6 { 9 } else if n <= 8 { 8 } else if n <= 10 { 13 } else { 17 }
+                    let x: [u32; 2] = [s / side, s % side]
+                    let minus: [bool; 2] = [false; 2]
+                    for j in 0..2u64 {
+                        if n <= 6 { minus[j] = x[j] < 4; x[j] = if minus[j] { 4 - x[j] } else { x[j] - 4 } }
+                        else if x[j] > 0 { minus[j] = d.take(1) == 1 }
+                    }
+                    for j in 0..2u64 {
+                        if n == 11 && x[j] == 16 {
+                            // Too big for the book: how many bits, and then those.
+                            let ones: u32 = (d.peek() ^ 0xffff_ffff).leading_zeros()
+                            if ones > 8 { fail Broken {} }
+                            d.at += ones.to_u64() + 1
+                            x[j] = (1 << (ones + 4)) + d.take(ones + 4)
+                        }
+                        let v: f32 = d.powers[x[j].to_u64()] * by
+                        c.lines[i + j] = if minus[j] { - v } else { v }
+                    }
+                    i += 2
+                }
+            }
+        }
+        start += l.sizes[g]
+    }
+    // Rare enough to undo the loudness for.
+    for (at, more) in pulses {
+        let b: u64 = 0
+        while b < l.bands && edge(d.rate, false, b + 1) <= at { b += 1 }
+        if b >= l.bands || c.books[b] == NOTHING || c.books[b] >= NOISE { continue }
+        let by: f32 = d.gain(c.levels[b])
+        let x: f32 = c.lines[at] / by
+        let was: f32 = std.f32.pow(std.f32.abs(x), 0.75)
+        let n: f32 = std.f32.pow((was + 0.5).to_u32().to_f32() + more.to_f32(), 4.0 / 3.0) * by
+        c.lines[at] = if x > 0.0 { n } else { - n }
+    }
+}
+
+/// Fills a band with noise that's as loud as it says.
+@overflow(wrap)
+priv fn Decoder.noise(mut d: Decoder, mut lines: [f32], from: u64, to: u64, level: i32) {
+    let sum: f32 = 0.0
+    for i in from..to {
+        d.seed = d.seed * 1_664_525 + 1_013_904_223
+        let x: f32 = (d.seed >> 8).to_f32() / 8_388_608.0 - 1.0
+        lines[i] = x
+        sum += x * x
+    }
+    let by: f32 = d.gain(level + 100) / std.f32.sqrt(std.f32.max(sum, 1.0e-9))
+    for i in from..to { lines[i] *= by }
+}
+
+/// Runs the filters over a channel's frequencies.
+@overflow(wrap)
+priv fn shape(mut c: Channel) {
+    for f in c.filters {
+        let o: u64 = f.block * 128
+        let was: [f32; 32] = [0.0; 32]
+        for i in 0..std.num.max(f.to, f.from) - f.from {
+            let at: u64 = o + (if f.down { f.to - 1 - i } else { f.from + i })
+            let x: f32 = c.lines[at]
+            for k in 0..f.order { x -= f.by[k] * was[(i + 32 - 1 - k) & 31] }
+            was[i & 31] = x
+            c.lines[at] = x
+        }
+    }
+}
+
+/// Turns a channel's frequencies into sound, in `d.one`.
+@overflow(wrap)
+priv fn Decoder.sound(mut d: Decoder, mut c: Channel) {
+    let l: Layout = c.layout
+    let was: u64 = if c.steep { 1 } else { 0 }
+    let now: u64 = if l.steep { 1 } else { 0 }
+    c.steep = l.steep
+    let scale: f32 = 1.0 / 32768.0 / 1024.0
+    if l.kind != EIGHT {
+        bloodamp.vorbis.inverse(mut d.long, c.lines, mut d.block)
+        for i in 0..FRAMES {
+            // The slope up fits the block before, and the one down the block to come.
+            let up: f32 = if l.kind != STOPPING { d.slopes[was][i] } else if i < 448 { 0.0 } else if i < 576 { d.slopes[2 + was][i - 448] } else { 1.0 }
+            let down: f32 = if l.kind != STARTING { d.slopes[now][1023 - i] } else if i < 448 { 1.0 } else if i < 576 { d.slopes[2 + now][575 - i] } else { 0.0 }
+            d.one[i] = c.rest[i] + d.block[i] * up * scale
+            c.rest[i] = d.block[1024 + i] * down * scale
+        }
+        return
+    }
+    // Eight short ones that overlap, in the middle of where a long one would be.
+    let all: Vec<f32> = std.Vec.filled(2048, 0.0f32)
+    let scale: f32 = 1.0 / 32768.0 / 128.0
+    for w in 0..8u64 {
+        bloodamp.vorbis.inverse(mut d.short, c.lines[w * 128..w * 128 + 128], mut d.block[0..256])
+        let first: u64 = 2 + (if w == 0 { was } else { now })
+        for i in 0..128u64 {
+            all[448 + w * 128 + i] += d.block[i] * d.slopes[first][i] * scale
+            all[576 + w * 128 + i] += d.block[128 + i] * d.slopes[2 + now][127 - i] * scale
+        }
+    }
+    for i in 0..FRAMES { d.one[i] = c.rest[i] + all[i]; c.rest[i] = all[1024 + i] }
+}

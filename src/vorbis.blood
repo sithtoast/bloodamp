@@ -157,23 +157,70 @@ priv fn source(channels: u64, k: u64) -> u64 {
 @inline
 priv fn limit(x: f32) -> f32 { if x > 4.0 { 4.0 } else if x < -4.0 { -4.0 } else if x == x { x } else { 0.0 } }
 
+/// Opens sound that comes as packets from elsewhere, for `feed`, by its three packets of headers.
+pub fn single(id: [u8], comment: [u8], rest: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    if !bloodamp.ogg.is_vorbis(id) || comment.len() < 7 { fail broken() }
+    let s: Setup = read_setup(id, rest)?
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: "Vorbis", format: bloodamp.pcm.Format { rate: s.rate, channels: s.channels.to_u32() } }
+    bloodamp.tags.read_vorbis(comment[7..], mut info)
+    let channels: u64 = s.channels
+    let most: u64 = s.sizes[1]
+    Decoder {
+        info, links: [s], pieces: [],
+        turns: [turn(0), turn(0)],
+        levels: levels(),
+        tail: std.Vec.filled(channels * most / 2, 0.0f32),
+        curves: std.Vec.filled(channels * most / 2, 0.0f32),
+        lines: std.Vec.filled(channels * most / 2, 0.0f32),
+        sound: std.Vec.filled(channels * most, 0.0f32),
+    }
+}
+
+/// Decodes a packet that isn't in the list. Answers how much sound it finishes.
+pub fn Decoder.feed(mut v: Decoder, raw: [u8], mut out: Vec<f32>) -> u64 {
+    let modes: u64 = v.links[0].modes.len()
+    let at: u64 = 1
+    let mode: u64 = if raw.is_empty() || (raw[0] & 1) != 0 { modes } else { read(raw, mut at, width(modes - 1)) }
+    if mode >= modes { v.bad += 1; return 0 }
+    let size: u64 = v.links[0].sizes[if v.links[0].modes[mode].0 { 1u64 } else { 0u64 }]
+    let before: u64 = v.before
+    v.work(0, raw, size)
+    let n: u64 = if before == 0 { 0 } else { between(before, size) }
+    if n > 0 { v.join(before, size, 0, n, mut out) }
+    v.keep(size)
+    n
+}
+
+/// The next packet given to `feed` doesn't follow the last.
+pub fn Decoder.cut(mut v: Decoder) { v.before = 0 }
+
+/// Turns a packet of a block of `size` into sound that still has to be faded into what's around it.
+priv fn Decoder.work(mut v: Decoder, link: u64, raw: [u8], size: u64) {
+    let channels: u64 = v.info.format.channels.to_u64()
+    let long: u64 = if v.turns[0].size == size { 0 } else if v.turns[1].size == size { 1 } else { 2 }
+    if long == 2 {
+        long = if size == v.links[link].sizes[0] { 0 } else { 1 }
+        v.turns[long] = turn(size)
+    }
+    decode(v.links[link], raw, size, v.levels, mut v.curves, mut v.lines, mut v.classes)
+    for c in 0..channels { inverse(mut v.turns[long], v.lines[c * size / 2..(c + 1) * size / 2], mut v.sound[c * size..(c + 1) * size]) }
+    v.before = size
+}
+
+/// Keeps the second half for the next block.
+priv fn Decoder.keep(mut v: Decoder, size: u64) {
+    for c in 0..v.info.format.channels.to_u64() { let _ = std.slice.copy_from(mut v.tail[c * size / 2..(c + 1) * size / 2], v.sound[c * size + size / 2..(c + 1) * size]) }
+}
+
 /// Adds the next packet's sound to `out`. Answers how much that is, 0 at the end.
 pub fn Decoder.next(mut v: Decoder, d: [u8], mut out: Vec<f32>) -> u64 {
-    let channels: u64 = v.info.format.channels.to_u64()
     while v.index < v.pieces.len() {
         let p: Piece = v.pieces[v.index]
         if v.index > 0 && v.pieces[v.index - 1].link != p.link { v.before = 0 }
         v.index += 1
         let size: u64 = p.size.to_u64()
-        let long: u64 = if v.turns[0].size == size { 0 } else if v.turns[1].size == size { 1 } else { 2 }
-        if long == 2 {
-            long = if size == v.links[p.link.to_u64()].sizes[0] { 0 } else { 1 }
-            v.turns[long] = turn(size)
-        }
-        decode(v.links[p.link.to_u64()], d[p.at.to_u64()..p.at.to_u64() + p.len.to_u64()], size, v.levels, mut v.curves, mut v.lines, mut v.classes)
-        for c in 0..channels { inverse(mut v.turns[long], v.lines[c * size / 2..(c + 1) * size / 2], mut v.sound[c * size..(c + 1) * size]) }
         let before: u64 = v.before
-        v.before = size
+        v.work(p.link.to_u64(), d[p.at.to_u64()..p.at.to_u64() + p.len.to_u64()], size)
         let end: u64 = p.start + p.count.to_u64()
         let given: u64 = 0
         if before > 0 && end > v.from {
@@ -183,8 +230,7 @@ pub fn Decoder.next(mut v: Decoder, d: [u8], mut out: Vec<f32>) -> u64 {
             if given > 0 { v.join(before, size, first, given, mut out) }
             v.pos = end
         }
-        // Keep the second half for the next block.
-        for c in 0..channels { let _ = std.slice.copy_from(mut v.tail[c * size / 2..(c + 1) * size / 2], v.sound[c * size + size / 2..(c + 1) * size]) }
+        v.keep(size)
         if given > 0 { return given }
     }
     0

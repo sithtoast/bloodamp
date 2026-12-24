@@ -1,0 +1,318 @@
+/// One window on Windows, with the same calls as `bloodamp.x11`'s.
+///
+/// While someone drags or resizes a window, Windows keeps the thread it belongs to busy. So the window has a
+/// thread of its own, which passes on what happens as messages, and the sound never waits for it.
+namespace bloodamp.glass
+
+/// Messages between the two threads: `PASSED` and the number of what happened, one way, and these the other.
+priv const PASSED: u32 = 0x8000
+priv const READY: u32 = 0x9000
+priv const END: u32 = 0x8001
+priv const POINTER: u32 = 0x8002
+/// Where the window keeps the thread to tell, the least size, and whether the pointer is hidden.
+priv const THREAD: i32 = 0
+priv const LEAST: i32 = 8
+priv const HIDDEN: i32 = 16
+priv const STYLE: u32 = 0x00cf_0000
+
+pub struct Display {
+    priv window: u64 = 0,
+    priv hidden: bool = false,
+    /// Where it was before it got the whole screen.
+    priv full: bool = false,
+    priv before: bloodamp.win.Placement = bloodamp.win.Placement {},
+    priv wheel: i64 = 0,
+    priv files: Vec<str> = [],
+    pub wide: u64 = 0,
+    pub high: u64 = 0,
+    pub scale: f32 = 1.0,
+}
+
+pub fn none() -> Display { Display {} }
+pub fn Display.is_open(d: Display) -> bool { d.window != 0 }
+
+/// The thread that a window is to tell what happens.
+pub fn here() -> u32 needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return 0 }
+    // Asking for messages is what makes a thread able to get them.
+    let m: bloodamp.win.Message = bloodamp.win.Message {}
+    let _ = bloodamp.win.Api.peek(mut m, 0, 0, 0, 0)
+    bloodamp.win.Api.thread()
+}
+
+/// The window's own thread: makes it, says so to thread `to`, and looks after it until it's gone.
+pub fn run(to: u32, w: u64, h: u64, least_w: u64, least_h: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    // Sizes are in real dots, on every screen.
+    let _ = bloodamp.win.Api.sharp(-4)
+    let name: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in bloodamp.win.wide("Bloodamp") { name.push_u16_le(c) }
+    let at: u64 = bloodamp.win.Api.memory(0x40, name.len())
+    bloodamp.win.Api.copy_in(at, name)
+    let _ = bloodamp.win.Api.register(bloodamp.win.Class { act: bloodamp.win.Api.act().raw(), room: 24, name: at })
+    let title: Vec<u16> = bloodamp.win.wide("Bloodamp")
+    let any: i32 = -2147483648
+    let window: u64 = bloodamp.win.Api.create(0, title, title, STYLE, any, any, 400, 300, 0, 0, 0, 0)
+    if window != 0 {
+        let _ = bloodamp.win.Api.set_long(window, LEAST, (least_w | least_h << 32).to_i64())
+        let dpi: u32 = bloodamp.win.Api.dpi(window)
+        let r: bloodamp.win.Rect = bloodamp.win.Rect { right: (w * dpi.to_u64() / 96).to_i32(), bottom: (h * dpi.to_u64() / 96).to_i32() }
+        let _ = bloodamp.win.Api.around(mut r, STYLE, 0, 0, dpi)
+        let _ = bloodamp.win.Api.place(window, 0, 0, 0, r.right - r.left, r.bottom - r.top, 0x16)
+        // A dark title bar, where Windows has them.
+        let _ = bloodamp.win.Api.dark(window, 20, [1u32], 4)
+        bloodamp.win.Api.take_drops(window, 1)
+        let _ = bloodamp.win.Api.set_long(window, THREAD, to.to_i64())
+    }
+    let _ = bloodamp.win.Api.post_thread(to, READY, window, 0)
+    let m: bloodamp.win.Message = bloodamp.win.Message {}
+    if window != 0 {
+        while bloodamp.win.Api.next(mut m, 0, 0, 0) > 0 {
+            let _ = bloodamp.win.Api.translate(m)
+            let _ = bloodamp.win.Api.dispatch(m)
+        }
+    }
+}
+
+/// Waits until `run` has made the window, and answers it, or 0.
+pub fn wait() -> u64 needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let m: bloodamp.win.Message = bloodamp.win.Message {}
+    while bloodamp.win.Api.next(mut m, 0, 0, 0) > 0 { if m.kind == READY { return m.w } }
+    0
+}
+
+/// Takes the window away, which ends its thread.
+pub fn end(window: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if window != 0 { let _ = bloodamp.win.Api.post(window, END, 0, 0) }
+}
+
+/// Windows calls this on the window's thread for all that happens to it, even while it's being dragged.
+@target(os: "windows")
+@c_fn("bloodamp_window")
+pub fn act(window: u64, kind: u32, w: u64, l: i64) -> i64 {
+    provide { bloodamp.win.Api } {
+        let to: u32 = bloodamp.win.Api.get_long(window, THREAD).to_u32()
+        match kind {
+            // Its size, a key, a letter, the pointer has left, and dropped files.
+            0x05 | 0x100 | 0x102 | 0x2a3 | 0x233 => { pass(to, kind, w, l); if kind == 0x233 { return 0 } },
+            // Closing is up to the program.
+            0x10 => { pass(to, kind, w, l); return 0 },
+            0x0f => { let _ = bloodamp.win.Api.valid(window, 0); pass(to, kind, w, l); return 0 },
+            0x14 => return 1,
+            0x20 => if l & 0xffff == 1 { set_pointer(window); return 1 },
+            0x24 => {
+                let least: u64 = bloodamp.win.Api.get_long(window, LEAST).to_u64()
+                let dpi: u32 = bloodamp.win.Api.dpi(window)
+                let r: bloodamp.win.Rect = bloodamp.win.Rect { right: ((least & 0xffff_ffff) * dpi.to_u64() / 96).to_i32(), bottom: ((least >> 32) * dpi.to_u64() / 96).to_i32() }
+                let _ = bloodamp.win.Api.around(mut r, STYLE, 0, 0, dpi)
+                let b: std.bytes.Bytes = std.bytes.Bytes.new()
+                b.push_u32_le((r.right - r.left).to_u32())
+                b.push_u32_le((r.bottom - r.top).to_u32())
+                bloodamp.win.Api.copy_in(l.to_u64() + 24, b)
+                return 0
+            },
+            0x200 => { let _ = bloodamp.win.Api.track(bloodamp.win.Track { window }); pass(to, kind, w, l); return 0 },
+            0x201 => { let _ = bloodamp.win.Api.capture(window); pass(to, kind, w, l); return 0 },
+            0x202 => { let _ = bloodamp.win.Api.release(); pass(to, kind, w, l); return 0 },
+            0x20a => {
+                // The wheel's place is on the screen, not in the window.
+                let p: bloodamp.win.Point = bloodamp.win.Point { x: low(l).to_i32(), y: high(l).to_i32() }
+                let _ = bloodamp.win.Api.to_window(window, mut p)
+                pass(to, kind, w, (p.x.to_i64() & 0xffff) | (p.y.to_i64() & 0xffff) << 16)
+                return 0
+            },
+            0x2e0 => {
+                // On a screen of another density it gets the size that Windows suggests.
+                let r: bloodamp.win.Rect = bloodamp.win.Rect {}
+                bloodamp.win.Api.copy_rect(mut r, l.to_u64(), 16)
+                pass(to, kind, w, l)
+                let _ = bloodamp.win.Api.place(window, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, 0x14)
+                return 0
+            },
+            END => { let _ = bloodamp.win.Api.destroy(window); return 0 },
+            POINTER => { let _ = bloodamp.win.Api.set_long(window, HIDDEN, w.to_i64()); set_pointer(window); return 0 },
+            0x02 => { bloodamp.win.Api.quit(0); return 0 },
+            _ => (),
+        }
+        bloodamp.win.Api.usual(window, kind, w, l)
+    }
+}
+
+priv fn pass(to: u32, kind: u32, w: u64, l: i64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if to != 0 { let _ = bloodamp.win.Api.post_thread(to, PASSED + kind, w, l) }
+}
+
+priv fn set_pointer(window: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = bloodamp.win.Api.set_cursor(if bloodamp.win.Api.get_long(window, HIDDEN) != 0 { 0 } else { bloodamp.win.Api.cursor(0, 32512) })
+}
+
+priv fn low(l: i64) -> i64 { let v: i64 = l & 0xffff; if v >= 0x8000 { v - 0x10000 } else { v } }
+priv fn high(l: i64) -> i64 { low(l >> 16) }
+
+/// Takes over the window that `run` has made.
+pub fn open(window: u64, icon: [u32]) -> Display needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return Display {} }
+    let d: Display = Display { window, scale: bloodamp.win.Api.dpi(window).to_f32() / 96.0 }
+    let m: bloodamp.win.Monitor = d.monitor()
+    d.wide = (m.free.right - m.free.left).to_u64()
+    d.high = (m.free.bottom - m.free.top).to_u64()
+    // The first two numbers are the size.
+    let side: i32 = icon[0].to_i32()
+    let color: u64 = bloodamp.win.Api.bitmap(side, side, 1, 32, icon[2..])
+    let none: Vec<u32> = std.Vec.filled(icon.len(), 0u32)
+    let mask: u64 = bloodamp.win.Api.bitmap(side, side, 1, 1, none)
+    let made: u64 = bloodamp.win.Api.icon(bloodamp.win.IconParts { mask, color })
+    let _ = bloodamp.win.Api.drop_object(color)
+    let _ = bloodamp.win.Api.drop_object(mask)
+    for size in [0u64, 1] { let _ = bloodamp.win.Api.send(window, 0x80, size, made.to_i64()) }
+    let _ = bloodamp.win.Api.show(window, 5)
+    d
+}
+
+priv fn Display.monitor(d: Display) -> bloodamp.win.Monitor needs { bloodamp.win.Api } {
+    let m: bloodamp.win.Monitor = bloodamp.win.Monitor {}
+    if !(std.os.target() is .Windows) { return m }
+    let _ = bloodamp.win.Api.monitor(bloodamp.win.Api.monitor_of(d.window, 2), mut m)
+    m
+}
+
+/// What has happened since last time.
+pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodamp.win.Api } {
+    let out: Vec<bloodamp.x11.Event> = []
+    if !(std.os.target() is .Windows) { return out }
+    let m: bloodamp.win.Message = bloodamp.win.Message {}
+    while bloodamp.win.Api.peek(mut m, 0, 0, 0, 1) != 0 {
+        if m.kind < PASSED { continue }
+        let x: i64 = low(m.l)
+        let y: i64 = high(m.l)
+        match m.kind - PASSED {
+            0x05 => {
+                out.push(.Seen { on: m.w != 1 })
+                if m.w != 1 { out.push(.Size { w: std.num.max(m.l & 0xffff, 1).to_u64(), h: std.num.max(m.l >> 16 & 0xffff, 1).to_u64() }) }
+            },
+            0x0f => out.push(.Expose),
+            0x10 => out.push(.Close),
+            0x100 => if special(m.w) is .Some(sym) { out.push(.Key { sym }) },
+            0x102 => if m.w >= 32 && m.w < 127 { out.push(.Key { sym: m.w.to_u32() }) },
+            0x200 => {
+                // Only the last of several matters.
+                if !out.is_empty() && out[out.len() - 1] is .Move { .. } { let _ = out.pop() ?? bloodamp.x11.Event.Leave }
+                out.push(.Move { x, y })
+            },
+            0x201 => out.push(.Press { button: 1, x, y }),
+            0x202 => out.push(.Release { button: 1, x, y }),
+            0x20a => {
+                // Some wheels and pads turn by less than a notch at a time.
+                d.wheel += high(m.w.to_i64())
+                while d.wheel.abs() >= 120 {
+                    let up: bool = d.wheel > 0
+                    d.wheel -= if up { 120 } else { -120 }
+                    let button: u32 = if up { 4 } else { 5 }
+                    out.push(.Press { button, x, y })
+                    out.push(.Release { button, x, y })
+                }
+            },
+            0x2a3 => out.push(.Leave),
+            0x2e0 => { d.scale = (m.w & 0xffff).to_f32() / 96.0; out.push(.Expose) },
+            0x233 => { d.take_files(m.w); out.push(.Drop) },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// The keys that have no letter.
+priv fn special(key: u64) -> Option<u32> {
+    .Some(match key {
+        0x08 => bloodamp.x11.BACKSPACE,
+        0x0d => bloodamp.x11.ENTER,
+        0x1b => bloodamp.x11.ESCAPE,
+        0x21 => bloodamp.x11.PAGE_UP,
+        0x22 => bloodamp.x11.PAGE_DOWN,
+        0x23 => bloodamp.x11.END,
+        0x24 => bloodamp.x11.HOME,
+        0x25 => bloodamp.x11.LEFT,
+        0x26 => bloodamp.x11.UP,
+        0x27 => bloodamp.x11.RIGHT,
+        0x28 => bloodamp.x11.DOWN,
+        _ => return .None,
+    })
+}
+
+priv fn Display.take_files(mut d: Display, drop: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    d.files = []
+    let none: Vec<u16> = [0]
+    let count: u32 = bloodamp.win.Api.dropped(drop, 0xffff_ffff, mut none, 0)
+    for i in 0..count {
+        let len: u32 = bloodamp.win.Api.dropped(drop, i, mut none, 0)
+        let text: Vec<u16> = std.Vec.filled(len.to_u64() + 1, 0u16)
+        let got: u32 = bloodamp.win.Api.dropped(drop, i, mut text, len + 1)
+        d.files.push(bloodamp.win.narrow(text[0..got.to_u64()]))
+    }
+    bloodamp.win.Api.end_drop(drop)
+}
+
+pub fn Display.dropped(mut d: Display) -> Vec<str> { std.mem.replace(mut d.files, []) }
+
+pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if d.window == 0 || on != d.hidden { return }
+    d.hidden = !on
+    let _ = bloodamp.win.Api.post(d.window, POINTER, if on { 0 } else { 1 }, 0)
+}
+
+pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if d.window == 0 || on == d.full { return }
+    d.full = on
+    let style: i64 = bloodamp.win.Api.get_long(d.window, -16)
+    if on {
+        let p: bloodamp.win.Placement = bloodamp.win.Placement {}
+        let _ = bloodamp.win.Api.get_placement(d.window, mut p)
+        d.before = p
+        let r: bloodamp.win.Rect = d.monitor().all
+        let _ = bloodamp.win.Api.set_long(d.window, -16, style - (style & STYLE.to_i64()))
+        let _ = bloodamp.win.Api.place(d.window, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, 0x220)
+    } else {
+        let _ = bloodamp.win.Api.set_long(d.window, -16, style | STYLE.to_i64())
+        let _ = bloodamp.win.Api.set_placement(d.window, d.before)
+        let _ = bloodamp.win.Api.place(d.window, 0, 0, 0, 0, 0, 0x237)
+    }
+}
+
+/// Gives the inside of the window a size, and keeps it on the screen.
+pub fn Display.resize(mut d: Display, w: u64, h: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if d.window == 0 { return }
+    let r: bloodamp.win.Rect = bloodamp.win.Rect { right: w.to_i32(), bottom: h.to_i32() }
+    let _ = bloodamp.win.Api.around(mut r, STYLE, 0, 0, bloodamp.win.Api.dpi(d.window))
+    let wide: i32 = r.right - r.left
+    let high: i32 = r.bottom - r.top
+    let at: bloodamp.win.Rect = bloodamp.win.Rect {}
+    let _ = bloodamp.win.Api.outer(d.window, mut at)
+    let free: bloodamp.win.Rect = d.monitor().free
+    let x: i32 = std.num.max(std.num.min(at.left, free.right - wide), free.left)
+    let y: i32 = std.num.max(std.num.min(at.top, free.bottom - high), free.top)
+    let _ = bloodamp.win.Api.place(d.window, 0, x, y, wide, high, 0x14)
+}
+
+pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if d.window != 0 { let _ = bloodamp.win.Api.set_title(d.window, bloodamp.win.wide(text)) }
+}
+
+/// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB.
+pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if d.window == 0 || w == 0 || h == 0 { return }
+    let dc: u64 = bloodamp.win.Api.dc(d.window)
+    // Rows from the top down are a negative height.
+    let info: bloodamp.win.Bitmap = bloodamp.win.Bitmap { w: stride.to_i32(), h: -h.to_i32() }
+    let _ = bloodamp.win.Api.paint(dc, x.to_i32(), y.to_i32(), w.to_u32(), h.to_u32(), x.to_i32(), 0, 0, h.to_u32(), px[y * stride..], info, 0)
+    let _ = bloodamp.win.Api.release_dc(d.window, dc)
+}

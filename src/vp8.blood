@@ -1,0 +1,660 @@
+/// VP8 video, as RFC 6386 describes it: packets in, pictures out.
+///
+/// A picture is made of blocks of 16 by 16 dots, each guessed from its surroundings or from an earlier
+/// picture and then corrected. When all are done, the seams between them are smoothed.
+namespace bloodamp.vp8
+
+/// A picture's three planes: brightness, and two of colour at half the size.
+pub struct Picture {
+    pub w: u64 = 0,
+    pub h: u64 = 0,
+    pub y: Vec<u8> = [],
+    pub u: Vec<u8> = [],
+    pub v: Vec<u8> = [],
+}
+
+/// The planes while decoding: whole blocks, with room after the end for reading ahead.
+priv struct Shot { y: Vec<u8> = [], u: Vec<u8> = [], v: Vec<u8> = [] }
+
+/// A movement in quarters of a dot, doubled.
+@derive(Copy, Eq)
+priv struct Vector { x: i32 = 0, y: i32 = 0 }
+priv const STILL: Vector = Vector { x: 0, y: 0 }
+
+/// What later blocks need to know about one.
+@derive(Copy)
+priv struct Near {
+    /// The picture it's guessed from: 0 for this one, or 1, 2 and 3 for the last, golden and alternate.
+    from: u64 = 0,
+    split: bool = false,
+    shift: Vector = STILL,
+    /// Its movements along the side that faces the later block, and there how it was guessed.
+    moves: [Vector; 4] = [STILL; 4],
+    ways: [u8; 4] = [0; 4],
+}
+
+/// How strongly to smooth around a block, and whether inside it too.
+@derive(Copy)
+priv struct Smooth { level: u8 = 0, inside: bool = false }
+
+/// What a kind of block's coefficients are multiplied by: the first, and the others.
+@derive(Copy)
+priv struct Steps { y: [i32; 2] = [0; 2], y2: [i32; 2] = [0; 2], uv: [i32; 2] = [0; 2] }
+
+/// How likely everything is. Pictures change this for those after them, or only for themselves.
+@derive(Copy)
+priv struct Odds {
+    coefficients: [u8; 1056] = COEFFICIENTS,
+    vectors: [u8; 38] = VECTORS,
+    y: [u8; 4] = [112, 86, 140, 37],
+    uv: [u8; 3] = [162, 101, 204],
+}
+
+@derive(Copy)
+priv struct Segments {
+    on: bool = false,
+    map: bool = false,
+    exact: bool = false,
+    step: [i32; 4] = [0; 4],
+    level: [i32; 4] = [0; 4],
+    odds: [u8; 3] = [255; 3],
+}
+
+@derive(Copy)
+priv struct Filter {
+    simple: bool = false,
+    level: i32 = 0,
+    sharp: i32 = 0,
+    adjust: bool = false,
+    by_from: [i32; 4] = [0; 4],
+    by_way: [i32; 4] = [0; 4],
+}
+
+pub struct Decoder {
+    pub w: u64 = 0,
+    pub h: u64 = 0,
+    /// The size in blocks.
+    priv across: u64 = 0,
+    priv down: u64 = 0,
+    /// Four pictures. `from` says which of them are the last, golden and alternate ones.
+    priv shots: Vec<Shot> = [],
+    priv from: [u64; 3] = [0; 3],
+    priv made: u64 = 0,
+    priv turned: [bool; 4] = [false; 4],
+    priv odds: Odds = Odds {},
+    priv segments: Segments = Segments {},
+    priv filter: Filter = Filter {},
+    /// Which segment each block is in, which can stay the same for many pictures.
+    priv segment: Vec<u8> = [],
+    priv above: Vec<Near> = [],
+    priv smooth: Vec<Smooth> = [],
+    /// Whether the blocks above and to the left had any coefficients.
+    priv lit_above: Vec<u8> = [],
+    priv lit_left: [u8; 9] = [0; 9],
+    priv coefficients: [i16; 400] = [0; 400],
+    /// Filters for movements of less than a dot, and whether chroma only moves whole ones.
+    priv taps: [i16; 48] = SIX_TAPS,
+    priv whole: bool = false,
+}
+
+pub fn decoder() -> Decoder { Decoder {} }
+
+// Ways to guess a block of 16 by 16, or of 8 by 8 in colour.
+priv const LEVEL: u8 = 0
+priv const DOWN: u8 = 1
+priv const ACROSS: u8 = 2
+priv const SLOPE: u8 = 3
+priv const PIECES: u8 = 4
+// Ways to guess a block of 4 by 4. The first four are like those above.
+priv const P_LEVEL: u8 = 0
+priv const P_SLOPE: u8 = 1
+priv const P_DOWN: u8 = 2
+priv const P_ACROSS: u8 = 3
+priv const P_LEFT_DOWN: u8 = 4
+priv const P_RIGHT_DOWN: u8 = 5
+priv const P_VERTICAL_RIGHT: u8 = 6
+priv const P_VERTICAL_LEFT: u8 = 7
+priv const P_HORIZONTAL_DOWN: u8 = 8
+priv const P_HORIZONTAL_UP: u8 = 9
+
+/// The most dots a picture can have.
+priv const MOST: u64 = 40_000_000
+
+/// Reads choices that were packed by how likely they are.
+@derive(Copy)
+priv struct Reader { at: u64, end: u64, value: u64, range: u32, spare: i32 }
+
+priv fn reader(from: u64, end: u64) -> Reader { Reader { at: from, end, value: 0, range: 255, spare: -8 } }
+
+/// Past the end there are only zeros.
+@cold @overflow(wrap)
+priv fn Reader.refill(mut r: Reader, d: [u8]) {
+    let shift: i32 = 48 - r.spare
+    while shift >= 0 {
+        if r.at < r.end { r.value |= d[r.at].to_u64() << shift.to_u64(); r.at += 1 }
+        r.spare += 8
+        shift -= 8
+    }
+}
+
+/// A choice that's 0 with odds of `odds` in 256.
+@inline(always) @overflow(wrap)
+priv fn Reader.bit(mut r: Reader, d: [u8], odds: u8) -> bool {
+    if r.spare < 0 { r.refill(d) }
+    let split: u32 = 1 + (((r.range - 1) * odds.to_u32()) >> 8)
+    let big: u64 = split.to_u64() << 56
+    let yes: bool = r.value >= big
+    let range: u32 = if yes { r.range - split } else { split }
+    if yes { r.value -= big }
+    let shift: u32 = range.leading_zeros() - 24
+    r.range = range << shift
+    r.value = r.value << shift.to_u64()
+    r.spare -= shift.to_i32()
+    yes
+}
+
+@inline
+priv fn Reader.flag(mut r: Reader, d: [u8]) -> bool { r.bit(d, 128) }
+
+priv fn Reader.number(mut r: Reader, d: [u8], bits: u64) -> i32 {
+    let n: i32 = 0
+    for _ in 0..bits { n = n * 2 + (if r.flag(d) { 1 } else { 0 }) }
+    n
+}
+
+/// A number with a sign, or 0 if it's left out.
+priv fn Reader.change(mut r: Reader, d: [u8], bits: u64) -> i32 {
+    if !r.flag(d) { return 0 }
+    let n: i32 = r.number(d, bits)
+    if r.flag(d) { -n } else { n }
+}
+
+/// Whether a packet can be decoded without those before it.
+pub fn is_key(d: [u8]) -> bool { d.len() >= 10 && (d[0] & 1) == 0 && d[3] == 0x9d && d[4] == 1 && d[5] == 0x2a }
+
+/// Whether a packet's picture is meant to be seen.
+pub fn is_shown(d: [u8]) -> bool { d.len() >= 3 && (d[0] & 16) != 0 }
+
+/// Forgets every picture, as before the first.
+pub fn Decoder.reset(mut v: Decoder) { v.w = 0; v.h = 0; v.shots.clear() }
+
+priv fn plane(len: u64) -> Vec<u8> { std.Vec.filled(len + 64, 0u8) }
+
+priv fn Decoder.resize(mut v: Decoder, w: u64, h: u64) {
+    v.w = w
+    v.h = h
+    v.across = (w + 15) / 16
+    v.down = (h + 15) / 16
+    let n: u64 = v.across * v.down
+    v.shots.clear()
+    for _ in 0..4u64 { v.shots.push(Shot { y: plane(n * 256), u: plane(n * 64), v: plane(n * 64) }) }
+    v.segment = std.Vec.filled(n, 0u8)
+    v.smooth = std.Vec.filled(n, Smooth {})
+    v.above = std.Vec.filled(v.across + 1, Near {})
+    v.lit_above = std.Vec.filled(v.across * 9, 0u8)
+}
+
+/// Decodes a packet. False if it's too damaged to make a picture of, or needs one that isn't there.
+@overflow(wrap)
+pub fn Decoder.decode(mut v: Decoder, d: [u8]) -> bool {
+    if d.len() < 3 { return false }
+    let head: u64 = d[0].to_u64() | d[1].to_u64() << 8 | d[2].to_u64() << 16
+    let key: bool = (head & 1) == 0
+    let version: u64 = head >> 1 & 7
+    let first: u64 = if key { 10 } else { 3 }
+    let second: u64 = first + (head >> 5)
+    if second > d.len() || version > 3 { return false }
+    if key {
+        if !is_key(d) { return false }
+        let w: u64 = std.bytes.load_u16_le(d, 6).to_u64() & 16383
+        let h: u64 = std.bytes.load_u16_le(d, 8).to_u64() & 16383
+        if w == 0 || h == 0 || w * h > MOST { return false }
+        if w != v.w || h != v.h { v.resize(w, h) }
+        v.odds = Odds {}
+        v.segments = Segments {}
+        v.filter = Filter {}
+        v.turned = [false; 4]
+        v.taps = if version == 0 { SIX_TAPS } else { TWO_TAPS }
+        v.whole = version == 3
+    }
+    if v.shots.is_empty() { return false }
+
+    let r: Reader = reader(first, second)
+    // The kind of colour, of which there's one, and a promise that isn't needed.
+    if key { let _ = r.number(d, 2) }
+    v.read_segments(d, mut r)
+    v.read_filter(d, mut r)
+    let parts: u64 = 1 << r.number(d, 2).to_u64()
+    let lists: Vec<Reader> = []
+    let at: u64 = second + (parts - 1) * 3
+    if at > d.len() { return false }
+    for i in 0..parts {
+        let o: u64 = second + i * 3
+        let len: u64 = if i + 1 < parts { d[o].to_u64() | d[o + 1].to_u64() << 8 | d[o + 2].to_u64() << 16 } else { d.len() - at }
+        let end: u64 = std.num.min(at + len, d.len())
+        lists.push(reader(at, end))
+        at = end
+    }
+    let steps: [Steps; 4] = v.read_steps(d, mut r)
+
+    let new: [bool; 2] = [true, true]
+    let copy: [i32; 2] = [0, 0]
+    if !key {
+        new = [r.flag(d), false]
+        new[1] = r.flag(d)
+        for i in 0..2u64 { if !new[i] { copy[i] = r.number(d, 2) } }
+        v.turned[2] = r.flag(d)
+        v.turned[3] = r.flag(d)
+    }
+    let kept: Option<Odds> = if r.flag(d) { .None } else { .Some(v.odds) }
+    let last: bool = key || r.flag(d)
+    for i in 0..1056u64 { if r.bit(d, COEFFICIENT_CHANGES[i]) { v.odds.coefficients[i] = r.number(d, 8).to_u8() } }
+    let skips: bool = r.flag(d)
+    let skip_odds: u8 = if skips { r.number(d, 8).to_u8() } else { 0 }
+    let from_odds: [u8; 3] = [0; 3]
+    if !key {
+        for i in 0..3u64 { from_odds[i] = r.number(d, 8).to_u8() }
+        if r.flag(d) { for i in 0..4u64 { v.odds.y[i] = r.number(d, 8).to_u8() } }
+        if r.flag(d) { for i in 0..3u64 { v.odds.uv[i] = r.number(d, 8).to_u8() } }
+        for i in 0..38u64 { if r.bit(d, VECTOR_CHANGES[i]) { let x: i32 = r.number(d, 7); v.odds.vectors[i] = if x > 0 { (x * 2).to_u8() } else { 1 } } }
+    }
+
+    // One of the four isn't in use by any of the three.
+    let free: u64 = 0
+    while v.from[0] == free || v.from[1] == free || v.from[2] == free { free += 1 }
+    let now: Shot = std.mem.replace(mut v.shots[free], Shot {})
+    for i in 0..v.above.len() { v.above[i] = Near {} }
+    let _ = std.slice.fill(mut v.lit_above, 0u8)
+    for my in 0..v.down {
+        let left: Near = Near {}
+        let corner: Near = Near {}
+        v.lit_left = [0; 9]
+        let part: u64 = my & (parts - 1)
+        let tokens: Reader = lists[part]
+        for mx in 0..v.across {
+            let i: u64 = my * v.across + mx
+            if v.segments.map {
+                let o: [u8; 3] = v.segments.odds
+                v.segment[i] = if r.bit(d, o[0]) { if r.bit(d, o[2]) { 3 } else { 2 } } else if r.bit(d, o[1]) { 1 } else { 0 }
+            }
+            else if key { v.segment[i] = 0 }
+            let empty: bool = skips && r.bit(d, skip_odds)
+            let up: Near = v.above[mx]
+            let me: Near = Near {}
+            let way: u8 = LEVEL
+            let colour: u8 = LEVEL
+            let pieces: [u8; 16] = [0; 16]
+            let moves: [Vector; 16] = [STILL; 16]
+            // How finely the block is cut up.
+            let cut: u64 = 0
+            // Which of the adjustments to smoothing it gets.
+            let sort: u64 = 0
+            if !key && r.bit(d, from_odds[0]) {
+                me.from = if r.bit(d, from_odds[1]) { if r.bit(d, from_odds[2]) { 3 } else { 2 } } else { 1 }
+                sort = v.read_move(d, mut r, up, left, corner, mx, my, mut me, mut moves, mut cut)
+            }
+            else if key {
+                way = if !r.bit(d, 145) { PIECES } else if !r.bit(d, 156) { if r.bit(d, 163) { DOWN } else { LEVEL } } else if r.bit(d, 128) { SLOPE } else { ACROSS }
+                if way == PIECES {
+                    for b in 0..16u64 {
+                        let a: u8 = if b < 4 { up.ways[b] } else { pieces[b - 4] }
+                        let l: u8 = if (b & 3) == 0 { left.ways[b >> 2] } else { pieces[b - 1] }
+                        let o: u64 = a.to_u64() * 90 + l.to_u64() * 9
+                        pieces[b] = read_piece(d, mut r, PLACE_MODES[o..o + 9])
+                    }
+                }
+                else { pieces = [[P_LEVEL, P_DOWN, P_ACROSS, P_SLOPE][way.to_u64()]; 16] }
+                colour = if !r.bit(d, 142) { LEVEL } else if !r.bit(d, 114) { DOWN } else if r.bit(d, 183) { SLOPE } else { ACROSS }
+            }
+            else {
+                let o: [u8; 4] = v.odds.y
+                way = if !r.bit(d, o[0]) { LEVEL } else if !r.bit(d, o[1]) { if r.bit(d, o[2]) { ACROSS } else { DOWN } } else if r.bit(d, o[3]) { PIECES } else { SLOPE }
+                if way == PIECES { for b in 0..16u64 { pieces[b] = read_piece(d, mut r, [120, 90, 79, 133, 87, 85, 80, 111, 151]) } }
+                let c: [u8; 3] = v.odds.uv
+                colour = if !r.bit(d, c[0]) { LEVEL } else if !r.bit(d, c[1]) { DOWN } else if r.bit(d, c[2]) { SLOPE } else { ACROSS }
+            }
+
+            let whole: bool = if me.from > 0 { !me.split } else { way != PIECES }
+            let lit: [u8; 25] = [0; 25]
+            let any: bool = false
+            if !empty { any = v.read_coefficients(d, mut tokens, steps[v.segment[i].to_u64()], whole, mx, mut lit) }
+            else {
+                let keep: (u8, u8) = (v.lit_above[mx * 9 + 8], v.lit_left[8])
+                for k in 0..9u64 { v.lit_above[mx * 9 + k] = 0; v.lit_left[k] = 0 }
+                if !whole { v.lit_above[mx * 9 + 8] = keep.0; v.lit_left[8] = keep.1 }
+            }
+            if me.from > 0 {
+                shift_block(v, mut now, me, moves, cut, mx, my)
+                if any { correct(v, mut now, lit, mx, my) }
+            }
+            else {
+                if way == PIECES { guess_pieces(v, mut now, pieces, lit, mx, my) } else { guess(mut now.y, v.across * 16, mx, my, 16, way) }
+                guess(mut now.u, v.across * 8, mx, my, 8, colour)
+                guess(mut now.v, v.across * 8, mx, my, 8, colour)
+                // The pieces have been corrected one by one.
+                if any { if way == PIECES { for b in 0..16u64 { lit[b] = 0 } }; correct(v, mut now, lit, mx, my) }
+            }
+            if any { v.coefficients = [0; 400] }
+            v.smooth[i] = Smooth { level: v.strength(v.segment[i].to_u64(), me.from, way == PIECES, sort), inside: any || !whole }
+
+            // The block below sees this one's lower side, and the next one its right side.
+            corner = up
+            for k in 0..4u64 { me.moves[k] = moves[12 + k]; me.ways[k] = pieces[12 + k] }
+            v.above[mx] = me
+            for k in 0..4u64 { me.moves[k] = moves[k * 4 + 3]; me.ways[k] = pieces[k * 4 + 3] }
+            left = me
+        }
+        lists[part] = tokens
+    }
+    if v.filter.level > 0 { smooth_all(v, mut now, key) }
+    v.shots[free] = now
+    if kept is .Some(o) { v.odds = o }
+
+    // Copies are of what was there before, the alternate one's first.
+    if copy[1] == 1 { v.from[2] = v.from[0] } else if copy[1] == 2 { v.from[2] = v.from[1] }
+    if copy[0] == 1 { v.from[1] = v.from[0] } else if copy[0] == 2 { v.from[1] = v.from[2] }
+    if new[0] { v.from[1] = free }
+    if new[1] { v.from[2] = free }
+    if last { v.from[0] = free }
+    v.made = free
+    true
+}
+
+/// Copies out the picture that was decoded last.
+pub fn Decoder.picture(v: Decoder, mut p: Picture) {
+    if v.shots.is_empty() { return }
+    p.w = v.w
+    p.h = v.h
+    let half: (u64, u64) = ((v.w + 1) / 2, (v.h + 1) / 2)
+    crop(v.shots[v.made].y, v.across * 16, v.w, v.h, mut p.y)
+    crop(v.shots[v.made].u, v.across * 8, half.0, half.1, mut p.u)
+    crop(v.shots[v.made].v, v.across * 8, half.0, half.1, mut p.v)
+}
+
+priv fn crop(from: [u8], stride: u64, w: u64, h: u64, mut to: Vec<u8>) {
+    if to.len() != w * h { to = std.Vec.filled(w * h, 0u8) }
+    for y in 0..h { let _ = std.slice.copy_bytes(mut to[y * w..y * w + w], from[y * stride..y * stride + w]) }
+}
+
+priv fn Decoder.read_segments(mut v: Decoder, d: [u8], mut r: Reader) {
+    let s: Segments = v.segments
+    s.on = r.flag(d)
+    s.map = s.on && r.flag(d)
+    if s.on && r.flag(d) {
+        s.exact = r.flag(d)
+        for i in 0..4u64 { s.step[i] = r.change(d, 7) }
+        for i in 0..4u64 { s.level[i] = r.change(d, 6) }
+    }
+    if s.map { for i in 0..3u64 { s.odds[i] = if r.flag(d) { r.number(d, 8).to_u8() } else { 255 } } }
+    v.segments = s
+}
+
+priv fn Decoder.read_filter(mut v: Decoder, d: [u8], mut r: Reader) {
+    v.filter.simple = r.flag(d)
+    v.filter.level = r.number(d, 6)
+    v.filter.sharp = r.number(d, 3)
+    v.filter.adjust = r.flag(d)
+    if v.filter.adjust && r.flag(d) {
+        // What isn't mentioned stays.
+        for i in 0..4u64 { if r.flag(d) { let n: i32 = r.number(d, 6); v.filter.by_from[i] = if r.flag(d) { -n } else { n } } }
+        for i in 0..4u64 { if r.flag(d) { let n: i32 = r.number(d, 6); v.filter.by_way[i] = if r.flag(d) { -n } else { n } } }
+    }
+}
+
+priv fn Decoder.read_steps(v: Decoder, d: [u8], mut r: Reader) -> [Steps; 4] {
+    let base: i32 = r.number(d, 7)
+    let by: [i32; 5] = [0; 5]
+    for i in 0..5u64 { by[i] = r.change(d, 4) }
+    let out: [Steps; 4] = [Steps {}; 4]
+    for i in 0..4u64 {
+        let q: i32 = std.num.clamp(if !v.segments.on { base } else if v.segments.exact { v.segments.step[i] } else { base + v.segments.step[i] }, 0, 127)
+        let y2: i32 = AC_STEPS[near(q + by[2])] * 155 / 100
+        out[i] = Steps {
+            y: [DC_STEPS[near(q + by[0])], AC_STEPS[near(q)]],
+            y2: [DC_STEPS[near(q + by[1])] * 2, std.num.max(y2, 8)],
+            uv: [std.num.min(DC_STEPS[near(q + by[3])], 132), AC_STEPS[near(q + by[4])]],
+        }
+    }
+    out
+}
+
+priv fn near(q: i32) -> u64 { std.num.clamp(q, 0, 127).to_u64() }
+
+/// The level to smooth a block with, from the picture's, its segment's and what kind of block it is.
+priv fn Decoder.strength(v: Decoder, segment: u64, from: u64, pieces: bool, sort: u64) -> u8 {
+    let n: i32 = v.filter.level
+    if v.segments.on { n = std.num.clamp(if v.segments.exact { v.segments.level[segment] } else { n + v.segments.level[segment] }, 0, 63) }
+    if v.filter.adjust {
+        n += v.filter.by_from[from]
+        if from > 0 { n += v.filter.by_way[sort] } else if pieces { n += v.filter.by_way[0] }
+    }
+    std.num.clamp(n, 0, 63).to_u8()
+}
+
+/// How a block of 4 by 4 is guessed.
+priv fn read_piece(d: [u8], mut r: Reader, o: [u8]) -> u8 {
+    if !r.bit(d, o[0]) { return P_LEVEL }
+    if !r.bit(d, o[1]) { return P_SLOPE }
+    if !r.bit(d, o[2]) { return P_DOWN }
+    if !r.bit(d, o[3]) {
+        if !r.bit(d, o[4]) { return P_ACROSS }
+        return if r.bit(d, o[5]) { P_VERTICAL_RIGHT } else { P_RIGHT_DOWN }
+    }
+    if !r.bit(d, o[6]) { return P_LEFT_DOWN }
+    if !r.bit(d, o[7]) { return P_VERTICAL_LEFT }
+    if r.bit(d, o[8]) { P_HORIZONTAL_UP } else { P_HORIZONTAL_DOWN }
+}
+
+/// One part of a movement.
+@overflow(wrap)
+priv fn read_part(d: [u8], mut r: Reader, o: [u8]) -> i32 {
+    let n: i32 = 0
+    if r.bit(d, o[0]) {
+        for i in 0..3u64 { if r.bit(d, o[9 + i]) { n |= 1 << i.to_i32() } }
+        for i in 0..6u64 { if r.bit(d, o[18 - i]) { n |= 512 >> i.to_i32() } }
+        // Without this bit, a number with no larger ones would have been written the short way.
+        if n <= 15 || r.bit(d, o[12]) { n += 8 }
+    }
+    else if !r.bit(d, o[2]) {
+        n = if !r.bit(d, o[3]) { if r.bit(d, o[4]) { 1 } else { 0 } } else if r.bit(d, o[5]) { 3 } else { 2 }
+    }
+    else { n = if !r.bit(d, o[6]) { if r.bit(d, o[7]) { 5 } else { 4 } } else if r.bit(d, o[8]) { 7 } else { 6 } }
+    if n > 0 && r.bit(d, o[1]) { n = -n }
+    n * 2
+}
+
+priv fn Decoder.read_vector(v: Decoder, d: [u8], mut r: Reader) -> Vector {
+    let y: i32 = read_part(d, mut r, v.odds.vectors[0..19])
+    let x: i32 = read_part(d, mut r, v.odds.vectors[19..38])
+    Vector { x, y }
+}
+
+priv fn add(a: Vector, b: Vector) -> Vector { Vector { x: std.num.clamp(a.x + b.x, -32768, 32767), y: std.num.clamp(a.y + b.y, -32768, 32767) } }
+
+/// How likely each kind of movement is, by how many of the blocks around move alike.
+priv const MOVE_ODDS: [u8; 24] = [7, 1, 1, 143, 14, 18, 14, 107, 135, 64, 57, 68, 60, 56, 128, 65, 159, 134, 128, 34, 234, 188, 128, 28]
+/// How likely a part is to move like the one to the left, above or neither.
+priv const PART_ODDS: [u8; 15] = [147, 136, 18, 106, 145, 1, 179, 121, 1, 223, 1, 34, 208, 1, 1]
+/// The ways to cut a block into parts that move apart: across, down, in quarters, or in sixteen.
+priv const CUTS: [u8; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1,
+    0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+]
+
+/// Reads how a block has moved. Answers which adjustment to smoothing goes with it.
+@overflow(wrap)
+priv fn Decoder.read_move(v: Decoder, d: [u8], mut r: Reader, up: Near, left: Near, corner: Near, mx: u64, my: u64, mut me: Near, mut moves: [Vector; 16], mut cut: u64) -> u64 {
+    // The movements around, the most common first, and how much each counts.
+    let around: [Vector; 4] = [STILL; 4]
+    let count: [u64; 4] = [0; 4]
+    let n: u64 = 0
+    for k in 0..3u64 {
+        let b: Near = if k == 0 { up } else if k == 1 { left } else { corner }
+        if b.from == 0 { continue }
+        let weight: u64 = if k == 2 { 1 } else { 2 }
+        if b.shift == STILL { count[0] += weight; continue }
+        let m: Vector = if v.turned[b.from] != v.turned[me.from] { Vector { x: -b.shift.x, y: -b.shift.y } } else { b.shift }
+        if n == 0 || m != around[n] { n += 1; around[n] = m }
+        count[n] += weight
+    }
+    if count[3] > 0 && around[3] == around[1] { count[1] += 1 }
+    count[3] = (if up.split { 2 } else { 0 }) + (if left.split { 2 } else { 0 }) + (if corner.split { 1 } else { 0 })
+    if count[2] > count[1] {
+        let c: u64 = count[1]
+        count[1] = count[2]
+        count[2] = c
+        let m: Vector = around[1]
+        around[1] = around[2]
+        around[2] = m
+    }
+    if count[1] >= count[0] { around[0] = around[1] }
+
+    // Those can point at most this far out of the picture.
+    let x: i32 = mx.to_i32() * 128
+    let y: i32 = my.to_i32() * 128
+    let right: i32 = v.across.to_i32() * 128 - x
+    let bottom: i32 = v.down.to_i32() * 128 - y
+    for i in 0..3u64 { around[i] = Vector { x: std.num.clamp(around[i].x, -x - 128, right), y: std.num.clamp(around[i].y, -y - 128, bottom) } }
+
+    let sort: u64 = 2
+    if !r.bit(d, MOVE_ODDS[count[0] * 4]) { sort = 1 }
+    else if !r.bit(d, MOVE_ODDS[count[1] * 4 + 1]) { me.shift = around[1] }
+    else if !r.bit(d, MOVE_ODDS[count[2] * 4 + 2]) { me.shift = around[2] }
+    else if !r.bit(d, MOVE_ODDS[count[3] * 4 + 3]) { me.shift = add(around[0], v.read_vector(d, mut r)) }
+    else {
+        sort = 3
+        me.split = true
+        let kind: u64 = if !r.bit(d, 110) { 3 } else if !r.bit(d, 111) { 2 } else if r.bit(d, 150) { 1 } else { 0 }
+        cut = if kind == 3 { 2 } else { 1 }
+        let parts: u64 = [2u64, 2, 4, 16][kind]
+        for part in 0..parts {
+            let b: u64 = 0
+            while CUTS[kind * 16 + b].to_u64() != part { b += 1 }
+            let l: Vector = if (b & 3) == 0 { left.moves[b >> 2] } else { moves[b - 1] }
+            let a: Vector = if b < 4 { up.moves[b] } else { moves[b - 4] }
+            let o: u64 = if l == a { if l == STILL { 12 } else { 9 } } else if a == STILL { 6 } else if l == STILL { 3 } else { 0 }
+            let m: Vector = if !r.bit(d, PART_ODDS[o]) { l } else if !r.bit(d, PART_ODDS[o + 1]) { a } else if r.bit(d, PART_ODDS[o + 2]) { add(around[0], v.read_vector(d, mut r)) } else { STILL }
+            for i in b..16 { if CUTS[kind * 16 + i].to_u64() == part { moves[i] = m } }
+        }
+        me.shift = moves[15]
+        return sort
+    }
+    moves = [me.shift; 16]
+    sort
+}
+
+/// The order coefficients come in.
+priv const ORDER: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+/// Where the odds for each place start. The last is only there to be read.
+priv const BANDS: [u16; 17] = [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231, 231]
+/// The odds of the bits of large numbers, the highest first.
+priv const LARGE: [[u8; 12]; 6] = [
+    [159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 0],
+    [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 0],
+    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0],
+]
+
+/// Reads one block of 4 by 4. Answers how far its coefficients go, 0 if there are none.
+@overflow(wrap)
+priv fn read_block(d: [u8], mut into: Reader, odds: [u8; 1056], kind: u64, first: u64, around: u64, steps: [i32; 2], mut out: [i16; 400], base: u64) -> u64 {
+    let r: Reader = into
+    let i: u64 = first
+    let top: u64 = kind * 264
+    let p: u64 = top + BANDS[i].to_u64() + around * 11
+    if !r.bit(d, odds[p]) { into = r; return 0 }
+    loop {
+        if !r.bit(d, odds[p + 1]) {
+            i += 1
+            if i == 16 { into = r; return 16 }
+            p = top + BANDS[i].to_u64()
+            continue
+        }
+        let n: i32 = 1
+        let next: u64 = 11
+        if r.bit(d, odds[p + 2]) {
+            next = 22
+            if !r.bit(d, odds[p + 3]) { n = if !r.bit(d, odds[p + 4]) { 2 } else if r.bit(d, odds[p + 5]) { 4 } else { 3 } }
+            else {
+                let size: u64 = if !r.bit(d, odds[p + 6]) { if r.bit(d, odds[p + 7]) { 1 } else { 0 } }
+                    else if !r.bit(d, odds[p + 8]) { if r.bit(d, odds[p + 9]) { 3 } else { 2 } }
+                    else if r.bit(d, odds[p + 10]) { 5 } else { 4 }
+                let more: i32 = 0
+                let bits: u64 = if size == 5 { 11 } else { size + 1 }
+                for k in 0..bits { more = more * 2 + (if r.bit(d, LARGE[size][k]) { 1 } else { 0 }) }
+                n = [5i32, 7, 11, 19, 35, 67][size] + more
+            }
+        }
+        if r.bit(d, 128) { n = -n }
+        out[base + ORDER[i].to_u64()] = (n * steps[if i > 0 { 1u64 } else { 0u64 }]).to_i16()
+        i += 1
+        if i == 16 { into = r; return 16 }
+        p = top + BANDS[i].to_u64() + next
+        if !r.bit(d, odds[p]) { into = r; return i }
+    }
+}
+
+/// Reads a block's coefficients. `lit` says for each part whether it has none, only the first, or more.
+@overflow(wrap)
+priv fn Decoder.read_coefficients(mut v: Decoder, d: [u8], mut r: Reader, s: Steps, whole: bool, mx: u64, mut lit: [u8; 25]) -> bool {
+    let any: bool = false
+    let a: u64 = mx * 9
+    let first: u64 = 0
+    let kind: u64 = 3
+    if whole {
+        let around: u64 = v.lit_above[a + 8].to_u64() + v.lit_left[8].to_u64()
+        let n: u64 = read_block(d, mut r, v.odds.coefficients, 1, 0, around, s.y2, mut v.coefficients, 384)
+        let on: u8 = if n > 0 { 1 } else { 0 }
+        v.lit_above[a + 8] = on
+        v.lit_left[8] = on
+        any = n > 0
+        first = 1
+        kind = 0
+    }
+    for b in 0..24u64 {
+        // Brightness is 4 by 4 of these, and each colour 2 by 2.
+        let x: u64 = if b < 16 { b & 3 } else { 4 + ((b - 16) >> 2) * 2 + (b & 1) }
+        let y: u64 = if b < 16 { b >> 2 } else { 4 + ((b - 16) >> 2) * 2 + ((b >> 1) & 1) }
+        if b == 16 { first = 0; kind = 2 }
+        let around: u64 = v.lit_above[a + x].to_u64() + v.lit_left[y].to_u64()
+        let n: u64 = read_block(d, mut r, v.odds.coefficients, kind, first, around, if b < 16 { s.y } else { s.uv }, mut v.coefficients, b * 16)
+        let on: u8 = if n > 0 { 1 } else { 0 }
+        v.lit_above[a + x] = on
+        v.lit_left[y] = on
+        if n > 0 { any = true; lit[b] = if n > 1 { 2 } else { 1 } }
+    }
+    if whole && any { v.spread(mut lit) }
+    any
+}
+
+/// The first coefficients of all sixteen parts come packed as a block of their own.
+@overflow(wrap)
+priv fn Decoder.spread(mut v: Decoder, mut lit: [u8; 25]) {
+    let m: [i32; 16] = [0; 16]
+    for i in 0..4u64 {
+        let c0: i32 = v.coefficients[384 + i].to_i32()
+        let c1: i32 = v.coefficients[388 + i].to_i32()
+        let c2: i32 = v.coefficients[392 + i].to_i32()
+        let c3: i32 = v.coefficients[396 + i].to_i32()
+        m[i] = c0 + c3 + c1 + c2
+        m[4 + i] = c1 - c2 + c0 - c3
+        m[8 + i] = c0 + c3 - c1 - c2
+        m[12 + i] = c0 - c3 - c1 + c2
+    }
+    for i in 0..4u64 {
+        let c0: i32 = m[i * 4] + 3
+        let c1: i32 = m[i * 4 + 1]
+        let c2: i32 = m[i * 4 + 2]
+        let c3: i32 = m[i * 4 + 3]
+        let o: [i32; 4] = [c0 + c3 + c1 + c2, c1 - c2 + c0 - c3, c0 + c3 - c1 - c2, c0 - c3 - c1 + c2]
+        for k in 0..4u64 {
+            let n: i16 = (o[k] >> 3).to_i16()
+            v.coefficients[(i * 4 + k) * 16] = n
+            if n != 0 && lit[i * 4 + k] == 0 { lit[i * 4 + k] = 1 }
+        }
+    }
+}

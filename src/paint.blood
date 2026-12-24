@@ -1,0 +1,157 @@
+/// Puts a film's picture on the canvas: at the size it's to have there, and in the screen's colours.
+namespace bloodamp.paint
+
+/// Where something is, in dots.
+@derive(Copy, Eq)
+pub struct Box { pub x: u64 = 0, pub y: u64 = 0, pub w: u64 = 0, pub h: u64 = 0 }
+
+/// The largest box of a film's shape in the middle of another.
+pub fn fit(s: bloodamp.film.Shape, into: Box) -> Box {
+    let w: f32 = into.w.to_f32()
+    let h: f32 = into.h.to_f32()
+    let k: f32 = std.f32.min(w / s.wide, h / s.high)
+    let wide: u64 = std.num.clamp((s.wide * k + 0.5).to_u64(), 1, std.num.max(into.w, 1))
+    let high: u64 = std.num.clamp((s.high * k + 0.5).to_u64(), 1, std.num.max(into.h, 1))
+    Box { x: into.x + (into.w - std.num.min(wide, into.w)) / 2, y: into.y + (into.h - std.num.min(high, into.h)) / 2, w: wide, h: high }
+}
+
+/// One plane of a picture, or the part of it to show.
+priv struct Plane { d: Vec<u8> = [], w: u64 = 0, h: u64 = 0 }
+
+/// Room for what's worked out on the way, kept from one picture to the next.
+pub struct Painter {
+    /// Smaller copies, for when the picture is shown much smaller than it is.
+    priv small: [Plane; 3] = [Plane {}, Plane {}, Plane {}],
+}
+
+pub fn painter() -> Painter { Painter {} }
+
+/// Where between two dots each of `n` places falls: the first of the two, and how far to the second in
+/// 256ths. They're `part` of the way along `whole` dots, starting at `from`.
+priv fn places(n: u64, from: f64, len: f64, whole: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let step: f64 = len / n.to_f64()
+    let last: f64 = whole.to_f64() - 1.0
+    for i in 0..n {
+        let at: f64 = std.f64.clamp(from + (i.to_f64() + 0.5) * step - 0.5, 0.0, last)
+        let k: u32 = (at * 256.0 + 0.5).to_u32()
+        out.push(k)
+    }
+    out
+}
+
+/// Halves a plane both ways.
+priv fn halve(p: Plane) -> Plane needs { std.tasks.Tasks } {
+    let w: u64 = (p.w + 1) / 2
+    let h: u64 = (p.h + 1) / 2
+    let q: Plane = Plane { d: std.Vec.filled(w * h, 0u8), w, h }
+    let rows: u64 = 32
+    std.tasks.par_for_chunks_mut(mut q.d, w * rows, |k, mut out| {
+        for i in 0..out.len() / w {
+            let y: u64 = (k * rows + i) * 2
+            let a: [u8] = p.d[y * p.w..y * p.w + p.w]
+            let z: u64 = std.num.min(y + 1, p.h - 1)
+            let b: [u8] = p.d[z * p.w..z * p.w + p.w]
+            halve_row(a, b, mut out[i * w..i * w + w])
+        }
+    })
+    q
+}
+
+@overflow(wrap)
+priv fn halve_row(a: [u8], b: [u8], mut out: [u8]) {
+    let n: u64 = a.len() / 2
+    for x in 0..n { out[x] = ((a[x * 2].to_u32() + a[x * 2 + 1].to_u32() + b[x * 2].to_u32() + b[x * 2 + 1].to_u32() + 2) >> 2).to_u8() }
+    if n < out.len() { out[n] = ((a[n * 2].to_u32() + b[n * 2].to_u32() + 1) >> 1).to_u8() }
+}
+
+/// A row between two others.
+@overflow(wrap)
+priv fn between(a: [u8], b: [u8], part: u32, mut out: [u8]) {
+    let n: u64 = out.len()
+    if a.len() < n || b.len() < n { return }
+    if part == 0 { let _ = std.slice.copy_bytes(mut out[..], a[0..n]); return }
+    for x in 0..n { out[x] = ((a[x].to_u32() * (256 - part) + b[x].to_u32() * part + 128) >> 8).to_u8() }
+}
+
+/// How to get from brightness and two colours to red, green and blue, in 256ths.
+@derive(Copy)
+priv struct Recipe { black: i32, y: i32, rv: i32, gu: i32, gv: i32, bu: i32 }
+
+priv fn recipe(s: bloodamp.film.Shape) -> Recipe {
+    if s.recipe == 709 { return if s.full { Recipe { black: 0, y: 256, rv: 403, gu: 48, gv: 120, bu: 475 } } else { Recipe { black: 16, y: 298, rv: 459, gu: 55, gv: 136, bu: 541 } } }
+    if s.full { Recipe { black: 0, y: 256, rv: 359, gu: 88, gv: 183, bu: 454 } } else { Recipe { black: 16, y: 298, rv: 409, gu: 100, gv: 208, bu: 516 } }
+}
+
+@inline(always) @overflow(wrap)
+priv fn clip(x: i32) -> u32 { std.num.clamp(x >> 8, 0, 255).to_u32() }
+
+/// The dot at `at` along a row, in 256ths.
+@inline(always) @overflow(wrap)
+priv fn pick(row: [u8], at: u32) -> i32 {
+    let i: u64 = (at >> 8).to_u64()
+    let f: i32 = (at & 255).to_i32()
+    let a: i32 = row[i].to_i32()
+    if f == 0 { return a }
+    a + (((row[i + 1].to_i32() - a) * f + 128) >> 8)
+}
+
+@overflow(wrap)
+priv fn colour(y: [u8], u: [u8], v: [u8], ys: [u32], cs: [u32], r: Recipe, mut out: [u32]) {
+    for x in 0..out.len() {
+        let l: i32 = (pick(y, ys[x]) - r.black) * r.y + 128
+        let b: i32 = pick(u, cs[x]) - 128
+        let c: i32 = pick(v, cs[x]) - 128
+        out[x] = clip(l + r.rv * c) << 16 | clip(l - r.gu * b - r.gv * c) << 8 | clip(l + r.bu * b)
+    }
+}
+
+/// Paints the part of `p` that `s` says to show into `to`, which has to lie on the canvas.
+pub fn Painter.paint(mut a: Painter, mut c: bloodamp.canvas.Canvas, p: bloodamp.vp8.Picture, s: bloodamp.film.Shape, to: Box) needs { std.tasks.Tasks } {
+    if p.w == 0 || p.h == 0 || to.w == 0 || to.h == 0 || to.x + to.w > c.w || to.y + to.h > c.h { return }
+    // A file's pictures can turn out to have another size than it said.
+    let fits: bool = s.x + s.w <= p.w && s.y + s.h <= p.h && s.w > 0 && s.h > 0
+    let x: f64 = if fits { s.x } else { 0 }.to_f64()
+    let y: f64 = if fits { s.y } else { 0 }.to_f64()
+    let w: f64 = if fits { s.w } else { p.w }.to_f64()
+    let h: f64 = if fits { s.h } else { p.h }.to_f64()
+    let shrink: u64 = 1
+    while shrink < 16 && w / shrink.to_f64() >= to.w.to_f64() * 2.0 && h / shrink.to_f64() >= to.h.to_f64() * 2.0 { shrink *= 2 }
+    let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)
+    if shrink == 1 { lay(mut c, p.y, p.u, p.v, (p.w, p.h), half, x, y, w, h, 1.0, s, to); return }
+    a.small = [halve_plane(p.y, p.w, p.h), halve_plane(p.u, half.0, half.1), halve_plane(p.v, half.0, half.1)]
+    let n: u64 = 2
+    while n < shrink { for i in 0..3u64 { a.small[i] = halve(a.small[i]) }; n *= 2 }
+    lay(mut c, a.small[0].d, a.small[1].d, a.small[2].d, (a.small[0].w, a.small[0].h), (a.small[1].w, a.small[1].h), x, y, w, h, shrink.to_f64(), s, to)
+}
+
+priv fn halve_plane(d: Vec<u8>, w: u64, h: u64) -> Plane needs { std.tasks.Tasks } { halve(Plane { d: d.clone(), w, h }) }
+
+priv fn lay(mut c: bloodamp.canvas.Canvas, py: [u8], pu: [u8], pv: [u8], big: (u64, u64), half: (u64, u64), x: f64, y: f64, w: f64, h: f64, shrink: f64, s: bloodamp.film.Shape, to: Box) needs { std.tasks.Tasks } {
+    let xs: Vec<u32> = places(to.w, x / shrink, w / shrink, big.0)
+    let ys: Vec<u32> = places(to.h, y / shrink, h / shrink, big.1)
+    let cx: Vec<u32> = places(to.w, x / shrink / 2.0, w / shrink / 2.0, half.0)
+    let cy: Vec<u32> = places(to.h, y / shrink / 2.0, h / shrink / 2.0, half.1)
+    let r: Recipe = recipe(s)
+    let wide: u64 = c.w
+    let rows: u64 = std.num.max(to.h / 32, 16)
+    std.tasks.par_for_chunks_mut(mut c.px[to.y * wide..(to.y + to.h) * wide], rows * wide, |k, mut out| {
+        // One more than there are, so the last can be mixed with something.
+        let ry: Vec<u8> = std.Vec.filled(big.0 + 1, 0u8)
+        let ru: Vec<u8> = std.Vec.filled(half.0 + 1, 0u8)
+        let rv: Vec<u8> = std.Vec.filled(half.0 + 1, 0u8)
+        for i in 0..out.len() / wide {
+            let n: u64 = k * rows + i
+            row(py, big, ys[n], mut ry)
+            row(pu, half, cy[n], mut ru)
+            row(pv, half, cy[n], mut rv)
+            colour(ry, ru, rv, xs, cx, r, mut out[i * wide + to.x..i * wide + to.x + to.w])
+        }
+    })
+}
+
+priv fn row(d: [u8], size: (u64, u64), at: u32, mut out: [u8]) {
+    let i: u64 = (at >> 8).to_u64()
+    let k: u64 = std.num.min(i + 1, size.1 - 1)
+    between(d[i * size.0..(i + 1) * size.0], d[k * size.0..(k + 1) * size.0], at & 255, mut out[0..size.0])
+}

@@ -1,4 +1,5 @@
-/// `bloodamp`: plays music files from a terminal, or in a window.
+/// `bloodamp`: plays music files from a terminal, and music and films in a window. On Windows, always in a
+/// window.
 namespace bloodamp
 
 @derive(cli.Command)
@@ -12,52 +13,22 @@ pub struct Cli {
 }
 
 priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
-    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => fail bloodamp.pcm.Error { why: "it can't be read" } }
-    bloodamp.song.open(path, move data)?
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while std.sys.Fs.read_at(fd, data.len(), 4_194_304, mut data)? > 0 { if bloodamp.song.is_streamed(data) { break } }
+    } catch { _ => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    bloodamp.song.open(path, std.bytes.Bytes.into_vec(move data))?
 }
 
 /// Decodes a song from `start` seconds on into a WAV file of 32-bit floats.
 priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio } fails { bloodamp.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
-    let pcm: Vec<f32> = []
     if start > 0 { s.seek(start * s.info.format.rate.to_u64()) }
-    let t: u64 = std.perf.now_ns()
-    while s.next(mut pcm) > 0 {}
-    let took: u64 = std.perf.now_ns() - t
-    let f: bloodamp.pcm.Format = s.info.format
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(44 + pcm.len() * 4)
-    let bytes: u32 = (pcm.len() * 4).to_u32()
-    out.push_str("RIFF")
-    out.push_u32_le(bytes.wrapping_add(36))
-    out.push_str("WAVEfmt ")
-    out.push_u32_le(16)
-    out.push_u16_le(3)
-    out.push_u16_le(f.channels.to_u16())
-    out.push_u32_le(f.rate)
-    out.push_u32_le(f.rate * f.channels * 4)
-    out.push_u16_le((f.channels * 4).to_u16())
-    out.push_u16_le(32)
-    out.push_str("data")
-    out.push_u32_le(bytes)
-    for x in pcm { out.push_u32_le(x.to_bits()) }
-    try { std.sys.Fs.write(to, std.bytes.Bytes.into_vec(move out))? } catch { _ => fail bloodamp.pcm.Error { why: "it can't be written to $to" } }
-    let frames: u64 = pcm.len() / f.channels.to_u64()
-    std.sys.Stdio.eprintln("${bloodamp.player.name(path)}: $frames frames, ${s.bad()} damaged, ${took / 1000} us")
+    let done: bloodamp.save.Done = bloodamp.save.save(mut s, to, bloodamp.save.MOST)?
+    std.sys.Stdio.eprintln("${bloodamp.player.name(path)}: ${done.frames} frames, ${s.bad()} damaged, ${done.took / 1000} us")
 }
-
-/// Adds the songs in a folder, and in the folders inside it, in order of name.
-priv fn gather(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
-    entries.sort_by { a, b => a.name.cmp(b.name) }
-    for e in entries {
-        let path: str = std.path.join(dir, e.name)
-        let folder: bool = e.kind is .Dir || (e.kind is .Symlink && is_dir(path))
-        if folder { if depth < 16 && !e.name.starts_with(".") { gather(path, depth + 1, mut out) } }
-        else if has_ending(e.name, [".wav", ".flac", ".mp3", ".ogg", ".oga", ".mod", ".s3m", ".xm", ".it"]) { out.push(path) }
-    }
-}
-
-priv fn is_dir(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false } }
 
 /// Whether `name` ends with one of `endings`, whatever its capitals.
 pub fn has_ending(name: str, endings: [str]) -> bool {
@@ -80,13 +51,21 @@ priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bloodamp.pcm
     std.sys.Stdio.write_out("$long  ${bloodamp.player.label(i, path)}  (${bloodamp.player.describe(i)})\n") ?? ()
 }
 
+/// Says what went wrong, in a box if there's no console to say it on.
+priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api } {
+    if !bloodamp.win.tell(why) { std.sys.Stdio.eprintln("bloodamp: $why") }
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.0", std.os.args())? } catch { u => return cli.report(u) }
+        let windowed: bool = c.window || std.os.target() is .Windows
         let songs: Vec<str> = []
-        for path in c.files { if is_dir(path) { gather(path, 0, mut songs) } else { songs.push(path.clone()) } }
-        if songs.is_empty() {
-            std.sys.Stdio.eprintln(if c.files.is_empty() { "bloodamp: name some files or folders to play (--help lists the options)" } else { "bloodamp: no music files there" })
+        let search: bloodamp.browse.Search = bloodamp.browse.search(c.files)
+        while search.step(mut songs) {}
+        // A window can be opened first and filled later.
+        if songs.is_empty() && !(windowed && c.files.is_empty() && !c.info && c.wav.is_empty()) {
+            complain(if c.files.is_empty() { "name some files or folders to play (--help lists the options)" } else { "no music files there" })
             return 2
         }
         if !c.wav.is_empty() && songs.len() > 1 { std.sys.Stdio.eprintln("bloodamp: --wav takes one song"); return 2 }
@@ -99,9 +78,9 @@ pub fn main() -> u8 {
             }
             return failed
         }
-        try { if bloodamp.player.play(move songs, std.num.min(c.volume, 100), c.start, c.window)? > 0 { 1 } else { 0 } } catch {
-            bloodamp.pulse.Error { why } => { std.sys.Stdio.eprintln("bloodamp: $why"); 1 },
-            bloodamp.x11.Error { why } => { std.sys.Stdio.eprintln("bloodamp: $why"); 1 },
+        try { if bloodamp.player.play(move songs, std.num.min(c.volume, 100), c.start, windowed)? > 0 { 1 } else { 0 } } catch {
+            bloodamp.pulse.Error { why } => { complain(why); 1 },
+            bloodamp.x11.Error { why } => { complain(why); 1 },
         }
     }
 }

@@ -1,0 +1,223 @@
+/// What Bloodamp uses of Windows itself. There's nothing between it and the system's own functions, and none
+/// of this is in the Linux program: each function that calls one of these first leaves if it isn't on Windows.
+namespace bloodamp.win
+
+@repr(C) @derive(Copy)
+pub struct Message { pub window: u64 = 0, pub kind: u32 = 0, pub w: u64 = 0, pub l: i64 = 0, pub time: u32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub more: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Class {
+    pub size: u32 = 80, pub style: u32 = 0, pub act: u64 = 0, pub extra: i32 = 0, pub room: i32 = 0, pub program: u64 = 0,
+    pub icon: u64 = 0, pub cursor: u64 = 0, pub back: u64 = 0, pub menu: u64 = 0, pub name: u64 = 0, pub small: u64 = 0,
+}
+
+@repr(C) @derive(Copy)
+pub struct Rect { pub left: i32 = 0, pub top: i32 = 0, pub right: i32 = 0, pub bottom: i32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Point { pub x: i32 = 0, pub y: i32 = 0 }
+
+/// A monitor: all of it, and the part that task bars leave free.
+@repr(C) @derive(Copy)
+pub struct Monitor { pub size: u32 = 40, pub all: Rect = Rect {}, pub free: Rect = Rect {}, pub kind: u32 = 0 }
+
+/// Where a window is when it's neither maximized nor minimized.
+@repr(C) @derive(Copy)
+pub struct Placement { pub size: u32 = 44, pub flags: u32 = 0, pub show: u32 = 0, pub low: Point = Point {}, pub high: Point = Point {}, pub at: Rect = Rect {} }
+
+@repr(C) @derive(Copy)
+pub struct Track { pub size: u32 = 24, pub flags: u32 = 2, pub window: u64 = 0, pub time: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Bitmap { pub size: u32 = 40, pub w: i32 = 0, pub h: i32 = 0, pub planes: u16 = 1, pub bits: u16 = 32, pub kind: u32 = 0, pub bytes: u32 = 0, pub across: i32 = 0, pub down: i32 = 0, pub used: u32 = 0, pub needed: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct IconParts { pub icon: i32 = 1, pub x: u32 = 0, pub y: u32 = 0, pub mask: u64 = 0, pub color: u64 = 0 }
+
+/// Sound in 32-bit floats: how many channels, how fast, and which loudspeakers they're for.
+@repr(C) @derive(Copy)
+pub struct Format {
+    pub tag: u16 = 0xfffe, pub channels: u16 = 2, pub rate: u32 = 0, pub speed: u32 = 0, pub frame: u16 = 0, pub bits: u16 = 32, pub extra: u16 = 22, pub valid: u16 = 32,
+    pub speakers: u32 = 3, pub a: u32 = 3, pub b: u16 = 0, pub c: u16 = 16, pub d: u32 = 0xaa00_0080, pub e: u32 = 0x719b_3800,
+}
+
+@repr(C) @derive(Copy)
+pub struct Place { pub kind: u32 = 2, pub at: u32 = 0, pub rest: u32 = 0 }
+
+pub shareable extern service Api {
+    @target(os: "windows")
+    fn thread() -> u32 = "GetCurrentThreadId";
+    @target(os: "windows")
+    fn post_thread(id: u32, kind: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW";
+    @target(os: "windows")
+    fn peek(mut m: Message, window: u64, from: u32, to: u32, take: u32) -> i32 = "PeekMessageW";
+    @target(os: "windows")
+    fn next(mut m: Message, window: u64, from: u32, to: u32) -> i32 = "GetMessageW";
+    @target(os: "windows")
+    fn translate(m: Message) -> i32 = "TranslateMessage";
+    @target(os: "windows")
+    fn dispatch(m: Message) -> i64 = "DispatchMessageW";
+    @target(os: "windows")
+    fn usual(window: u64, kind: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    @target(os: "windows")
+    fn wait(n: u32, @ptr handles: [u64], ms: u32, kinds: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx";
+    @target(os: "windows")
+    fn event(safety: u64, manual: i32, on: i32, name: u64) -> u64 = "CreateEventW";
+    @target(os: "windows")
+    fn set_event(event: u64) -> i32 = "SetEvent";
+    @target(os: "windows")
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    @target(os: "windows")
+    fn last_error() -> u32 = "GetLastError";
+    @target(os: "windows")
+    fn drives() -> u32 = "GetLogicalDrives";
+    @target(os: "windows")
+    fn console() -> u64 = "GetConsoleWindow";
+
+    /// Memory that stays where it is, and copying to and from it.
+    @target(os: "windows")
+    fn memory(flags: u32, size: u64) -> u64 = "GlobalAlloc";
+    @target(os: "windows")
+    fn free(at: u64) -> u64 = "GlobalFree";
+    @target(os: "windows")
+    fn copy_in(to: u64, from: [u8]) = "RtlMoveMemory";
+    @target(os: "windows")
+    fn copy_u32(mut to: u32, from: u64, size: u64) = "RtlMoveMemory";
+    @target(os: "windows")
+    fn copy_rect(mut to: Rect, from: u64, size: u64) = "RtlMoveMemory";
+
+    @target(os: "windows")
+    fn sharp(context: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    @target(os: "windows")
+    fn register(c: Class) -> u16 = "RegisterClassExW";
+    @target(os: "windows")
+    fn create(extra: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, program: u64, data: u64) -> u64 = "CreateWindowExW";
+    @target(os: "windows")
+    fn destroy(window: u64) -> i32 = "DestroyWindow";
+    @target(os: "windows")
+    fn quit(code: i32) = "PostQuitMessage";
+    @target(os: "windows")
+    fn post(window: u64, kind: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    @target(os: "windows")
+    fn send(window: u64, kind: u32, w: u64, l: i64) -> i64 = "SendMessageW";
+    @target(os: "windows")
+    fn show(window: u64, how: i32) -> i32 = "ShowWindow";
+    @target(os: "windows")
+    fn set_long(window: u64, index: i32, v: i64) -> i64 = "SetWindowLongPtrW";
+    @target(os: "windows")
+    fn get_long(window: u64, index: i32) -> i64 = "GetWindowLongPtrW";
+    @target(os: "windows")
+    fn set_title(window: u64, @ptr title: [u16]) -> i32 = "SetWindowTextW";
+    @target(os: "windows")
+    fn dpi(window: u64) -> u32 = "GetDpiForWindow";
+    @target(os: "windows")
+    fn around(mut r: Rect, style: u32, menu: i32, extra: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi";
+    @target(os: "windows")
+    fn place(window: u64, after: i64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
+    @target(os: "windows")
+    fn outer(window: u64, mut r: Rect) -> i32 = "GetWindowRect";
+    @target(os: "windows")
+    fn inner(window: u64, mut r: Rect) -> i32 = "GetClientRect";
+    @target(os: "windows")
+    fn get_placement(window: u64, mut p: Placement) -> i32 = "GetWindowPlacement";
+    @target(os: "windows")
+    fn set_placement(window: u64, p: Placement) -> i32 = "SetWindowPlacement";
+    @target(os: "windows")
+    fn monitor_of(window: u64, nearest: u32) -> u64 = "MonitorFromWindow";
+    @target(os: "windows")
+    fn monitor(monitor: u64, mut m: Monitor) -> i32 = "GetMonitorInfoW";
+    @target(os: "windows")
+    fn valid(window: u64, all: u64) -> i32 = "ValidateRect";
+    @target(os: "windows")
+    fn cursor(program: u64, name: u64) -> u64 = "LoadCursorW";
+    @target(os: "windows")
+    fn set_cursor(cursor: u64) -> u64 = "SetCursor";
+    @target(os: "windows")
+    fn capture(window: u64) -> u64 = "SetCapture";
+    @target(os: "windows")
+    fn release() -> i32 = "ReleaseCapture";
+    @target(os: "windows")
+    fn track(t: Track) -> i32 = "TrackMouseEvent";
+    @target(os: "windows")
+    fn to_window(window: u64, mut p: Point) -> i32 = "ScreenToClient";
+    @target(os: "windows")
+    fn dark(window: u64, what: u32, @ptr on: [u32], size: u32) -> i32 = "DwmSetWindowAttribute";
+    @target(os: "windows")
+    fn say(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+    @target(os: "windows") @c_symbol("bloodamp_window")
+    fn act() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+
+    @target(os: "windows")
+    fn dc(window: u64) -> u64 = "GetDC";
+    @target(os: "windows")
+    fn release_dc(window: u64, dc: u64) -> i32 = "ReleaseDC";
+    @target(os: "windows")
+    fn paint(dc: u64, x: i32, y: i32, w: u32, h: u32, from_x: i32, from_y: i32, first: u32, lines: u32, @ptr px: [u32], info: Bitmap, colors: u32) -> i32 = "SetDIBitsToDevice";
+    @target(os: "windows")
+    fn bitmap(w: i32, h: i32, planes: u32, bits: u32, @ptr px: [u32]) -> u64 = "CreateBitmap";
+    @target(os: "windows")
+    fn drop_object(object: u64) -> i32 = "DeleteObject";
+    @target(os: "windows")
+    fn icon(parts: IconParts) -> u64 = "CreateIconIndirect";
+
+    @target(os: "windows")
+    fn take_drops(window: u64, on: i32) = "DragAcceptFiles";
+    @target(os: "windows")
+    fn dropped(drop: u64, n: u32, @ptr mut text: [u16], room: u32) -> u32 = "DragQueryFileW";
+    @target(os: "windows")
+    fn end_drop(drop: u64) = "DragFinish";
+
+    @target(os: "windows")
+    fn finer_time(ms: u32) -> u32 = "timeBeginPeriod";
+    @target(os: "windows")
+    fn wave_open(mut wave: u64, device: u32, f: Format, event: u64, data: u64, flags: u32) -> u32 = "waveOutOpen";
+    @target(os: "windows")
+    fn wave_ready(wave: u64, header: u64, size: u32) -> u32 = "waveOutPrepareHeader";
+    @target(os: "windows")
+    fn wave_done(wave: u64, header: u64, size: u32) -> u32 = "waveOutUnprepareHeader";
+    @target(os: "windows")
+    fn wave_write(wave: u64, header: u64, size: u32) -> u32 = "waveOutWrite";
+    @target(os: "windows")
+    fn wave_place(wave: u64, mut p: Place, size: u32) -> u32 = "waveOutGetPosition";
+    @target(os: "windows")
+    fn wave_volume(wave: u64, both: u32) -> u32 = "waveOutSetVolume";
+    @target(os: "windows")
+    fn wave_pause(wave: u64) -> u32 = "waveOutPause";
+    @target(os: "windows")
+    fn wave_go_on(wave: u64) -> u32 = "waveOutRestart";
+    @target(os: "windows")
+    fn wave_reset(wave: u64) -> u32 = "waveOutReset";
+    @target(os: "windows")
+    fn wave_close(wave: u64) -> u32 = "waveOutClose";
+}
+
+/// Text the way Windows takes it: in UTF-16, with a zero at the end.
+pub fn wide(s: str) -> Vec<u16> {
+    let v: Vec<u16> = []
+    for c in s.chars() {
+        if c == 0 { break }
+        if c < 0x10000 { v.push(c.to_u16()) } else { v.push((0xd800 + ((c - 0x10000) >> 10)).to_u16()); v.push((0xdc00 + (c & 0x3ff)).to_u16()) }
+    }
+    v.push(0)
+    v
+}
+
+/// And back.
+pub fn narrow(v: [u16]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let high: u32 = 0
+    for x in v {
+        let c: u32 = x.to_u32()
+        if c >= 0xd800 && c < 0xdc00 { high = c - 0xd800; continue }
+        let _ = out.push_scalar(if c >= 0xdc00 && c < 0xe000 { 0x10000 + (high << 10) + c - 0xdc00 } else { c })
+    }
+    out.to_str() ?? ""
+}
+
+/// Says something in a box, for a program that was started without a console to print it on.
+pub fn tell(text: str) -> bool needs { Api } {
+    if !(std.os.target() is .Windows) { return false }
+    if Api.console() != 0 { return false }
+    let _ = Api.say(0, wide(text), wide("Bloodamp"), 0x40)
+    true
+}

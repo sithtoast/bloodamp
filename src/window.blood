@@ -1,21 +1,34 @@
 /// The window: what's playing, its spectrum, the controls and the list of songs.
+///
+/// A film's picture takes up all of it, with the controls on top for as long as the mouse moves. It can
+/// also have the spectrum's place, which leaves the list in view.
 namespace bloodamp.window
 
-priv const WIDTH: u64 = 480
-priv const HEIGHT: u64 = 560
-priv const LEAST_WIDTH: u64 = 390
-priv const LEAST_HEIGHT: u64 = 320
+pub const WIDTH: u64 = 480
+pub const HEIGHT: u64 = 560
+pub const LEAST_WIDTH: u64 = 390
+pub const LEAST_HEIGHT: u64 = 320
 
-priv const GROUND: u32 = 0x151011
-priv const PANEL: u32 = 0x1e1718
-priv const LIFT: u32 = 0x2b2122
-priv const TRACK: u32 = 0x3d3031
-priv const BLOOD: u32 = 0xd92638
-priv const DARK_BLOOD: u32 = 0x7a1320
-priv const BRIGHT: u32 = 0xff7a5c
-priv const TEXT: u32 = 0xf4ebe8
-priv const DIM: u32 = 0xa8999a
-priv const FAINT: u32 = 0x857577
+pub const GROUND: u32 = 0x151011
+pub const PANEL: u32 = 0x1e1718
+pub const LIFT: u32 = 0x2b2122
+pub const TRACK: u32 = 0x3d3031
+pub const BLOOD: u32 = 0xd92638
+pub const DARK_BLOOD: u32 = 0x7a1320
+pub const BRIGHT: u32 = 0xff7a5c
+pub const TEXT: u32 = 0xf4ebe8
+pub const DIM: u32 = 0xa8999a
+pub const FAINT: u32 = 0x857577
+
+/// How long the controls stay on a film once the mouse is still, and how fast two clicks are one.
+priv const LINGER: u64 = 2_500_000_000
+priv const DOUBLE: u64 = 400_000_000
+/// How long it says that something went wrong.
+priv const READING: u64 = 5_000_000_000
+/// Keys that only mean something to a window: all of the screen, opening something, and the list.
+priv const KEY_F: u32 = 102
+priv const KEY_O: u32 = 111
+priv const KEY_V: u32 = 118
 
 /// A song in the list.
 pub struct Row {
@@ -28,19 +41,29 @@ pub struct Row {
 pub struct View {
     pub title: str = "",
     pub detail: str = "",
+    pub path: str = "",
     pub song: u64 = 0,
     pub at_ms: u64 = 0,
     pub long_ms: u64 = 0,
     pub playing: bool = false,
     pub volume: u32 = 0,
+    /// When this is, on the system's clock.
+    pub now: u64 = 0,
 }
 
 /// What the pointer can be on.
 @derive(Copy, Eq)
-priv enum Spot { Nothing, Previous, Play, Next, Seek, Volume, Scroll, Song { n: u64 } }
+pub enum Spot {
+    Nothing, Previous, Play, Next, Seek, Volume, Scroll, Picture, List, Screen, Open
+    Song { n: u64 }
+    /// These are in the browser: its close button, the folder above, all files, the list's handle.
+    Shut, Up, All, Rail
+    Place { n: u64 }
+    Item { n: u64 }
+}
 
 pub linear struct Window {
-    priv x: bloodamp.x11.Display,
+    priv x: bloodamp.desk.Display,
     priv c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {},
     /// What the display has, so only changes are sent.
     priv sent: Vec<u32> = [],
@@ -60,17 +83,49 @@ pub linear struct Window {
     /// Something to draw besides the passing of time.
     priv changed: bool = true,
     pub rows: Vec<Row> = [],
+    /// The film that's on, if one is, and whether its picture fills the window.
+    priv film: Option<bloodamp.film.Shape> = .None,
+    priv filled: bool = true,
+    priv painter: bloodamp.paint.Painter = bloodamp.paint.painter(),
+    /// The window has all of the screen, and the size that made it.
+    priv full: bool = false,
+    priv full_size: [u64; 2] = [0; 2],
+    /// When the mouse last moved or a key was pressed, and where the mouse was.
+    priv stirred: u64 = 0,
+    priv pointer: [i64; 2] = [-1; 2],
+    priv clicked: u64 = 0,
+    /// The size the window got to show the list, and the one it had.
+    priv grown: [u64; 2] = [0; 2],
+    priv small: [u64; 2] = [0; 2],
+    priv playing: bool = false,
+    /// Whether the controls were drawn last time.
+    priv lit: bool = true,
+    /// The display has a film's picture with black around it, and nothing else.
+    priv bare: bool = false,
+    /// What `sent` says isn't what the display has.
+    priv unsure: bool = false,
+    pub browser: Browser = Browser {},
+    priv home: str = "",
+    /// Files and folders that were picked or dropped, to be played.
+    priv wanted: Vec<str> = [],
+    /// Files are being dragged over the window.
+    priv dragged: bool = false,
+    /// Something that went wrong, and until when to say so.
+    priv notice: str = "",
+    priv notice_end: u64 = 0,
+    priv now: u64 = 0,
 }
 
 /// No window: everything it's asked to do does nothing.
-pub fn none() -> Window { Window { x: bloodamp.x11.none() } }
+pub fn none() -> Window { Window { x: bloodamp.desk.none() } }
 
-pub fn open() -> Window needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
+/// `made` is a window that's there already, as Windows needs, or 0.
+pub fn open(made: u64) -> Window needs { bloodamp.win.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
     let .Some(text) = bloodamp.font.load() else { fail bloodamp.x11.Error { why: "There's no TrueType font on this system to write with. Any common one will do, such as DejaVu Sans." } }
-    let x: bloodamp.x11.Display = bloodamp.x11.open("Bloodamp", WIDTH, HEIGHT, LEAST_WIDTH, LEAST_HEIGHT, icon())?
+    let x: bloodamp.desk.Display = bloodamp.desk.open("Bloodamp", WIDTH, HEIGHT, LEAST_WIDTH, LEAST_HEIGHT, icon(), made)?
     let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
     c.resize(x.dots(WIDTH), x.dots(HEIGHT))
-    Window { x, c, text }
+    Window { x, c, text, home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "" }
 }
 
 pub fn Window.close(move w: Window) needs { std.sys.Net } {
@@ -82,11 +137,57 @@ pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
 pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
 pub fn Window.send(mut w: Window) needs { std.sys.Net } { w.x.send() }
-pub fn Window.lost(w: Window) -> Option<str> { w.x.lost.clone() }
+pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 /// Whether anyone could see it.
 pub fn Window.seen(w: Window) -> bool { w.seen }
 /// Whether something other than the passing of time calls for drawing.
-pub fn Window.changed(w: Window) -> bool { w.changed || w.stale }
+pub fn Window.changed(w: Window, now: u64) -> bool {
+    w.changed || w.stale || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end
+}
+
+/// Says something for a few seconds. With nothing to say, it stops saying what it did.
+pub fn Window.say(mut w: Window, text: str) { w.notice = text.clone(); w.notice_end = w.now + READING; w.changed = true }
+
+/// What has been picked or dropped since last time.
+pub fn Window.take_wanted(mut w: Window) -> Vec<str> { std.mem.replace(mut w.wanted, []) }
+
+/// A film's picture takes up the whole window.
+priv fn Window.is_filled(w: Window) -> bool { w.film.is_some() && w.filled }
+/// The spectrum is in view.
+pub fn Window.shows_bars(w: Window) -> bool { w.film.is_none() && !w.browser.on }
+pub fn Window.shows_controls(w: Window, now: u64) -> bool {
+    !w.is_filled() || !w.playing || now < w.stirred + LINGER || w.held != .Nothing || !(w.over == .Nothing || w.over == .Picture)
+}
+
+/// Whether that's what it takes to be on already.
+pub fn Window.has_film(w: Window, s: Option<bloodamp.film.Shape>) -> bool { w.film == s }
+
+/// Says what film is on, if any. The first one gives the window its size.
+pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bloodamp.win.Api } {
+    if !w.x.is_open() { return }
+    w.bare = false
+    let was: bool = w.film.is_some()
+    w.film = s
+    w.changed = true
+    w.over = .Nothing
+    let .Some(f) = s else {
+        if w.full { w.set_full(false) }
+        w.x.pointer(true)
+        return
+    }
+    if was || w.full || w.c.w != w.x.dots(WIDTH) || w.c.h != w.x.dots(HEIGHT) { return }
+    let most_w: f32 = w.x.wide().to_f32() * 0.8
+    let most_h: f32 = w.x.high().to_f32() * 0.8
+    let k: f32 = std.f32.min(w.x.scale(), std.f32.min(most_w / f.wide, most_h / f.high))
+    w.x.resize(std.num.max((f.wide * k + 0.5).to_u64(), w.x.dots(LEAST_WIDTH)), std.num.max((f.high * k + 0.5).to_u64(), w.x.dots(LEAST_HEIGHT)))
+}
+
+priv fn Window.set_full(mut w: Window, on: bool) needs { bloodamp.win.Api } {
+    w.full = on
+    w.full_size = [0; 2]
+    w.changed = true
+    w.x.fill_screen(on)
+}
 
 /// Its picture for task bars: four bars on red, with its size in front.
 priv fn icon() -> Vec<u32> {
@@ -115,15 +216,28 @@ priv struct Layout {
 }
 
 priv fn Window.layout(w: Window) -> Layout {
-    let u: f32 = w.x.scale
+    let u: f32 = w.x.scale()
     let wide: f32 = w.c.w.to_f32()
     let high: f32 = w.c.h.to_f32()
-    // The spectrum takes some of what a tall window has to spare.
-    let graph_h: f32 = std.f32.clamp(high * 0.27, 80.0 * u, 260.0 * u)
+    let right: f32 = wide - 16.0 * u
+    if w.is_filled() {
+        // Everything's along the bottom, and there's no list. On a screen that's wider than the film, it
+        // stays under the picture.
+        let controls: f32 = high - 32.0 * u
+        let side: f32 = 0.0
+        if w.film is .Some(f) { side = std.f32.max((wide - std.f32.max(high * f.wide / f.high, LEAST_WIDTH.to_f32() * u)) * 0.5, 0.0) }
+        right -= side
+        return Layout {
+            u, w: wide, h: high, left: side + 16.0 * u, right, graph: 0.0, graph_h: high, time: controls - 38.0 * u,
+            seek_l: side + 66.0 * u, seek_r: wide - side - 66.0 * u, controls, middle: wide * 0.5,
+            volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: high, row: 28.0 * u,
+        }
+    }
+    // The spectrum takes some of what a tall window has to spare, and a picture more.
+    let graph_h: f32 = if w.film is .Some(f) { std.f32.clamp((right - 16.0 * u) * f.high / f.wide, 80.0 * u, std.f32.max(high * 0.5, 80.0 * u)) } else { std.f32.clamp(high * 0.27, 80.0 * u, 260.0 * u) }
     let graph: f32 = 66.0 * u
     let time: f32 = graph + graph_h + 20.0 * u
     let controls: f32 = time + 40.0 * u
-    let right: f32 = wide - 16.0 * u
     Layout {
         u, w: wide, h: high, left: 16.0 * u, right, graph, graph_h, time,
         seek_l: 66.0 * u, seek_r: wide - 66.0 * u, controls, middle: wide * 0.5,
@@ -143,17 +257,25 @@ priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
     .Some((l.list + (room - tall) * std.f32.min(w.scroll / most, 1.0), tall))
 }
 
+/// The middle of the button that opens the browser.
+priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.right - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
+
 priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     let l: Layout = w.layout()
     let x: f32 = px.to_f32()
     let y: f32 = py.to_f32()
     let u: f32 = l.u
+    if (y - 28.0 * u).abs() <= 16.0 * u && (x - w.open_x(l)).abs() <= 16.0 * u { return .Open }
+    if w.film.is_some() && (y - 28.0 * u).abs() <= 16.0 * u {
+        if (x - (l.right - 12.0 * u)).abs() <= 16.0 * u { return .Screen }
+        if (x - (l.right - 46.0 * u)).abs() <= 16.0 * u { return .List }
+    }
     if y >= l.list {
         if x >= l.w - 12.0 * u && w.handle(l).is_some() { return .Scroll }
         let n: u64 = std.f32.max((y - l.list + w.scroll) / l.row, 0.0).to_u64()
         return if n < w.rows.len() && x >= 8.0 * u && x < l.w - 12.0 * u { .Song { n } } else { .Nothing }
     }
-    if (y - l.time).abs() <= 10.0 * u { return if x >= l.seek_l - 6.0 * u && x <= l.seek_r + 6.0 * u { .Seek } else { .Nothing } }
+    if (y - l.time).abs() <= 10.0 * u { return if x >= l.seek_l - 6.0 * u && x <= l.seek_r + 6.0 * u { .Seek } else if w.is_filled() { .Picture } else { .Nothing } }
     if (y - l.controls).abs() <= 22.0 * u {
         let off: f32 = x - l.middle
         if off.abs() <= 22.0 * u { return .Play }
@@ -161,6 +283,7 @@ priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
         if (off - 50.0 * u).abs() <= 20.0 * u { return .Next }
         if x >= l.volume_l - 6.0 * u && x <= l.volume_r + 6.0 * u && (y - l.controls).abs() <= 12.0 * u { return .Volume }
     }
+    if w.film.is_some() && y >= l.graph && y < l.graph + l.graph_h { return .Picture }
     .Nothing
 }
 
@@ -168,25 +291,46 @@ priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
 priv fn along(x: i64, from: f32, to: f32) -> f32 { if to <= from { 0.0 } else { std.f32.clamp((x.to_f32() - from) / (to - from), 0.0, 1.0) } }
 
 /// What's been asked for since last time, with the keys and the mouse.
-pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs { std.sys.Net } {
+pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs { bloodamp.win.Api, std.sys.Net, std.sys.Fs } {
     let out: Vec<bloodamp.screen.Key> = []
+    w.now = v.now
     for e in w.x.events() {
         match e {
             .Close => out.push(.Quit),
-            .Key { sym } => if key(sym) is .Some(k) { out.push(k) },
+            .Key { sym } => {
+                w.stirred = v.now
+                if w.browser.on { w.shelf_key(sym, mut out) }
+                else if sym == KEY_O { w.browse(v.path) }
+                else if sym == bloodamp.x11.ESCAPE { if w.full { w.set_full(false) } }
+                else if sym == KEY_F { if w.film.is_some() { w.set_full(!w.full) } }
+                else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
+                else if key(sym) is .Some(k) { out.push(k) }
+            },
             .Seen { on } => { w.seen = on; if on { w.stale = true } },
+            .Drag { on } => { w.dragged = on; w.changed = true },
+            .Drop => {
+                w.wanted = w.x.dropped()
+                if w.wanted.is_empty() { w.say("That isn't a file on this computer") } else { w.stop_browsing() }
+            },
             .Expose => w.stale = true,
             .Size { w: wide, h: high } => if wide != w.c.w || high != w.c.h {
                 w.c.resize(std.num.clamp(wide, 1, 16000), std.num.clamp(high, 1, 16000))
                 w.stale = true
+                // The desktop can take the screen back by itself.
+                if w.full && wide >= w.full_size[0] && high >= w.full_size[1] { w.full_size = [wide, high] } else { w.full = false }
             },
-            .Leave => if w.held == .Nothing { w.over = .Nothing; w.changed = true },
-            .Move { x, y } => w.move_to(x, y, mut out),
+            .Leave => if w.held == .Nothing { w.over = .Nothing; w.stirred = 0; w.changed = true },
+            .Move { x, y } => {
+                if w.pointer != [x, y] { w.stirred = v.now }
+                w.pointer = [x, y]
+                if w.browser.on { w.shelf_move(x, y) } else { w.move_to(x, y, mut out) }
+            },
             .Press { button, x, y } => match button {
-                1 => w.press(x, y, v, mut out),
+                1 => { w.stirred = v.now; if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
                 4 | 5 => {
                     let up: bool = button == 4
-                    if w.spot(x, y) == .Volume { out.push(if up { .Louder } else { .Softer }) }
+                    if w.browser.on { w.shelf_wheel(x, y, up) }
+                    else if w.spot(x, y) == .Volume { out.push(if up { .Louder } else { .Softer }) }
                     else { w.scroll += w.layout().row * (if up { -3.0 } else { 3.0 }); w.move_to(x, y, mut out) }
                 },
                 _ => (),
@@ -207,7 +351,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
     out
 }
 
-priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) {
+priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
     w.changed = true
     match spot {
@@ -226,8 +370,34 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
             w.held = spot
             w.move_to(x, y, mut out)
         },
-        .Nothing => (),
+        .Open => w.browse(v.path),
+        .List => w.show_list(w.filled),
+        .Screen => w.set_full(!w.full),
+        .Picture => {
+            let again: bool = v.now < w.clicked + DOUBLE
+            w.clicked = if again { 0 } else { v.now }
+            if !w.filled { w.show_list(false) } else if again { w.set_full(!w.full) }
+        },
+        _ => (),
     }
+}
+
+/// Shows the list beside a film, or only the film.
+priv fn Window.show_list(mut w: Window, on: bool) needs { bloodamp.win.Api } {
+    w.filled = !on
+    w.over = .Nothing
+    w.changed = true
+    // A window that's the size of the film may have no room for the list. It gets some while it's there.
+    let l: Layout = w.layout()
+    let rows: f32 = std.f32.min(w.rows.len().to_f32(), 5.0)
+    if on && !w.full && l.h - l.list < rows * l.row {
+        w.small = [w.c.w, w.c.h]
+        w.grown = [w.c.w, std.num.min((l.list + (rows + 0.5) * l.row).to_u64(), std.num.max(w.x.high() * 9 / 10, w.c.h))]
+        w.x.resize(w.grown[0], w.grown[1])
+    }
+    else if !on && w.grown == [w.c.w, w.c.h] { w.x.resize(w.small[0], w.small[1]); w.grown = [0; 2] }
+    // Showing it again also finds the song that's playing.
+    w.followed = .None
 }
 
 priv fn Window.move_to(mut w: Window, x: i64, y: i64, mut out: Vec<bloodamp.screen.Key>) {
@@ -261,19 +431,69 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
     bloodamp.screen.letter(sym.to_u8())
 }
 
-/// Draws everything, and sends what's different from last time.
-pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum) {
+/// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, std.tasks.Tasks } {
     if !w.x.is_open() { return }
+    w.playing = v.playing
+    w.now = v.now
+    if v.now >= w.notice_end { w.notice = "" }
+    w.lit = w.shows_controls(v.now)
+    w.x.pointer(w.lit || w.browser.on)
     let l: Layout = w.layout()
     let name: str = if v.title.is_empty() { "Bloodamp" } else { "${v.title} – Bloodamp" }
     if name != w.named { w.x.title(name); w.named = name }
     if !(w.followed is .Some(n) && n == v.song) { w.followed = .Some(v.song); w.show_row(v.song, l) }
+    if w.browser.on { w.bare = false; w.draw_browser(); w.draw_over(); w.changed = false; w.flush(); return }
+    if w.is_filled() { w.draw_film(v, p, l); return }
+    w.bare = false
     w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), GROUND)
-    w.draw_top(v, s, l)
+    w.draw_title(v, l)
+    if w.film is .Some(f) {
+        let all: bloodamp.paint.Box = bloodamp.paint.Box { x: l.left.to_u64(), y: l.graph.to_u64(), w: (l.right - l.left).to_u64(), h: l.graph_h.to_u64() }
+        w.c.fill(all.x.to_i64(), all.y.to_i64(), all.w.to_i64(), all.h.to_i64(), 0)
+        w.painter.paint(mut w.c, p, f, bloodamp.paint.fit(f, all))
+    }
+    else { w.draw_bars(s, l) }
+    w.draw_time(v, l)
     w.draw_controls(v, l)
     w.draw_list(v, l)
+    w.draw_over()
     w.changed = false
     w.flush()
+}
+
+/// A film's picture in all of the window, with the controls on it if they're wanted.
+priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, std.tasks.Tasks } {
+    let .Some(f) = w.film else { return }
+    let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
+    let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
+    // What's around the picture stays as it is, unless something has been there. With black only at the
+    // sides, the controls are all within the picture.
+    let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
+    let clear: bool = (!w.lit || within) && !w.dragged && w.notice.is_empty()
+    let alone: bool = clear && w.bare && !w.stale && p.w > 0
+    if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
+    w.painter.paint(mut w.c, p, f, at)
+    if w.lit {
+        // Dark enough to read on a white picture, and no edge to see.
+        let high: i64 = w.c.h.to_i64()
+        let top: i64 = (l.time - 52.0 * l.u).to_i64()
+        let mid: i64 = (l.time - 14.0 * l.u).to_i64()
+        w.c.shade(0, (50.0 * l.u).to_i64(), 210, 170, 0)
+        w.c.shade((50.0 * l.u).to_i64(), (34.0 * l.u).to_i64(), 170, 0, 0)
+        w.c.shade(top, mid - top, 0, 180, 0)
+        w.c.shade(mid, high - mid, 180, 215, 0)
+        w.draw_title(v, l)
+        w.draw_time(v, l)
+        w.draw_controls(v, l)
+    }
+    w.draw_over()
+    w.changed = false
+    w.stale = false
+    w.unsure = true
+    w.bare = clear && p.w > 0
+    let send: bloodamp.paint.Box = if alone { at } else { all }
+    w.x.put(w.c.px, w.c.w, send.x, send.y, send.w, send.h)
 }
 
 /// Scrolls just far enough to show song `n`.
@@ -285,15 +505,54 @@ priv fn Window.show_row(mut w: Window, n: u64, l: Layout) {
     w.scroll = std.f32.clamp(w.scroll, 0.0, most)
 }
 
-priv fn Window.draw_top(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, l: Layout) {
+priv fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
-    let room: f32 = l.right - l.left
+    let room: f32 = l.right - l.left - (if w.film.is_some() { 106.0 * u } else { 38.0 * u })
     let title: str = w.text.fit(v.title, 18.0 * u, room)
     let _ = w.text.write(mut w.c, title, l.left, 32.0 * u, 18.0 * u, TEXT)
     let detail: str = w.text.fit(v.detail, 12.0 * u, room)
     let _ = w.text.write(mut w.c, detail, l.left, 52.0 * u, 12.0 * u, DIM)
 
-    w.c.round(l.left, l.graph, room, l.graph_h, 8.0 * u, PANEL)
+    let at: f32 = w.open_x(l)
+    if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+    w.draw_folder(at, 28.0 * u, u, if w.over == .Open { TEXT } else { DIM })
+    if w.film.is_none() { return }
+    // To the list and back, and to the whole screen and back.
+    let y: f32 = 28.0 * u
+    for s in [Spot.List, Spot.Screen] {
+        let x: f32 = l.right - (if s == .List { 46.0 } else { 12.0 }) * u
+        if w.over == s { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+        let color: u32 = if w.over == s { TEXT } else { DIM }
+        let thick: f32 = 2.0 * u
+        if s == .List {
+            if w.filled { for i in 0..3u64 { w.c.round(x - 8.0 * u, y + (i.to_f32() * 6.0 - 7.0) * u, 16.0 * u, thick, u, color) } }
+            else {
+                // A frame, to fill the window with.
+                w.c.round(x - 8.0 * u, y - 7.0 * u, 16.0 * u, thick, 0.0, color)
+                w.c.round(x - 8.0 * u, y + 5.0 * u, 16.0 * u, thick, 0.0, color)
+                w.c.round(x - 8.0 * u, y - 7.0 * u, thick, 14.0 * u, 0.0, color)
+                w.c.round(x + 6.0 * u, y - 7.0 * u, thick, 14.0 * u, 0.0, color)
+            }
+            continue
+        }
+        // Four corners, pointing out or in.
+        for a in [-1.0f32, 1.0] {
+            for b in [-1.0f32, 1.0] {
+                let far: f32 = if w.full { 3.0 } else { 7.0 }
+                let cx: f32 = x + a * far * u - (if a > 0.0 { thick } else { 0.0 })
+                let cy: f32 = y + b * far * u - (if b > 0.0 { thick } else { 0.0 })
+                let turned: bool = (a > 0.0) != w.full
+                let down: bool = (b > 0.0) != w.full
+                w.c.round(if turned { cx + thick - 5.0 * u } else { cx }, cy, 5.0 * u, thick, 0.0, color)
+                w.c.round(cx, if down { cy + thick - 5.0 * u } else { cy }, thick, 5.0 * u, 0.0, color)
+            }
+        }
+    }
+}
+
+priv fn Window.draw_bars(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layout) {
+    let u: f32 = l.u
+    w.c.round(l.left, l.graph, l.right - l.left, l.graph_h, 8.0 * u, PANEL)
     let n: u64 = s.bars.len()
     if n > 0 {
         let (from, wide, step) = bars_at(l, n)
@@ -311,7 +570,10 @@ priv fn Window.draw_top(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, l
             w.c.fill(from + i.to_i64() * step, y, wide, cap, if s.marks[i] > 0.0 { TEXT } else { TRACK })
         }
     }
+}
 
+priv fn Window.draw_time(mut w: Window, v: View, l: Layout) {
+    let u: f32 = l.u
     let done: f32 = if w.held == .Seek { w.at } else if v.long_ms == 0 { 0.0 } else { std.f32.min((v.at_ms.to_f64() / v.long_ms.to_f64()).to_f32(), 1.0) }
     let at: u64 = if w.held == .Seek { (w.at.to_f64() * v.long_ms.to_f64()).to_u64() } else { v.at_ms }
     let base: f32 = l.time + 4.0 * u
@@ -386,6 +648,12 @@ priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let size: f32 = 13.0 * u
     let count: u64 = w.rows.len()
+    if count == 0 {
+        let mid: f32 = std.f32.min(l.list + 60.0 * u, l.h - 24.0 * u)
+        w.write_mid("Press O to find something to play,", mid, size, DIM)
+        w.write_mid("or drop files or folders here", mid + 20.0 * u, size, DIM)
+        return
+    }
     let first: u64 = (w.scroll / l.row).to_u64()
     // Numbers line up on the right, in room for the longest.
     let numbers: f32 = l.left + std.f32.max(w.text.width_even("$count", 12.0 * u), 14.0 * u)
@@ -425,10 +693,10 @@ priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
 
 /// Sends the rows that changed, from the first dot that did to the last.
 @overflow(wrap)
-priv fn Window.flush(mut w: Window) {
+priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api } {
     let wide: u64 = w.c.w
-    let all: bool = w.stale || w.sent.len() != w.c.px.len()
-    if all { w.sent = w.c.px.clone(); w.stale = false; w.x.put(w.c.px, wide, 0, 0, wide, w.c.h); return }
+    let all: bool = w.stale || w.unsure || w.sent.len() != w.c.px.len()
+    if all { w.sent = w.c.px.clone(); w.stale = false; w.unsure = false; w.x.put(w.c.px, wide, 0, 0, wide, w.c.h); return }
     // Rows that follow each other go as one block.
     let from: u64 = 0
     let rows: u64 = 0

@@ -1,0 +1,165 @@
+namespace bloodamp
+
+/// Ten pictures of a moving square, 48 by 32 and ten a second, and a click at the start of a fifth of a second
+/// of sound. OpenH264 and FDK-AAC made what's in it.
+priv fn tiny_mp4() -> Vec<u8> {
+    let d: Vec<u8> = []
+    for row in [
+        "0000001c6674797069736f6d0000020069736f6d617663316d703431000007096d6461740000000c6742c00a8c68d480784423500000000468ce3c80",
+        "0000007665b8000413e38e1fc2e07002007d6477395cc8f0003bf501c021c4272cdb3c001e6c2ff93e4edc20115773ff13e79e7fe6f5f93e4f60b042",
+        "2a7f9ff9b9fe7fe6f5f93e4f620080590480079bea6e27fb7acdcdddf93e4f6000805cdcdea6e27f5cdd6d9bbbf27c9ec0010dcdcdf53713fae6eb37",
+        "37980000003361e0007e413de198c800d930caa4300cd093d5e0cc0010c2c2299931996c0282d8d10a27b0b2c1e19800102840793368371f34000000",
+        "2f61e000be42f6198423a5d2f77674899d574838001101034194c729c23193b02cc18c80b314c5c5c5d5202cf8b8a7960000006061e000fe417f8cc0",
+        "0e858ae071ce3e1b6a900004c000803505bc4aa27bc8612d3d5e0cc000220286ba99c01b320ce290e241064dda01c000b00140a0082607ef464cc4e7",
+        "055f244a65c690fb0cc351306d3221e125ad385301d5d2d4513bc3cb0000002b61e0013e42f2fd86508046194118b9305f550a000f0700024000a148",
+        "05c6bdf786226b192c65eabcb5af9601404280a379c8852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f013a93983ab6398d9433af33572ab4573ab42ab96b38a115a64ada",
+        "ad715571a7dc2f0a7cf87df453ac76d530e87eb4978e86fff947175547954df555f7b7f933fe4fd627fa0e93e5953cefe81caff06aef7e3552992ba0",
+        "e62be6f9a7e0348f27a9c05757d648f3be803cee1d0121d81f617e14082e13503853bbe34ab7a1fdae8957ce16541c013ef01963101089bca9ad76e3",
+        "aaa9c153c7b4111cb5e28c3e3e59063e116187761861861860e34b634033333225fc3f87f084018bf8ff1c24081e4fe3100f37f007f1fe2000793f8f",
+        "f1032f880bb801402280a37810852d2d2d2d2d2d2d2d2d2d2d2d2d2d2f01402280a379c8852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f01402280a379d0852d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2f01402280a379c8852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f01402280a379c8852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f01402280a379d0852d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2f01402280a379c8852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f01402280a379c8852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f01402280a379d0852d2d2d2d2d2d2d2d2d2d2d2d2d2d2d",
+        "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2f0000000c",
+        "6742c00a431a35201e1108d4000000046848e3c8000000bf65b400018feec17606623d1ee17000102953cfc4f09ca803b1340dcc22c920f57b7bf00e",
+        "0006001e00a070e02c000614000401c066f2000d93371121bf46a00da820823d1e39d3780d44462e10fbbdcb4a3ece00d7462ce53129eaf0d7e09d80",
+        "a35ee0023a89bc88189ab1ac0fbb05d81987c22a4f53cfc4f09ca9e7e2793672760790331065b208009c015732270fffaedcf3f17e2ee2f17e4ff620",
+        "602dc4f893f3713e24f3cf3ff8bc5e2fe19393612dc4f893cff2f13e24fcdfc9e2f1780000003461d0001f91f2fe2470638b8ac57038001400010030",
+        "0a410008756d885c8d21b8784478c8b9309f2b4c896bbb8c72de5b3ffc35920000004761d0002f90fcbfd88e58adc0e0005c000403801c8203c32864",
+        "530655429a0a615a643ecf84310fe12d153d2e5957bf0b44c029d1a21ab26af063c26194998147690b5c465ff2400000003261d0003f906f58a0422f",
+        "514006280011e03800838b3c9870001df61985a262e2e2e298884012ff617862264c2f8b9b0bf2400000002d61d0004f91fe2f80e0005007050124cb",
+        "5ca080378662a299304d8c49603b96f6e1a8995a645732f4b965ad7c900000056b6d6f6f760000006c6d766864000000000000000000000000000003",
+        "e8000003e800010000010000000000000000000000000100000000000000000000000000000001000000000000000000000000000040000000000000",
+        "000000000000000000000000000000000000000000000000030000026f7472616b0000005c746b686400000007000000000000000000000001000000",
+        "00000003e800000000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000040000000003000",
+        "000020000000000024656474730000001c656c73740000000000000001000003e80000000000010000000001e76d646961000000206d646864000000",
+        "000000000000000000000032000000320055c400000000002268646c7200000000000000007669646500000000000000000000000078000000019d6d",
+        "696e6600000014766d68640000000100000000000000000000002464696e660000001c6472656600000000000000010000000c75726c200000000100",
+        "00015d7374626c0000009d7374736400000000000000010000008d617663310000000000000001000000000000000000000000000000000030002000",
+        "4800000048000000000000000100000000000000000000000000000000000000000000000000000000000000000018ffff00000037617663430142c0",
+        "0affe2000c6742c00a8c68d48078442350000c6742c00a431a35201e1108d402000468ce3c8000046848e3c800000018737474730000000000000001",
+        "0000000a00000500000000186374747300000000000000010000000a000000000000001873747373000000000000000200000001000000060000001c",
+        "7374736300000000000000010000000100000005000000010000003c7374737a00000000000000000000000a00000092000000370000003300000064",
+        "0000002f000000db000000380000004b0000003600000031000000187374636f00000000000000020000002400000560000002097472616b0000005c",
+        "746b68640000000700000000000000000000000200000000000000d50000000000000000000000000100000000010000000000000000000000000000",
+        "0001000000000000000000000000000040000000000000000000000000000024656474730000001c656c73740000000000000001000000d500000800",
+        "00010000000001816d646961000000206d6468640000000000000000000000000000bb800000300055c400000000002268646c720000000000000000",
+        "736f756e0000000000000000000000007800000001376d696e6600000010736d686400000000000000000000002464696e660000001c647265660000",
+        "0000000000010000000c75726c2000000001000000fb7374626c00000067737473640000000000000001000000576d70346100000000000000010000",
+        "0000000000000001001000000000bb8000000000003365736473000000000380808022000100048080801440150000000001f4000001f40005808080",
+        "021188068080800102000000187374747300000000000000010000000c000004000000001c737473630000000000000001000000010000000c000000",
+        "01000000447374737a00000000000000000000000c0000004e000000860000004f000000170000004e0000004f0000004e0000004e0000004f000000",
+        "4e0000004e0000004f000000147374636f0000000000000001000001b30000007f75647461000000776d657461000000000000002168646c72000000",
+        "00000000006d6469726170706c0000000000000000000000004a696c737400000022a96e616d0000001a64617461000000010000000054c3a9737420",
+        "66696c6d00000020a941525400000018646174610000000100000000426c6f6f64616d70",
+    ] { let _ = d.push_hex_decoded(row) ?? 0 }
+    d
+}
+
+test "an MP4 file says what's in it" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mp4", tiny_mp4())?
+        let r: bloodamp.reader.Reader = bloodamp.reader.open("/a.mp4")?
+        assert r.kind == "MP4" && r.title == "Tést film" && r.artist == "Bloodamp" && r.length == 1_000_000_000
+        assert r.tracks.len() == 2 && r.tracks[0].codec == "V_MPEG4/ISO/AVC" && r.tracks[1].codec == "A_AAC"
+        let s: bloodamp.film.Shape = bloodamp.film.shape(r.tracks[0]) ?? bloodamp.film.Shape {}
+        assert s.w == 48 && s.h == 32 && s.wide == 48.0
+        // Packets come in order, with the ones that need no others marked.
+        let d: Vec<u8> = []
+        for n in 0..10i64 {
+            assert (r.next(1, mut d) ?? -1) == n * 100_000_000
+            assert r.is_key() == (n % 5 == 0) && bloodamp.h264.is_key(d, 4) == (n % 5 == 0)
+        }
+        assert r.next(1, mut d) is .None
+        r.seek(1, 899_000_000)
+        assert (r.next(1, mut d) ?? 0) == 500_000_000
+        // Sound starts before the film does, since the decoder needs a run-up.
+        assert (r.next(2, mut d) ?? 0) < -40_000_000
+    }
+}
+
+test "H.264 pictures come out as they went in" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mp4", tiny_mp4())?
+        let r: bloodamp.reader.Reader = bloodamp.reader.open("/a.mp4")?
+        let v: bloodamp.h264.Decoder = bloodamp.h264.decoder()
+        assert (v.set_up(r.tracks[0].setup) ?? 0) == 4
+        let d: Vec<u8> = []
+        let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+        let n: u64 = 0
+        loop {
+            let time: Option<i64> = r.next(1, mut d)
+            if time is .Some(t) { v.decode(d, 4, t.to_u64()) } else { v.end() }
+            while v.picture(mut p) is .Some(t) {
+                assert t == n * 100_000_000 && p.w == 48 && p.h == 32 && p.v.len() == 24 * 16
+                // The square moves three dots at a time, and a row of blocks spells the number.
+                assert p.y[6 * 48 + n * 3 + 5] > 190 && (p.u[0].to_i32() - 128).abs() < 4
+                for i in 0..4u64 { assert (p.y[14 * 48 + i * 3 + 1] > 128) == (n >> i & 1 == 1) }
+                n += 1
+            }
+            if time is .None { break }
+        }
+        assert n == 10
+    }
+}
+
+test "sound in an MP4 file starts and ends where it should" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mp4", tiny_mp4())?
+        let s: bloodamp.song.Song = bloodamp.song.open("/a.mp4", tiny_mp4())?
+        assert s.info.frames == 48000 && s.info.format.channels == 1
+        let all: Vec<f32> = []
+        while s.next(mut all) > 0 {}
+        assert all.len() == 48000 && s.bad() == 0
+        // The click is there at once, and then it's quiet.
+        let loud: f32 = 0.0
+        for x in all[0..24] { loud = std.f32.max(loud, x.abs()) }
+        assert loud > 0.3
+        for x in all[2400..] { assert x.abs() < 0.01 }
+    }
+}
+
+test "a film's index has to be there" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        // This one has it at the end.
+        std.sys.Fs.write("/a.mp4", tiny_mp4()[0..1200].to_vec())?
+        let why: str = try { let _ = bloodamp.film.open("/a.mp4")?; "" } catch { bloodamp.pcm.Error { why } => why }
+        assert why == "it's an MP4 file without its index, so it was probably never finished"
+    }
+}
+
+test "kinds of AAC are told apart" {
+    let plain: bloodamp.aac.Decoder = bloodamp.aac.decoder([0x12u8, 0x10])?
+    assert plain.info.format == bloodamp.pcm.Format { rate: 44100, channels: 2 } && !plain.dull
+    // 22050 Hz inside of 44100 Hz.
+    let half: bloodamp.aac.Decoder = bloodamp.aac.decoder([0x2bu8, 0x92, 0x08, 0x00])?
+    assert half.dull && half.info.format.rate == 22050
+    let why: str = try { let _ = bloodamp.aac.decoder([0x0au8, 0x10])?; "" } catch { bloodamp.pcm.Error { why } => why }
+    assert why == "its sound is AAC Main, which Bloodamp can't play yet"
+    // Rubbish makes silence, not a crash.
+    let out: Vec<f32> = []
+    assert plain.feed([0x21u8, 0xff, 0x13, 0x99, 0x7e], mut out) == 1024 && plain.bad == 1
+    for x in out { assert x == 0.0 }
+}
+
+priv fn six() -> bloodamp.vp8.Picture { bloodamp.vp8.Picture { w: 3, h: 2, y: [1u8, 2, 3, 4, 5, 6], u: [7u8, 8], v: [9u8, 10] } }
+
+test "pictures from a phone held upright are turned" {
+    let room: Vec<u8> = []
+    let a: bloodamp.vp8.Picture = six()
+    bloodamp.reel.turn(mut a, 1, mut room)
+    assert a.w == 2 && a.h == 3 && a.y == [4u8, 1, 5, 2, 6, 3] && a.u == [7u8, 8]
+    let b: bloodamp.vp8.Picture = six()
+    bloodamp.reel.turn(mut b, 2, mut room)
+    assert b.w == 3 && b.y == [6u8, 5, 4, 3, 2, 1] && b.v == [10u8, 9]
+    let c: bloodamp.vp8.Picture = six()
+    bloodamp.reel.turn(mut c, 3, mut room)
+    assert c.w == 2 && c.y == [3u8, 6, 2, 5, 1, 4]
+}

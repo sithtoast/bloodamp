@@ -1,0 +1,600 @@
+/// Going through a slice block by block, and reading what each is made of.
+namespace bloodamp.h264
+
+priv fn make_slice(mut j: Job, d: Decoder) {
+    let h: Head = j.head
+    measure(mut j)
+    j.at = h.first * (if j.mixed { 2 } else { 1 })
+    j.qp = h.qp
+    j.turned = false
+    j.coefficients = [0; 384]
+    if d.styles[h.style].arithmetic {
+        j.odds = start_odds(j.data, (j.bits.at + 7) / 8)
+        j.states = first_states(if h.kind == I { 0 } else { 1 + h.start.to_u64() }, h.qp)
+        walk_odds(mut j, d, d.styles[h.style])
+    } else { walk(mut j, d, d.styles[h.style]) }
+}
+
+/// The blocks of a slice whose numbers are stored one by one.
+@overflow(wrap)
+priv fn walk(mut j: Job, d: Decoder, style: Style) {
+    let size: u64 = j.across * j.down
+    let skipped: bool = false
+    let run: u32 = 0
+    let fresh: bool = true
+    while j.at < size {
+        j.low = j.mixed && j.at & 1 == 1
+        if j.mixed { if !j.low { j.field = field_around(j) } } else { j.field = j.head.field > 0 }
+        if j.head.kind != I && fresh { run = j.bits.number(j.data); fresh = false; if run.to_u64() > size - j.at { return } }
+        if run > 0 {
+            run -= 1
+            let more: bool = j.bits.at < j.bits.end
+            // The next one says for both how they're laid out.
+            if j.mixed && !j.low && run == 0 && more { j.field = j.bits.peek(j.data) >> 31 == 1 }
+            settle(mut j)
+            skip_block(mut j, d)
+            skipped = true
+            j.at += 1
+            if run == 0 && !more { return }
+            continue
+        }
+        if j.mixed && (!j.low || skipped) { j.field = j.bits.bit(j.data) }
+        skipped = false
+        fresh = true
+        settle(mut j)
+        if !block(mut j, d, style) { return }
+        j.at += 1
+        if j.bits.at >= j.bits.end { return }
+    }
+}
+
+/// The blocks of a slice that's packed by arithmetic.
+@overflow(wrap)
+priv fn walk_odds(mut j: Job, d: Decoder, style: Style) {
+    let size: u64 = j.across * j.down
+    let next: Option<bool> = .None
+    while j.at < size {
+        j.low = j.mixed && j.at & 1 == 1
+        if j.mixed { if !j.low { j.field = field_around(j) } } else { j.field = j.head.field > 0 }
+        settle(mut j)
+        let skip: bool = false
+        if j.head.kind != I {
+            skip = match next { .Some(x) => x, .None => read_skip(mut j) }
+            next = .None
+        }
+        if skip {
+            if j.mixed && !j.low {
+                // Whether the other one is skipped as well comes first, since only then neither says how
+                // they're laid out.
+                j.blocks[j.at] = Block { slice: j.slice, skip: true, field: j.field }
+                j.at += 1
+                j.low = true
+                settle(mut j)
+                let both: bool = read_skip(mut j)
+                next = .Some(both)
+                j.at -= 1
+                j.blocks[j.at].slice = 0
+                j.low = false
+                if !both { j.field = read_field(mut j) }
+                settle(mut j)
+            }
+            skip_block(mut j, d)
+        } else {
+            if j.mixed && !j.low { j.field = read_field(mut j); settle(mut j) }
+            if !block(mut j, d, style) { return }
+        }
+        j.at += 1
+        if j.mixed && !j.low { continue }
+        if j.odds.stops(j.data) || j.odds.at > j.data.len() + 16 { return }
+    }
+}
+
+priv fn read_field(mut j: Job) -> bool {
+    let pair: u64 = j.at / 2
+    let x: u64 = pair % j.across
+    let c: u64 = 70
+    if x > 0 && j.blocks[pair * 2 - 2].slice == j.slice && j.blocks[pair * 2 - 2].field { c += 1 }
+    if pair >= j.across && j.blocks[(pair - j.across) * 2].slice == j.slice && j.blocks[(pair - j.across) * 2].field { c += 1 }
+    j.pick(c)
+}
+
+priv fn read_skip(mut j: Job) -> bool {
+    let c: u64 = if j.head.kind == P { 11 } else { 24 }
+    if j.lefts[0] != NONE && !j.blocks[j.lefts[0]].skip { c += 1 }
+    if j.up != NONE && !j.blocks[j.up].skip { c += 1 }
+    j.pick(c)
+}
+
+/// How a pair of blocks is laid out that doesn't say: like the one to the left, or above.
+priv fn field_around(j: Job) -> bool {
+    let pair: u64 = j.at / 2
+    if pair % j.across > 0 && j.blocks[pair * 2 - 2].slice == j.slice { return j.blocks[pair * 2 - 2].field }
+    if pair >= j.across && j.blocks[(pair - j.across) * 2].slice == j.slice { return j.blocks[(pair - j.across) * 2].field }
+    false
+}
+
+/// Finds out where the current block is and what's around it.
+@overflow(wrap)
+priv fn settle(mut j: Job) {
+    let wide: u64 = j.across * 16
+    j.crossed = false
+    j.up_left_row = 3
+    if !j.mixed {
+        let at: u64 = j.at
+        let x: u64 = at % j.across
+        let y: u64 = at / j.across
+        j.x = x
+        let twice: u64 = if j.field { 2 } else { 1 }
+        let start: u64 = if j.head.field == 2 { 1 } else { 0 }
+        j.stride = wide * twice
+        j.luma = (y * 16 * twice + start) * wide + x * 16
+        j.chroma = (y * 8 * twice + start) * (wide / 2) + x * 8
+        let left: u64 = if x > 0 && j.blocks[at - 1].slice == j.slice { at - 1 } else { NONE }
+        j.lefts = [left; 4]
+        j.left_rows = [0, 1, 2, 3]
+        j.up = NONE
+        j.up_left = NONE
+        j.up_right = NONE
+        if y > 0 {
+            let above: u64 = at - j.across
+            if j.blocks[above].slice == j.slice { j.up = above }
+            if x > 0 && j.blocks[above - 1].slice == j.slice { j.up_left = above - 1 }
+            if x + 1 < j.across && j.blocks[above + 1].slice == j.slice { j.up_right = above + 1 }
+        }
+        return
+    }
+    let pair: u64 = j.at / 2
+    let x: u64 = pair % j.across
+    let y: u64 = pair / j.across
+    let low: u64 = if j.low { 1 } else { 0 }
+    j.x = x
+    j.stride = if j.field { wide * 2 } else { wide }
+    j.luma = (y * 32 + (if j.field { low } else { low * 16 })) * wide + x * 16
+    j.chroma = (y * 16 + (if j.field { low } else { low * 8 })) * (wide / 2) + x * 8
+    let left: u64 = if x > 0 && j.blocks[pair * 2 - 2].slice == j.slice { pair * 2 - 2 } else { NONE }
+    let above: u64 = if y > 0 && j.blocks[(pair - j.across) * 2].slice == j.slice { (pair - j.across) * 2 } else { NONE }
+    let after: u64 = if y > 0 && x + 1 < j.across && j.blocks[(pair - j.across + 1) * 2].slice == j.slice { (pair - j.across + 1) * 2 } else { NONE }
+    let before: u64 = if y > 0 && x > 0 && j.blocks[(pair - j.across - 1) * 2].slice == j.slice { (pair - j.across - 1) * 2 } else { NONE }
+    j.lefts = [NONE; 4]
+    j.left_rows = [0, 1, 2, 3]
+    if left != NONE {
+        j.crossed = j.blocks[left].field != j.field
+        for r in 0..4u64 { let (m, row) = beside(j, left, r * 4); j.lefts[r] = m; j.left_rows[r] = row >> 2 }
+    }
+    j.up = NONE
+    j.up_right = NONE
+    j.up_left = NONE
+    if !j.field && j.low {
+        j.up = j.at - 1
+        if left != NONE {
+            if j.blocks[left].field { j.up_left = left + 1; j.up_left_row = 1 } else { j.up_left = left }
+        }
+        return
+    }
+    // The upper one of two fields goes on from the same field above, everything else from the last row.
+    let upper: bool = j.field && !j.low
+    if above != NONE { j.up = above + (if upper && j.blocks[above].field { 0 } else { 1 }) }
+    if after != NONE { j.up_right = after + (if upper && j.blocks[after].field { 0 } else { 1 }) }
+    if before != NONE { j.up_left = before + (if upper && j.blocks[before].field { 0 } else { 1 }) }
+}
+
+/// Which of the pair to the left is next to row `y` of the current block, and with which row (table 6-4).
+@inline(always) @overflow(wrap)
+priv fn beside(j: Job, left: u64, y: u64) -> (u64, u64) {
+    let low: u64 = if j.low { 1 } else { 0 }
+    if j.blocks[left].field == j.field { return (left + low, y) }
+    if j.field { let r: u64 = y * 2 + low; return (left + r / 16, r % 16) }
+    let r: u64 = y + low * 16
+    (left + r % 2, r / 2)
+}
+
+/// A block that has nothing of its own.
+priv fn skip_block(mut j: Job, d: Decoder) {
+    j.me = Block { slice: j.slice, skip: true, field: j.field, qp: j.qp.to_u8() }
+    j.turned = false
+    j.shift = Motion { field: j.field }
+    let arithmetic: bool = d.styles[j.head.style].arithmetic
+    look_around(mut j, arithmetic)
+    if j.head.kind == B {
+        j.me.direct = 31
+        direct(mut j, d, 15)
+    } else { still(mut j) }
+    if arithmetic { j.swings[j.at] = Swing {} }
+    shift_block(mut j, d)
+    put_block(mut j, d.films[j.head.film].grey)
+    keep(mut j)
+}
+
+/// Writes down what others need to know about this block.
+@overflow(wrap)
+priv fn keep(mut j: Job) {
+    let me: Block = j.me
+    if me.marks == 0 && me.pattern & 15 != 0 {
+        for b in 0..16u64 { if me.lit[b] > 0 { me.marks |= 1 << b.to_u32() } }
+        if me.big { for q in 0..4u32 { let m: u32 = 0x33 << ((q & 1) * 2 + (q >> 1) * 8); if me.marks & m != 0 { me.marks |= m } } }
+    }
+    j.blocks[j.at] = me
+    j.motion[j.at] = j.shift
+    j.made += 1
+}
+
+/// Which lists each kind of block in slices of kind B uses, for its two parts: 1, 2, or 3 for both.
+priv const PAIRS: [u8; 18] = [0x11, 0x22, 0x12, 0x21, 0x13, 0x23, 0x31, 0x32, 0x33, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+/// The same for quarters, with how they're divided: not, across, down, or both.
+priv const QUARTERS: [u8; 13] = [0, 0x10, 0x20, 0x30, 0x11, 0x12, 0x21, 0x22, 0x31, 0x32, 0x13, 0x23, 0x33]
+
+/// A block with something of its own. False if what's there can't be.
+@overflow(wrap)
+priv fn block(mut j: Job, d: Decoder, style: Style) -> bool {
+    // One that was sent twice.
+    if j.blocks[j.at].slice != 0 { return false }
+    j.me = Block { slice: j.slice, field: j.field }
+    j.shift = Motion { field: j.field }
+    let arithmetic: bool = style.arithmetic
+    let kind: u32 = if arithmetic { kind_odds(mut j) } else { j.bits.number(j.data) }
+    let inside: u32 = match j.head.kind { 0 => 5, 1 => 23, _ => 0 }
+    if arithmetic { j.swings[j.at] = Swing {} }
+    if kind < inside {
+        look_around(mut j, arithmetic)
+        if !read_moves(mut j, d, arithmetic, kind) { return false }
+        j.me.pattern = pattern(mut j, arithmetic, d.films[j.head.film].grey)
+        let whole: bool = d.films[j.head.film].direct_8
+        let fits: bool = whole || j.me.direct == 0
+        if (j.head.kind == P && kind >= 3) || (j.head.kind == B && kind == 22) { fits = j.fine == 0 && (whole || j.me.direct == 0) }
+        if style.big && j.me.pattern & 15 != 0 && fits { j.me.big = read_big(mut j, arithmetic) }
+        if !read_rest(mut j, d, style, arithmetic) { return false }
+        shift_block(mut j, d)
+        put_block(mut j, d.films[j.head.film].grey)
+        correct(mut j)
+        keep(mut j)
+        return true
+    }
+    let kind: u32 = kind - inside
+    if kind > 25 { return false }
+    if kind == 25 { return read_plain(mut j, arithmetic, d.films[j.head.film].grey) }
+    let grey: bool = d.films[j.head.film].grey
+    if kind == 0 {
+        j.me.kind = INTRA_4
+        if style.big && read_big(mut j, arithmetic) { j.me.big = true; j.me.kind = INTRA_8 }
+        read_ways(mut j, arithmetic, style.strict)
+    } else {
+        j.me.kind = INTRA_16
+        j.way = ((kind - 1) & 3).to_u8()
+    }
+    if !grey {
+        let way: u32 = if arithmetic { colour_odds(mut j) } else { j.bits.number(j.data) }
+        if way > 3 { return false }
+        j.me.colour_way = way.to_u8()
+    }
+    j.me.pattern = if kind == 0 { pattern(mut j, arithmetic, grey) } else { (((kind - 1) / 4 % 3) << 4 | (if kind >= 13 { 15 } else { 0u32 })).to_u8() }
+    if !read_rest(mut j, d, style, arithmetic) { return false }
+    guess_inside(mut j, style.strict, grey)
+    keep(mut j)
+    true
+}
+
+/// Whether coefficients are in blocks of 8 by 8.
+priv fn read_big(mut j: Job, arithmetic: bool) -> bool {
+    if !arithmetic { return j.bits.bit(j.data) }
+    let c: u64 = 399
+    if j.lefts[0] != NONE && j.blocks[j.lefts[0]].big { c += 1 }
+    if j.up != NONE && j.blocks[j.up].big { c += 1 }
+    j.pick(c)
+}
+
+@inline(always)
+pub fn Job.pick(mut j: Job, c: u64) -> bool { choose(mut j.odds, j.data, mut j.states, c) }
+
+/// What kind of block this is, numbered as if it weren't packed.
+@overflow(wrap)
+priv fn kind_odds(mut j: Job) -> u32 {
+    if j.head.kind == I {
+        let c: u64 = 3
+        if j.lefts[0] != NONE && !small(j.blocks[j.lefts[0]].kind) { c += 1 }
+        if j.up != NONE && !small(j.blocks[j.up].kind) { c += 1 }
+        if !j.pick(c) { return 0 }
+        return inside_odds(mut j, 5, 1)
+    }
+    if j.head.kind == P {
+        if !j.pick(14) {
+            if !j.pick(15) { return if j.pick(16) { 3 } else { 0 } }
+            return if j.pick(17) { 1 } else { 2 }
+        }
+        if !j.pick(17) { return 5 }
+        return 5 + inside_odds(mut j, 17, 0)
+    }
+    let c: u64 = 27
+    if j.lefts[0] != NONE && j.blocks[j.lefts[0]].direct != 31 { c += 1 }
+    if j.up != NONE && j.blocks[j.up].direct != 31 { c += 1 }
+    if !j.pick(c) { return 0 }
+    if !j.pick(30) { return if j.pick(32) { 2 } else { 1 } }
+    let bits: u32 = if j.pick(31) { 8 } else { 0 }
+    if j.pick(32) { bits += 4 }
+    if j.pick(32) { bits += 2 }
+    if j.pick(32) { bits += 1 }
+    if bits < 8 { return bits + 3 }
+    if bits == 13 {
+        if !j.pick(32) { return 23 }
+        return 23 + inside_odds(mut j, 32, 0)
+    }
+    if bits == 14 { return 11 }
+    if bits == 15 { return 22 }
+    bits * 2 + (if j.pick(32) { 1 } else { 0 }) - 4
+}
+
+@inline(always)
+priv fn small(kind: u8) -> bool { kind == INTRA_4 || kind == INTRA_8 }
+
+/// The kinds that are guessed from their surroundings as a whole.
+@overflow(wrap)
+priv fn inside_odds(mut j: Job, c: u64, alone: u64) -> u32 {
+    if j.odds.stops(j.data) { return 25 }
+    let n: u32 = 1
+    if j.pick(c + 1) { n += 12 }
+    if j.pick(c + 2) { n += 4; if j.pick(c + 2 + alone) { n += 4 } }
+    if j.pick(c + 3 + alone) { n += 2 }
+    if j.pick(c + 3 + 2 * alone) { n += 1 }
+    n
+}
+
+@overflow(wrap)
+priv fn colour_odds(mut j: Job) -> u32 {
+    let c: u64 = 64
+    if j.lefts[0] != NONE && j.blocks[j.lefts[0]].colour_way != 0 { c += 1 }
+    if j.up != NONE && j.blocks[j.up].colour_way != 0 { c += 1 }
+    if !j.pick(c) { return 0 }
+    if !j.pick(67) { return 1 }
+    if !j.pick(67) { return 2 }
+    3
+}
+
+/// How each piece is guessed from its surroundings.
+@overflow(wrap)
+priv fn read_ways(mut j: Job, arithmetic: bool, strict: bool) {
+    let size: u64 = if j.me.big { 2 } else { 1 }
+    for i in 0..(if j.me.big { 4u64 } else { 16 }) {
+        let b: u64 = if j.me.big { (i & 1) * 2 + (i >> 1) * 8 } else { ORDER[i].to_u64() }
+        let x: u64 = b & 3
+        let y: u64 = b >> 2
+        let left: u8 = if x > 0 { j.me.ways[b - 1] } else { way_of(j, j.lefts[y], j.left_rows[y] * 4 + 3, strict) }
+        let up: u8 = if y > 0 { j.me.ways[b - 4] } else { way_of(j, j.up, 12 + x, strict) }
+        let way: u8 = if left == 99 || up == 99 { 2 } else { std.num.min(left, up) }
+        if arithmetic {
+            if !j.pick(68) {
+                let n: u8 = if j.pick(69) { 1 } else { 0 }
+                if j.pick(69) { n += 2 }
+                if j.pick(69) { n += 4 }
+                way = if n >= way { n + 1 } else { n }
+            }
+        } else if !j.bits.bit(j.data) {
+            let n: u8 = j.bits.take(j.data, 3).to_u8()
+            way = if n >= way { n + 1 } else { n }
+        }
+        for r in 0..size { for c in 0..size { j.me.ways[b + r * 4 + c] = way } }
+    }
+}
+
+/// The order that pieces come in: four in each quarter.
+priv const ORDER: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15]
+
+@inline(always)
+priv fn way_of(j: Job, m: u64, b: u64, strict: bool) -> u8 {
+    if m == NONE { return 99 }
+    if strict && j.blocks[m].kind == INTER { return 99 }
+    j.blocks[m].ways[b]
+}
+
+/// Which quarters have any coefficients, and whether colour does.
+@overflow(wrap)
+priv fn pattern(mut j: Job, arithmetic: bool, grey: bool) -> u8 {
+    if !arithmetic {
+        let n: u64 = j.bits.number(j.data).to_u64()
+        let from: u64 = if j.me.kind == INTER { 1 } else { 0 }
+        if grey { return PATTERNS[96 + from * 16 + (n & 15)] }
+        // A number that can't be is noticed where the coefficients don't fit.
+        return PATTERNS[from * 48 + std.num.min(n, 47)]
+    }
+    let up: u8 = if j.up != NONE { j.blocks[j.up].pattern } else { 15 }
+    let p: u8 = 0
+    for q in 0..4u64 {
+        let left: bool = if q & 1 == 1 { p >> (q - 1).to_u8() & 1 == 1 } else {
+            let m: u64 = j.lefts[q]
+            m == NONE || j.blocks[m].pattern >> ((j.left_rows[q] >> 1) * 2 + 1).to_u8() & 1 == 1
+        }
+        let above: bool = if q >= 2 { p >> (q - 2).to_u8() & 1 == 1 } else { up >> (q + 2).to_u8() & 1 == 1 }
+        if j.pick(73 + (if left { 0 } else { 1 }) + (if above { 0 } else { 2 })) { p |= 1 << q.to_u8() }
+    }
+    if grey { return p }
+    let left: u8 = if j.lefts[0] != NONE { j.blocks[j.lefts[0]].pattern >> 4 } else { 0 }
+    let above: u8 = if j.up != NONE { up >> 4 } else { 0 }
+    if j.pick(77 + (if left > 0 { 1 } else { 0 }) + (if above > 0 { 2 } else { 0 })) {
+        p |= if j.pick(81 + (if left == 2 { 1 } else { 0 }) + (if above == 2 { 2 } else { 0 })) { 32 } else { 16 }
+    }
+    p
+}
+
+/// A block that's stored just as it is.
+@overflow(wrap)
+priv fn read_plain(mut j: Job, arithmetic: bool, grey: bool) -> bool {
+    let at: u64 = if arithmetic { (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 } else { (j.bits.at + 7) / 8 }
+    let size: u64 = if grey { 256 } else { 384 }
+    if at + size > j.data.len() { return false }
+    for r in 0..16u64 { for x in 0..16u64 { j.now.y[j.luma + r * j.stride + x] = j.data[at + r * 16 + x] } }
+    if !grey {
+        for r in 0..8u64 { for x in 0..8u64 {
+            j.now.u[j.chroma + r * (j.stride / 2) + x] = j.data[at + 256 + r * 8 + x]
+            j.now.v[j.chroma + r * (j.stride / 2) + x] = j.data[at + 320 + r * 8 + x]
+        } }
+    }
+    if arithmetic { j.odds = start_odds(j.data, at + size) } else { j.bits.at = (at + size) * 8 }
+    j.me.kind = PCM
+    j.me.pattern = 47
+    j.me.level = 7
+    j.me.lit = [16; 24]
+    j.turned = false
+    keep(mut j)
+    true
+}
+
+/// How many coefficients the pieces to the left and above have, or -1 where there's nothing.
+@inline(always) @overflow(wrap)
+priv fn lit_around(j: Job, b: u64) -> (i32, i32) {
+    if b < 16 {
+        let left: i32 = if b & 3 > 0 { j.me.lit[b - 1].to_i32() } else if j.lefts[b >> 2] != NONE { j.blocks[j.lefts[b >> 2]].lit[j.left_rows[b >> 2] * 4 + 3].to_i32() } else { -1 }
+        let up: i32 = if b >= 4 { j.me.lit[b - 4].to_i32() } else if j.up != NONE { j.blocks[j.up].lit[12 + b].to_i32() } else { -1 }
+        return (left, up)
+    }
+    let base: u64 = if b < 20 { 16 } else { 20 }
+    let c: u64 = b - base
+    let row: u64 = c & 2
+    let left: i32 = if c & 1 == 1 { j.me.lit[b - 1].to_i32() } else if j.lefts[row] != NONE { j.blocks[j.lefts[row]].lit[base + (j.left_rows[row] >> 1) * 2 + 1].to_i32() } else { -1 }
+    let up: i32 = if c >= 2 { j.me.lit[b - 2].to_i32() } else if j.up != NONE { j.blocks[j.up].lit[base + 2 + c].to_i32() } else { -1 }
+    (left, up)
+}
+
+/// Reads one piece's coefficients. Answers how many there are, or 99 if that can't be.
+@overflow(wrap)
+priv fn read_one(mut j: Job, d: Decoder, arithmetic: bool, kind: u64, b: u64, to: u64, scale: u64, qp: i32) -> u64 {
+    let (left, up) = lit_around(j, b)
+    let most: u64 = if kind == 1 || kind == 4 { 15 } else { 16 }
+    let first: u64 = (16 - most) + (if j.field { 16 } else { 0 })
+    let down: i32 = if kind == 0 { 0 } else { 4 }
+    if arithmetic {
+        let other: bool = j.me.kind != INTER
+        let c: u64 = 85 + kind * 4 + (if left < 0 && other || left > 0 { 1 } else { 0 }) + (if up < 0 && other || up > 0 { 2 } else { 0 })
+        if !j.pick(c) { return 0 }
+        return read_odds(mut j.odds, j.data, mut j.states, mut j.coefficients, to, kind, most, j.field, ORDER_4X4, first, d.scales_4, scale, qp, down)
+    }
+    let around: i32 = if left >= 0 && up >= 0 { (left + up + 1) >> 1 } else if left >= 0 { left } else if up >= 0 { up } else { 0 }
+    read_piece(mut j.bits, j.data, mut j.coefficients, to, around.to_u32(), most, ORDER_4X4, first, 1, d.scales_4, scale, qp, down)
+}
+
+/// Reads all coefficients and how much coarser or finer they are than those of the block before.
+@overflow(wrap)
+priv fn read_rest(mut j: Job, d: Decoder, style: Style, arithmetic: bool) -> bool {
+    let me: Block = j.me
+    if me.pattern == 0 && me.kind != INTRA_16 { j.turned = false; j.me.qp = j.qp.to_u8(); return true }
+    let turn: i32 = 0
+    if arithmetic {
+        let n: i32 = 0
+        let c: u64 = if j.turned { 61 } else { 60 }
+        while j.pick(c) { c = if n == 0 { 62 } else { 63 }; n += 1; if n > 104 { return false } }
+        turn = if n & 1 == 1 { (n + 1) >> 1 } else { -(n >> 1) }
+    } else { turn = j.bits.signed(j.data) }
+    if turn < -26 || turn > 26 { return false }
+    j.turned = turn != 0
+    j.qp = (j.qp + turn + 52) % 52
+    j.me.qp = j.qp.to_u8()
+    let six: i32 = j.qp / 6
+    let list: u64 = if me.kind == INTER { 3 } else { 0 }
+    let scale: u64 = (list * 6 + j.qp.to_u64() % 6) * 16
+
+    if me.kind == INTRA_16 {
+        let (left, up) = lit_around(j, 0)
+        let n: u64 = 0
+        if arithmetic {
+            let c: u64 = 85 + (if j.lefts[0] == NONE || j.blocks[j.lefts[0]].level & 1 == 1 { 1 } else { 0 }) + (if j.up == NONE || j.blocks[j.up].level & 1 == 1 { 2 } else { 0 })
+            if j.pick(c) { n = read_odds(mut j.odds, j.data, mut j.states, mut j.levels, 0, 0, 16, j.field, ORDER_4X4, if j.field { 16 } else { 0 }, d.scales_4, 0, 0, 0) }
+        } else {
+            let around: i32 = if left >= 0 && up >= 0 { (left + up + 1) >> 1 } else if left >= 0 { left } else if up >= 0 { up } else { 0 }
+            n = read_piece(mut j.bits, j.data, mut j.levels, 0, around.to_u32(), 16, ORDER_4X4, if j.field { 16 } else { 0 }, 1, d.scales_4, 0, 0, 0)
+            if n == 99 { return false }
+        }
+        if n > 0 { j.me.level |= 1; spread(mut j, d.scales_4[scale], six) }
+    }
+    for q in 0..4u64 {
+        if me.pattern >> q.to_u8() & 1 == 0 { continue }
+        let corner: u64 = (q & 1) * 2 + (q >> 1) * 8
+        if me.big {
+            let scale: u64 = ((if me.kind == INTER { 6 } else { 0u64 }) + j.qp.to_u64() % 6) * 64
+            let first: u64 = if j.field { 64 } else { 0 }
+            if arithmetic {
+                let n: u64 = read_odds(mut j.odds, j.data, mut j.states, mut j.coefficients, q * 64, 5, 64, j.field, ORDER_8X8, first, d.scales_8, scale, six, 6)
+                for i in PIECES { j.me.lit[corner + i] = n.to_u8() }
+            } else {
+                for i in 0..4u64 {
+                    let b: u64 = corner + PIECES[i]
+                    let (left, up) = lit_around(j, b)
+                    let around: i32 = if left >= 0 && up >= 0 { (left + up + 1) >> 1 } else if left >= 0 { left } else if up >= 0 { up } else { 0 }
+                    let n: u64 = read_piece(mut j.bits, j.data, mut j.coefficients, q * 64, around.to_u32(), 16, ORDER_8X8, first + i, 4, d.scales_8, scale, six, 6)
+                    if n == 99 { return false }
+                    j.me.lit[b] = n.to_u8()
+                }
+            }
+            continue
+        }
+        for i in 0..4u64 {
+            let b: u64 = corner + PIECES[i]
+            let n: u64 = read_one(mut j, d, arithmetic, if me.kind == INTRA_16 { 1 } else { 2 }, b, b * 16, scale, six)
+            if n == 99 { return false }
+            j.me.lit[b] = n.to_u8()
+        }
+    }
+    if me.pattern >> 4 == 0 { return arithmetic || j.bits.at <= j.bits.end }
+    for p in 0..2u64 {
+        let c: [i32; 16] = [0; 16]
+        let n: u64 = 0
+        if arithmetic {
+            let bit: u8 = 2 << p.to_u8()
+            let inside: bool = me.kind != INTER
+            let left: bool = if j.lefts[0] == NONE { inside } else { j.blocks[j.lefts[0]].level & bit != 0 }
+            let up: bool = if j.up == NONE { inside } else { j.blocks[j.up].level & bit != 0 }
+            if j.pick(97 + (if left { 1 } else { 0 }) + (if up { 2 } else { 0 })) {
+                n = read_odds(mut j.odds, j.data, mut j.states, mut c, 0, 3, 4, j.field, PLAIN, 0, d.scales_4, 0, 0, 0)
+                j.me.level |= bit
+            }
+        } else {
+            n = read_piece(mut j.bits, j.data, mut c, 0, 99, 4, PLAIN, 0, 1, d.scales_4, 0, 0, 0)
+            if n == 99 { return false }
+        }
+        if n == 0 { continue }
+        let qp: u64 = COLOUR_STEPS[std.num.clamp(j.qp + style.colour[p], 0, 51).to_u64()].to_u64()
+        let by: i32 = d.scales_4[((list + 1 + p) * 6 + qp % 6) * 16]
+        let six: i32 = (qp / 6).to_i32()
+        let f: [i32; 4] = [c[0] + c[1] + c[2] + c[3], c[0] - c[1] + c[2] - c[3], c[0] + c[1] - c[2] - c[3], c[0] - c[1] - c[2] + c[3]]
+        for i in 0..4u64 { j.coefficients[256 + p * 64 + i * 16] = ((f[i] * by) << six) >> 5 }
+        j.me.level |= 8 << p.to_u8()
+    }
+    if me.pattern >> 4 == 2 {
+        for p in 0..2u64 {
+            let qp: u64 = COLOUR_STEPS[std.num.clamp(j.qp + style.colour[p], 0, 51).to_u64()].to_u64()
+            let scale: u64 = ((list + 1 + p) * 6 + qp % 6) * 16
+            for i in 0..4u64 {
+                let b: u64 = 16 + p * 4 + i
+                let n: u64 = read_one(mut j, d, arithmetic, 4, b, b * 16, scale, (qp / 6).to_i32())
+                if n == 99 { return false }
+                j.me.lit[b] = n.to_u8()
+            }
+        }
+    }
+    arithmetic || j.bits.at <= j.bits.end
+}
+
+priv const PIECES: [u64; 4] = [0, 1, 4, 5]
+priv const PLAIN: [u8; 4] = [0, 1, 2, 3]
+
+/// Turns the averages of all sixteen pieces into the first coefficient of each.
+@overflow(wrap)
+priv fn spread(mut j: Job, by: i32, six: i32) {
+    let c: [i32; 16] = j.levels
+    j.levels = [0; 16]
+    for i in 0..4u64 {
+        let a: i32 = c[i] + c[i + 4]
+        let b: i32 = c[i] - c[i + 4]
+        let e: i32 = c[i + 8] + c[i + 12]
+        let f: i32 = c[i + 8] - c[i + 12]
+        c[i] = a + e
+        c[i + 4] = a - e
+        c[i + 8] = b - f
+        c[i + 12] = b + f
+    }
+    for r in 0..4u64 {
+        let i: u64 = r * 4
+        let a: i32 = c[i] + c[i + 1]
+        let b: i32 = c[i] - c[i + 1]
+        let e: i32 = c[i + 2] + c[i + 3]
+        let f: i32 = c[i + 2] - c[i + 3]
+        let x: [i32; 4] = [a + e, a - e, b - f, b + f]
+        for k in 0..4u64 { j.coefficients[(i + k) * 16] = (((x[k] * by) << six) + 32) >> 6 }
+    }
+}

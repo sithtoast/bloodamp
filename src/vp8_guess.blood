@@ -1,0 +1,250 @@
+/// Making a block: guessing it from the dots around it or from an earlier picture, and correcting that.
+namespace bloodamp.vp8
+
+@inline(always) @overflow(wrap)
+priv fn clip(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+/// Guesses a block of `size` by `size` from the row above and the column to the left. Outside the
+/// picture everything above is 127 and everything to the left 129.
+@overflow(wrap)
+priv fn guess(mut p: [u8], stride: u64, mx: u64, my: u64, size: u64, way: u8) {
+    let at: u64 = my * size * stride + mx * size
+    if way == LEVEL {
+        let sum: u32 = 0
+        let sides: u32 = 0
+        if my > 0 { for x in 0..size { sum += p[at - stride + x].to_u32() }; sides += 1 }
+        if mx > 0 { for y in 0..size { sum += p[at + y * stride - 1].to_u32() }; sides += 1 }
+        let n: u32 = size.to_u32() * sides
+        let level: u8 = if sides == 0 { 128 } else { ((sum + n / 2) / n).to_u8() }
+        for y in 0..size { let _ = std.slice.fill(mut p[at + y * stride..at + y * stride + size], level) }
+        return
+    }
+    let above: [u8; 16] = [127; 16]
+    if my > 0 { for x in 0..size { above[x] = p[at - stride + x] } }
+    if way == DOWN {
+        for y in 0..size { let _ = std.slice.copy_bytes(mut p[at + y * stride..at + y * stride + size], above[0..size]) }
+        return
+    }
+    let corner: i32 = if my == 0 { 127 } else if mx == 0 { 129 } else { p[at - stride - 1].to_i32() }
+    for y in 0..size {
+        let o: u64 = at + y * stride
+        let left: u8 = if mx > 0 { p[o - 1] } else { 129 }
+        if way == ACROSS { let _ = std.slice.fill(mut p[o..o + size], left); continue }
+        let slope: i32 = left.to_i32() - corner
+        for x in 0..size { p[o + x] = clip(above[x].to_i32() + slope) }
+    }
+}
+
+/// The same for each block of 4 by 4 on its own, correcting each before the next.
+@overflow(wrap)
+priv fn guess_pieces(v: Decoder, mut now: Shot, pieces: [u8; 16], lit: [u8; 25], mx: u64, my: u64) {
+    let stride: u64 = v.across * 16
+    let at: u64 = my * 16 * stride + mx * 16
+    // The four after the block above are used all the way down this one's right side.
+    let after: [u8; 4] = [127; 4]
+    if my > 0 { for i in 0..4u64 { after[i] = if mx + 1 < v.across { now.y[at - stride + 16 + i] } else { now.y[at - stride + 15] } } }
+    for b in 0..16u64 {
+        let bx: u64 = b & 3
+        let by: u64 = b >> 2
+        let o: u64 = at + by * 4 * stride + bx * 4
+        // Up the left side, over the corner, and along the top and beyond.
+        let e: [i32; 13] = [0; 13]
+        for i in 0..4u64 { e[3 - i] = if mx > 0 || bx > 0 { now.y[o + i * stride - 1].to_i32() } else { 129 } }
+        let top: bool = my > 0 || by > 0
+        e[4] = if !top { 127 } else if mx > 0 || bx > 0 { now.y[o - stride - 1].to_i32() } else { 129 }
+        for i in 0..4u64 { e[5 + i] = if top { now.y[o - stride + i].to_i32() } else { 127 } }
+        for i in 0..4u64 { e[9 + i] = if bx == 3 { after[i].to_i32() } else if top { now.y[o - stride + 4 + i].to_i32() } else { 127 } }
+        let q: [u8; 16] = guess_piece(pieces[b], e)
+        for y in 0..4u64 { for x in 0..4u64 { now.y[o + y * stride + x] = q[y * 4 + x] } }
+        if lit[b] > 0 { correct_piece(mut now.y, o, stride, v.coefficients, b * 16, lit[b]) }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn two(e: [i32; 13], i: u64) -> u8 { ((e[i] + e[i + 1] + 1) >> 1).to_u8() }
+@inline(always) @overflow(wrap)
+priv fn three(e: [i32; 13], i: u64) -> u8 { ((e[i] + e[i + 1] * 2 + e[i + 2] + 2) >> 2).to_u8() }
+
+/// Which way the edge runs through a block, by how it's guessed. `e` is the dots around it, from the
+/// lowest on the left, up and over the corner, to the eighth along the top.
+@overflow(wrap)
+priv fn guess_piece(way: u8, e: [i32; 13]) -> [u8; 16] {
+    let q: [u8; 16] = [0; 16]
+    match way {
+        0 => {
+            let sum: i32 = 4
+            for i in 0..9u64 { if i != 4 { sum += e[i] } }
+            q = [(sum >> 3).to_u8(); 16]
+        },
+        1 => for i in 0..16u64 { q[i] = clip(e[3 - (i >> 2)] + e[5 + (i & 3)] - e[4]) },
+        2 => for i in 0..16u64 { q[i] = three(e, 4 + (i & 3)) },
+        3 => {
+            let low: u8 = ((e[1] + e[0] * 3 + 2) >> 2).to_u8()
+            for i in 0..16u64 { q[i] = if i < 12 { three(e, 2 - (i >> 2)) } else { low } }
+        },
+        4 => for i in 0..16u64 { let k: u64 = (i >> 2) + (i & 3); q[i] = if k < 6 { three(e, 5 + k) } else { ((e[11] + e[12] * 3 + 2) >> 2).to_u8() } },
+        5 => for i in 0..16u64 { q[i] = three(e, 3 - (i >> 2) + (i & 3)) },
+        6 => {
+            let a: [u8; 4] = [two(e, 4), two(e, 5), two(e, 6), two(e, 7)]
+            let b: [u8; 4] = [three(e, 3), three(e, 4), three(e, 5), three(e, 6)]
+            q = [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], three(e, 2), a[0], a[1], a[2], three(e, 1), b[0], b[1], b[2]]
+        },
+        7 => {
+            let a: [u8; 4] = [two(e, 5), two(e, 6), two(e, 7), two(e, 8)]
+            let b: [u8; 4] = [three(e, 5), three(e, 6), three(e, 7), three(e, 8)]
+            q = [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], a[1], a[2], a[3], three(e, 9), b[1], b[2], b[3], three(e, 10)]
+        },
+        8 => {
+            let a: [u8; 4] = [two(e, 3), two(e, 2), two(e, 1), two(e, 0)]
+            let b: [u8; 4] = [three(e, 3), three(e, 2), three(e, 1), three(e, 0)]
+            q = [a[0], b[0], three(e, 4), three(e, 5), a[1], b[1], a[0], b[0], a[2], b[2], a[1], b[1], a[3], b[3], a[2], b[2]]
+        },
+        _ => {
+            let l: u8 = e[0].to_u8()
+            let low: u8 = ((e[1] + e[0] * 3 + 2) >> 2).to_u8()
+            q = [two(e, 2), three(e, 1), two(e, 1), three(e, 0), two(e, 1), three(e, 0), two(e, 0), low, two(e, 0), low, l, l, l, l, l, l]
+        },
+    }
+    q
+}
+
+/// Adds what the coefficients say to every part that has any.
+priv fn correct(v: Decoder, mut now: Shot, lit: [u8; 25], mx: u64, my: u64) {
+    let wide: u64 = v.across * 16
+    let at: u64 = my * 16 * wide + mx * 16
+    for b in 0..16u64 { if lit[b] > 0 { correct_piece(mut now.y, at + (b >> 2) * 4 * wide + (b & 3) * 4, wide, v.coefficients, b * 16, lit[b]) } }
+    let half: u64 = wide / 2
+    let c: u64 = my * 8 * half + mx * 8
+    for b in 0..4u64 {
+        let o: u64 = c + (b >> 1) * 4 * half + (b & 1) * 4
+        if lit[16 + b] > 0 { correct_piece(mut now.u, o, half, v.coefficients, 256 + b * 16, lit[16 + b]) }
+        if lit[20 + b] > 0 { correct_piece(mut now.v, o, half, v.coefficients, 320 + b * 16, lit[20 + b]) }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn butterfly(a: i32, b: i32, c: i32, d: i32) -> [i32; 4] {
+    let s: i32 = a + c
+    let t: i32 = a - c
+    let low: i32 = ((b * 35468) >> 16) - d - ((d * 20091) >> 16)
+    let high: i32 = b + ((b * 20091) >> 16) + ((d * 35468) >> 16)
+    [s + high, t + low, t - low, s - high]
+}
+
+@overflow(wrap)
+priv fn correct_piece(mut p: [u8], at: u64, stride: u64, c: [i16; 400], from: u64, lit: u8) {
+    if lit == 1 {
+        let n: i32 = (c[from].to_i32() + 4) >> 3
+        for y in 0..4u64 { let o: u64 = at + y * stride; for x in 0..4u64 { p[o + x] = clip(p[o + x].to_i32() + n) } }
+        return
+    }
+    let m: [i32; 16] = [0; 16]
+    for i in 0..4u64 {
+        let r: [i32; 4] = butterfly(c[from + i].to_i32(), c[from + 4 + i].to_i32(), c[from + 8 + i].to_i32(), c[from + 12 + i].to_i32())
+        for k in 0..4u64 { m[k * 4 + i] = r[k] }
+    }
+    for y in 0..4u64 {
+        let r: [i32; 4] = butterfly(m[y * 4] + 4, m[y * 4 + 1], m[y * 4 + 2], m[y * 4 + 3])
+        let o: u64 = at + y * stride
+        for x in 0..4u64 { p[o + x] = clip(p[o + x].to_i32() + (r[x] >> 3)) }
+    }
+}
+
+/// How much each of six dots in a row counts for one that lies between them, for every eighth of the way.
+priv const SIX_TAPS: [i16; 48] = [
+    0, 0, 128, 0, 0, 0,
+    0, -6, 123, 12, -1, 0,
+    2, -11, 108, 36, -8, 1,
+    0, -9, 93, 50, -6, 0,
+    3, -16, 77, 77, -16, 3,
+    0, -6, 50, 93, -9, 0,
+    1, -8, 36, 108, -11, 2,
+    0, -1, 12, 123, -6, 0,
+]
+priv const TWO_TAPS: [i16; 48] = [
+    0, 0, 128, 0, 0, 0,
+    0, 0, 112, 16, 0, 0,
+    0, 0, 96, 32, 0, 0,
+    0, 0, 80, 48, 0, 0,
+    0, 0, 64, 64, 0, 0,
+    0, 0, 48, 80, 0, 0,
+    0, 0, 32, 96, 0, 0,
+    0, 0, 16, 112, 0, 0,
+]
+
+/// Half of a sum of movements, away from zero.
+@overflow(wrap)
+priv fn part(sum: i32, of: i32) -> i32 { if sum < 0 { (sum - of / 2) / of } else { (sum + of / 2) / of } }
+
+/// Guesses a block from where it was in an earlier picture.
+@overflow(wrap)
+priv fn shift_block(v: Decoder, mut now: Shot, me: Near, moves: [Vector; 16], cut: u64, mx: u64, my: u64) {
+    let from: u64 = v.from[me.from - 1]
+    let w: u64 = v.across * 16
+    let h: u64 = v.down * 16
+    let x: u64 = mx * 16
+    let y: u64 = my * 16
+    if cut == 0 { fetch(mut now.y, v.shots[from].y, w, h, x, y, me.shift, 16, v.taps) }
+    else if cut == 1 { for b in 0..4u64 { fetch(mut now.y, v.shots[from].y, w, h, x + (b & 1) * 8, y + (b >> 1) * 8, moves[(b >> 1) * 8 + (b & 1) * 2], 8, v.taps) } }
+    else { for b in 0..16u64 { fetch(mut now.y, v.shots[from].y, w, h, x + (b & 3) * 4, y + (b >> 2) * 4, moves[b], 4, v.taps) } }
+    for b in 0..(if cut == 0 { 1u64 } else { 4 }) {
+        // Colour moves as the brightness around it does on average, over half as many dots.
+        let m: Vector = if cut == 0 { Vector { x: part(me.shift.x, 2), y: part(me.shift.y, 2) } } else {
+            let i: u64 = (b >> 1) * 8 + (b & 1) * 2
+            Vector { x: part(moves[i].x + moves[i + 1].x + moves[i + 4].x + moves[i + 5].x, 8), y: part(moves[i].y + moves[i + 1].y + moves[i + 4].y + moves[i + 5].y, 8) }
+        }
+        if v.whole { m = Vector { x: m.x & -8, y: m.y & -8 } }
+        let size: u64 = if cut == 0 { 8 } else { 4 }
+        fetch(mut now.u, v.shots[from].u, w / 2, h / 2, x / 2 + (b & 1) * 4, y / 2 + (b >> 1) * 4, m, size, v.taps)
+        fetch(mut now.v, v.shots[from].v, w / 2, h / 2, x / 2 + (b & 1) * 4, y / 2 + (b >> 1) * 4, m, size, v.taps)
+    }
+}
+
+/// Fills a block of `size` by `size` at `x`, `y` with what's `m` away in another picture. The dots at a
+/// picture's edges go on for ever.
+@overflow(wrap)
+priv fn fetch(mut to: [u8], from: [u8], w: u64, h: u64, x: u64, y: u64, m: Vector, size: u64, taps: [i16; 48]) {
+    let sx: i64 = x.to_i64() + (m.x >> 3).to_i64()
+    let sy: i64 = y.to_i64() + (m.y >> 3).to_i64()
+    let fx: u64 = (m.x & 7).to_u64()
+    let fy: u64 = (m.y & 7).to_u64()
+    let at: u64 = y * w + x
+    let n: i64 = size.to_i64()
+    if sx >= 2 && sy >= 2 && sx + n + 3 <= w.to_i64() && sy + n + 3 <= h.to_i64() {
+        shift(mut to, at, w, from, sy.to_u64() * w + sx.to_u64(), w, size, fx, fy, taps)
+        return
+    }
+    let near: [u8; 720] = [0; 720]
+    for r in 0..size + 5 {
+        let row: u64 = std.num.clamp(sy + r.to_i64() - 2, 0, h.to_i64() - 1).to_u64() * w
+        for c in 0..size + 5 { near[r * 32 + c] = from[row + std.num.clamp(sx + c.to_i64() - 2, 0, w.to_i64() - 1).to_u64()] }
+    }
+    shift(mut to, at, w, near, 66, 32, size, fx, fy, taps)
+}
+
+/// Copies a block, moved by `fx` and `fy` eighths of a dot.
+@overflow(wrap)
+priv fn shift(mut to: [u8], at: u64, stride: u64, from: [u8], start: u64, wide: u64, size: u64, fx: u64, fy: u64, taps: [i16; 48]) {
+    if fx == 0 && fy == 0 {
+        for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, std.simd.u8x16.load(from, start + r * wide), size) }
+        return
+    }
+    if fy == 0 { for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, blend(from, start + r * wide - 2, 1, taps, fx), size) }; return }
+    if fx == 0 { for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, blend(from, start + (r - 2) * wide, wide, taps, fy), size) }; return }
+    let half: [u8; 352] = [0; 352]
+    for r in 0..size + 5 { std.simd.u8x16.store(blend(from, start + (r - 2) * wide - 2, 1, taps, fx), mut half, r * 16) }
+    for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, blend(half, r * 16, 16, taps, fy), size) }
+}
+
+/// Sixteen sums of six dots that are `step` apart, the first from `at` on.
+@inline(always) @overflow(wrap)
+priv fn blend(d: [u8], at: u64, step: u64, taps: [i16; 48], f: u64) -> simd<u8, 16> {
+    let o: u64 = f * 6
+    // The two in the middle are the large ones, so the last of them can't wrap round but stays at the top.
+    let low: simd<i16, 16> = weigh(d, at, taps[o]) + weigh(d, at + step, taps[o + 1]) + weigh(d, at + 4 * step, taps[o + 4]) + weigh(d, at + 5 * step, taps[o + 5])
+        + weigh(d, at + 2 * step, taps[o + 2]) + std.simd.i16x16.splat(64)
+    bloodamp.dots.narrow(std.simd.i16x16.sat_add(low, weigh(d, at + 3 * step, taps[o + 3])) >> std.simd.i16x16.splat(7))
+}
+
+@inline(always) @overflow(wrap)
+priv fn weigh(d: [u8], at: u64, by: i16) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load(d, at)) * std.simd.i16x16.splat(by) }

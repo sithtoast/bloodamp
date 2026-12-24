@@ -1,0 +1,240 @@
+/// A film: its sound, as one more kind of song, and what its pictures are.
+namespace bloodamp.film
+
+/// What the pictures are, for whoever shows them.
+@derive(Copy, Eq)
+pub struct Shape {
+    /// The part of each picture to show, and the shape to show that in.
+    pub x: u64 = 0,
+    pub y: u64 = 0,
+    pub w: u64 = 0,
+    pub h: u64 = 0,
+    pub wide: f32 = 1.0,
+    pub high: f32 = 1.0,
+    /// The recipe for the colours: 709 for how HDTV does it, or 601.
+    pub recipe: u32 = 601,
+    pub full: bool = false,
+}
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    /// The track to show and what it looks like, if there's one that can be shown.
+    pub shape: Option<Shape> = .None,
+    priv reader: bloodamp.reader.Reader,
+    /// The sound's track. Without one, or once it's over, there's silence until the pictures end.
+    priv track: u64 = 0,
+    priv voice: Voice = .Silent,
+    /// The frame to stop the sound at, if the file has one in mind.
+    priv end: Option<i64> = .None,
+    priv packet: Vec<u8> = [],
+    /// Decoded sound that starts at frame `starts`, of which the first `used` frames are done with.
+    priv sound: Vec<f32> = [],
+    priv used: u64 = 0,
+    priv starts: i64 = 0,
+    /// Where the next packet's sound should go, once one has said where it does.
+    priv due: Option<i64> = .None,
+    priv over: bool = false,
+    pub pos: u64 = 0,
+}
+
+/// What makes the sound.
+priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Silent }
+
+pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
+
+/// A codec's name for people.
+priv fn named(codec: str) -> str {
+    match codec {
+        "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265",
+        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_AC3" => "AC-3", "A_DTS" => "DTS",
+        _ => if codec.starts_with("A_AAC") { "AAC" } else { codec.clone() },
+    }
+}
+
+/// The track of pictures to show: the first that can be, or the first.
+pub fn pictures(r: bloodamp.reader.Reader) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..r.tracks.len() {
+        if r.tracks[i].kind != 1 { continue }
+        if shape(r.tracks[i]).is_some() { return .Some(i) }
+        if best.is_none() { best = .Some(i) }
+    }
+    best
+}
+
+/// What a track's pictures look like, if they can be shown.
+pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
+    let (w, h, matrix, full, wide, high) = (t.w, t.h, t.matrix, t.full, 0u64, 0u64)
+    if t.packed { return .None }
+    if t.codec == "V_MPEG4/ISO/AVC" {
+        // These pictures say all about themselves, and what they say is what comes out.
+        let d: bloodamp.h264.Decoder = bloodamp.h264.decoder()
+        if d.set_up(t.setup).is_none() { return .None }
+        let .Some(l) = d.look() else { return .None }
+        w = l.w
+        h = l.h
+        full = l.full || full
+        if l.matrix != 2 { matrix = l.matrix.to_u64() }
+        // Most don't say how their colours are mixed, but nearly all go by their size.
+        if matrix == 2 && h >= 720 { matrix = 1 }
+        if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
+    } else if t.codec != "V_VP8" { return .None }
+    if w == 0 || h == 0 { return .None }
+    let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 } }
+    if t.cut[0] < w && t.cut[2] < w - t.cut[0] && t.cut[1] < h && t.cut[3] < h - t.cut[1] {
+        s.x = t.cut[0]
+        s.y = t.cut[1]
+        s.w = w - t.cut[0] - t.cut[2]
+        s.h = h - t.cut[1] - t.cut[3]
+    }
+    if wide == 0 { if t.show_w > 0 && t.show_h > 0 { wide = t.show_w; high = t.show_h } else { wide = s.w; high = s.h } }
+    // A file can ask for any shape, but not for one that nobody could make out.
+    let odd: bool = wide / 20 > high || high / 20 > wide
+    s.wide = if odd { s.w } else { wide }.to_f32()
+    s.high = if odd { s.h } else { high }.to_f32()
+    if t.turned & 1 == 1 { s = Shape { x: s.y, y: s.x, w: s.h, h: s.w, wide: s.high, high: s.wide, recipe: s.recipe, full: s.full } }
+    .Some(s)
+}
+
+/// The three packets that Vorbis starts with, out of one piece.
+priv fn voice(d: [u8]) -> bloodamp.vorbis.Decoder fails { bloodamp.pcm.Error } {
+    let broken: bloodamp.pcm.Error = bloodamp.pcm.Error { why: "its sound is damaged" }
+    if d.len() < 3 || d[0] != 2 { fail broken }
+    let at: u64 = 1
+    let sizes: [u64; 2] = [0; 2]
+    for i in 0..2u64 {
+        loop {
+            if at >= d.len() { fail broken }
+            let x: u64 = d[at].to_u64()
+            at += 1
+            sizes[i] += x
+            if x < 255 { break }
+        }
+    }
+    let a: u64 = at + sizes[0]
+    let b: u64 = a + sizes[1]
+    if b > d.len() { fail broken }
+    let v: bloodamp.vorbis.Decoder = bloodamp.vorbis.single(d[at..a], d[a..b], d[b..])?
+    let _ = bloodamp.pcm.check(v.info.format)?
+    v
+}
+
+pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+    let shown: Option<Shape> = .None
+    let picture: str = ""
+    if pictures(r) is .Some(i) {
+        picture = named(r.tracks[i].codec)
+        shown = shape(r.tracks[i])
+    }
+    let heard: Voice = .Silent
+    let format: Option<bloodamp.pcm.Format> = .None
+    let sound: str = ""
+    let track: u64 = 0
+    for t in r.tracks {
+        if t.kind != 2 || format.is_some() { continue }
+        try {
+            if t.packed { fail bloodamp.pcm.Error { why: "" } }
+            if t.codec == "A_VORBIS" { let v: bloodamp.vorbis.Decoder = voice(t.setup)?; format = .Some(v.info.format); heard = .Vorbis { d: v }; sound = "Vorbis" }
+            else if t.codec.starts_with("A_AAC") {
+                let v: bloodamp.aac.Decoder = bloodamp.aac.decoder(t.setup)?
+                format = .Some(v.info.format)
+                sound = if v.dull { "HE-AAC without its high tones" } else { "AAC" }
+                heard = .Aac { d: v }
+            }
+            else { fail bloodamp.pcm.Error { why: "" } }
+            track = t.number
+        } catch { bloodamp.pcm.Error { why } => { if sound.is_empty() { sound = if why == "its sound is damaged" { "damaged sound" } else { named(t.codec) } } } }
+    }
+    if shown.is_none() && format.is_none() {
+        let both: str = if picture.is_empty() { sound } else if sound.is_empty() { picture } else { "$picture and $sound" }
+        fail bloodamp.pcm.Error { why: if both.is_empty() { "it has no pictures or sound in it" } else { "it holds $both, which Bloodamp can't play yet" } }
+    }
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: r.kind.clone(), format: bloodamp.pcm.Format { rate: 48000, channels: 2 } }
+    if format is .Some(f) { info.format = f }
+    match heard { .Vorbis { d } => { info.title = d.info.title.clone(); info.artist = d.info.artist.clone(); info.album = d.info.album.clone() }, _ => () }
+    if !r.title.is_empty() { info.title = r.title.clone() }
+    if !r.artist.is_empty() { info.artist = r.artist.clone() }
+    info.frames = (r.length.to_f64() / 1.0e9 * info.format.rate.to_f64() + 0.5).to_u64()
+    if r.length > 0 { info.kbps = std.f64.min(r.size.to_f64() * 8.0e6 / r.length.to_f64() + 0.5, 4.0e9).to_u32() }
+    let first: str = if shown is .Some(s) { "$picture, ${s.w}×${s.h}" } else if picture.is_empty() { "" } else { "$picture pictures that can't be shown yet" }
+    let second: str = if format.is_some() { sound } else if sound.is_empty() { "no sound" } else { "$sound sound that can't be played yet" }
+    info.note = if first.is_empty() { "$second, ${info.format.rate} Hz, ${if info.format.channels == 1 { "mono" } else if info.format.channels == 2 { "stereo" } else { "${info.format.channels} channels" }}" } else { "$first, $second" }
+    let end: Option<i64> = .None
+    if format is .Some(f) { if r.ends(track) is .Some(t) { end = .Some((t.to_f64() / 1.0e9 * f.rate.to_f64() + 0.5).to_i64()) } }
+    Decoder { info, reader: r, shape: shown, track, voice: heard, end }
+}
+
+pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Silent => 0 } }
+
+/// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end.
+pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
+    let channels: u64 = d.info.format.channels.to_u64()
+    let rate: u64 = d.info.format.rate.to_u64()
+    loop {
+        let left: u64 = d.sound.len() / channels - d.used
+        if left > 0 && d.pos.to_i64() >= d.starts + d.used.to_i64() {
+            let from: u64 = d.used * channels
+            for x in d.sound[from..] { out.push(x) }
+            d.used += left
+            d.pos += left
+            return left
+        }
+        if left > 0 || d.voice is .Silent || d.over {
+            // Silence, until the next sound or the last picture.
+            let until: u64 = if left > 0 { (d.starts + d.used.to_i64()).to_u64() } else { d.info.frames }
+            if d.pos >= until { return 0 }
+            let n: u64 = std.num.min(until - d.pos, rate / 10)
+            for _ in 0..n * channels { out.push(0.0) }
+            d.pos += n
+            return n
+        }
+        d.sound.clear()
+        d.used = 0
+        let .Some(time) = d.reader.next(d.track, mut d.packet) else { d.over = true; continue }
+        let n: i64 = d.voice.feed(d.packet, mut d.sound).to_i64()
+        if n == 0 { continue }
+        let said: i64 = std.f64.floor(time.to_f64() / 1.0e9 * rate.to_f64() + 0.5).to_i64()
+        // Times in the file are rounded, so sound that follows on goes on. Only a real gap is one.
+        let start: i64 = match d.due { .Some(x) => if said > x + (rate / 20).to_i64() { said } else { x }, .None => said }
+        d.due = .Some(start + n)
+        if d.end is .Some(end) {
+            if start >= end { d.sound.clear(); d.over = true; continue }
+            if start + n > end { n = end - start; d.sound.truncate(n.to_u64() * channels) }
+        }
+        let pos: i64 = d.pos.to_i64()
+        if start + n <= pos { d.sound.clear(); continue }
+        d.starts = start
+        if start < pos { d.used = (pos - start).to_u64() }
+    }
+}
+
+priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
+    match move std.mem.replace(mut v, .Silent) {
+        .Vorbis { d } => { let n: u64 = d.feed(p, mut out); v = .Vorbis { d }; n },
+        .Aac { d } => { let n: u64 = d.feed(p, mut out); v = .Aac { d }; n },
+        .Silent => 0,
+    }
+}
+
+priv fn Voice.cut(mut v: Voice) {
+    match move std.mem.replace(mut v, .Silent) {
+        .Vorbis { d } => { d.cut(); v = .Vorbis { d } },
+        .Aac { d } => { d.cut(); v = .Aac { d } },
+        .Silent => (),
+    }
+}
+
+pub fn Decoder.seek(mut d: Decoder, frame: u64) needs { std.sys.Fs } {
+    let to: u64 = if d.info.frames > 0 { std.num.min(frame, d.info.frames) } else { frame }
+    d.pos = to
+    d.sound.clear()
+    d.used = 0
+    d.due = .None
+    d.over = false
+    if d.voice is .Silent { return }
+    // A little early, since each packet fades into the next.
+    let ns: u64 = (to.to_f64() / d.info.format.rate.to_f64() * 1.0e9).to_u64()
+    d.reader.seek(d.track, ns - std.num.min(ns, 300_000_000))
+    d.voice.cut()
+}

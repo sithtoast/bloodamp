@@ -1,0 +1,106 @@
+/// Which of a film's pictures to show now, by the sound that's being heard.
+namespace bloodamp.show
+
+/// How far behind the pictures can fall before some are left out.
+priv const LATE: u64 = 700_000_000
+
+pub struct Show {
+    /// What to ask of whoever decodes the pictures. It's to be done in this order.
+    pub asks: Vec<bloodamp.reel.Ask> = [],
+    /// The song whose pictures these are, and what they look like if it has any.
+    pub song: Option<u64> = .None,
+    pub shape: Option<bloodamp.film.Shape> = .None,
+    /// Pictures that are to come, and the one that's on.
+    priv queue: Vec<bloodamp.reel.Still> = [],
+    pub now: bloodamp.reel.Still = bloodamp.reel.Still {},
+    pub has: bool = false,
+    /// It's another than the one that was drawn last.
+    pub fresh: bool = false,
+    /// None has come since the last jump.
+    pub waiting: bool = false,
+    priv ended: bool = false,
+    priv turn: u64 = 0,
+    priv hurried: u64 = 0,
+}
+
+pub fn new() -> Show {
+    let s: Show = Show {}
+    for _ in 0..bloodamp.reel.PICTURES { s.asks.push(.Back { p: bloodamp.vp8.Picture {} }) }
+    s
+}
+
+priv fn Show.clear(mut s: Show) {
+    while !s.queue.is_empty() { let q: bloodamp.reel.Still = s.queue.pop() ?? bloodamp.reel.Still {}; s.back(q) }
+}
+
+/// Turns to song `n`, which is `at` billionths of a second in.
+pub fn Show.open(mut s: Show, n: u64, path: str, shape: Option<bloodamp.film.Shape>, at: u64) {
+    s.close()
+    s.song = .Some(n)
+    s.shape = shape
+    if shape.is_none() { return }
+    s.turn += 1
+    s.waiting = true
+    s.ended = false
+    s.hurried = at
+    s.asks.push(.Open { path: path.clone(), turn: s.turn, at })
+}
+
+/// Goes to another place in the same film. The last picture stays until the first one from there.
+pub fn Show.jump(mut s: Show, at: u64) {
+    if s.shape.is_none() { return }
+    s.clear()
+    s.turn += 1
+    s.waiting = true
+    s.ended = false
+    s.hurried = at
+    s.asks.push(.Seek { turn: s.turn, at })
+}
+
+/// Shows nothing.
+pub fn Show.close(mut s: Show) {
+    if s.shape.is_some() { s.asks.push(.Close) }
+    s.clear()
+    if s.has { let was: bloodamp.reel.Still = std.mem.replace(mut s.now, bloodamp.reel.Still {}); s.back(was) }
+    s.has = false
+    s.fresh = false
+    s.waiting = false
+    s.ended = true
+    s.song = .None
+    s.shape = .None
+}
+
+priv fn Show.back(mut s: Show, move q: bloodamp.reel.Still) {
+    let bloodamp.reel.Still { p, .. } = move q
+    s.asks.push(.Back { p })
+}
+
+/// Takes in what has been decoded.
+pub fn Show.hear(mut s: Show, move n: bloodamp.reel.News) {
+    match move n {
+        .Picture { s: q } => if q.turn == s.turn && s.shape.is_some() { s.queue.push(q) } else { s.back(q) },
+        .End { turn } => if turn == s.turn { s.ended = true; if s.queue.is_empty() { s.waiting = false } },
+    }
+}
+
+/// It's `at` now. Puts on the latest picture that's due, and lets go of those before it.
+pub fn Show.tick(mut s: Show, at: u64) {
+    while !s.queue.is_empty() && (s.waiting || s.queue[0].at <= at) {
+        let q: bloodamp.reel.Still = s.queue.remove(0) ?? bloodamp.reel.Still {}
+        let was: bloodamp.reel.Still = std.mem.replace(mut s.now, q)
+        if s.has { s.back(was) }
+        s.has = true
+        s.fresh = true
+        s.waiting = false
+    }
+    if s.queue.is_empty() && !s.ended && !s.waiting && s.now.at + LATE < at && s.hurried + LATE < at {
+        s.hurried = at
+        s.asks.push(.Hurry { to: at })
+    }
+}
+
+/// How long it is until another picture is due, if that's known.
+pub fn Show.next_in(s: Show, at: u64) -> Option<u64> {
+    if s.queue.is_empty() { return .None }
+    .Some(if s.queue[0].at > at { s.queue[0].at - at } else { 0 })
+}

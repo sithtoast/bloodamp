@@ -1,0 +1,447 @@
+/// How blocks move: read from the file, or taken from their surroundings or from another picture.
+namespace bloodamp.h264
+
+/// The place of a piece in `near_moves` and the like.
+@inline(always) @overflow(wrap)
+priv fn spot(list: u64, x: u64, y: u64) -> u64 { list * 40 + y * 8 + x + 9 }
+
+/// Gathers how everything around the current block moves, as if it were laid out in the same way.
+@overflow(wrap)
+priv fn look_around(mut j: Job, arithmetic: bool) {
+    j.near_refs = [-2; 80]
+    j.near_moves = [STILL; 80]
+    if arithmetic { j.near_x = [0; 80]; j.near_y = [0; 80] }
+    j.fine = 0
+    for list in 0..(if j.head.kind == B { 2u64 } else { 1 }) {
+        let o: u64 = list * 40
+        if j.up != NONE {
+            let m: u64 = j.up
+            for x in 0..4u64 { bring(mut j, o + 1 + x, m, list, x, 3) }
+            if arithmetic && !j.blocks[m].skip { for x in 0..4u64 { bring_swing(mut j, o + 1 + x, m, list * 16 + 12 + x) } }
+        }
+        if j.up_right != NONE { let m: u64 = j.up_right; bring(mut j, o + 5, m, list, 0, 3) }
+        if j.up_left != NONE { let m: u64 = j.up_left; let r: u64 = j.up_left_row; bring(mut j, o, m, list, 3, r) }
+        for y in 0..4u64 {
+            let m: u64 = j.lefts[y]
+            if m == NONE { continue }
+            let r: u64 = j.left_rows[y]
+            bring(mut j, o + 8 + y * 8, m, list, 3, r)
+            if arithmetic { bring_swing(mut j, o + 8 + y * 8, m, list * 16 + r * 4 + 3) }
+        }
+    }
+}
+
+/// Takes one piece's movement from another block.
+@inline(always) @overflow(wrap)
+priv fn bring(mut j: Job, to: u64, m: u64, list: u64, x: u64, y: u64) {
+    let (v, r) = moved(j, m, list, x, y)
+    j.near_moves[to] = v
+    j.near_refs[to] = r
+}
+
+@inline(always) @overflow(wrap)
+priv fn moved(j: Job, m: u64, list: u64, x: u64, y: u64) -> (Vector, i8) {
+    let r: i8 = j.motion[m].refs[list * 4 + (y >> 1) * 2 + (x >> 1)]
+    if r < 0 { return (STILL, -1) }
+    let v: Vector = j.motion[m].moves[list * 16 + y * 4 + x]
+    if j.mixed && j.blocks[m].field != j.field {
+        if j.field { v.y = v.y / 2; r = r * 2 } else { v.y = v.y * 2; r = r >> 1 }
+    }
+    (v, r)
+}
+
+@inline(always) @overflow(wrap)
+priv fn bring_swing(mut j: Job, to: u64, m: u64, i: u64) {
+    j.near_x[to] = j.swings[m].x[i]
+    let y: u8 = j.swings[m].y[i]
+    if j.mixed && j.blocks[m].field != j.field { y = if j.field { y >> 1 } else { std.num.min(y, 127) * 2 } }
+    j.near_y[to] = y
+}
+
+/// Sets how a part moves. Sizes are in pieces of 4 dots.
+@inline(always) @overflow(wrap)
+priv fn settle_move(mut j: Job, list: u64, x: u64, y: u64, w: u64, h: u64, v: Vector, r: i8) {
+    for b in y..y + h {
+        for a in x..x + w {
+            let o: u64 = spot(list, a, b)
+            j.near_moves[o] = v
+            j.near_refs[o] = r
+            j.shift.moves[list * 16 + b * 4 + a] = v
+        }
+    }
+}
+
+@inline(always)
+priv fn middle(a: i16, b: i16, c: i16) -> i16 { std.num.max(std.num.min(a, b), std.num.min(std.num.max(a, b), c)) }
+
+// Parts that are half a block are mostly guessed from one side only.
+priv const ANY: u8 = 0
+priv const FROM_UP: u8 = 1
+priv const FROM_LEFT: u8 = 2
+priv const FROM_RIGHT: u8 = 3
+
+/// How a part probably moves, by what's around it.
+@overflow(wrap)
+priv fn expect(j: Job, list: u64, x: u64, y: u64, w: u64, r: i8, way: u8) -> Vector {
+    let o: u64 = spot(list, x, y)
+    let left: i8 = j.near_refs[o - 1]
+    let up: i8 = j.near_refs[o - 8]
+    let a: Vector = j.near_moves[o - 1]
+    let b: Vector = j.near_moves[o - 8]
+    if way == FROM_UP && up == r { return b }
+    if way == FROM_LEFT && left == r { return a }
+    let c: Vector = j.near_moves[o - 8 + w]
+    let right: i8 = j.near_refs[o - 8 + w]
+    if right == -2 {
+        c = j.near_moves[o - 9]
+        right = j.near_refs[o - 9]
+        if j.crossed && x == 0 && y > 0 {
+            let (m, row) = beside(j, j.lefts[0] & 0xffff_ffff_ffff_fffe, y * 4 - 1)
+            let (v, n) = moved(j, m, list, 3, row >> 2)
+            c = v
+            right = n
+        }
+    }
+    if way == FROM_RIGHT && right == r { return c }
+    if up == -2 && right == -2 && left != -2 { return a }
+    let same: u32 = (if left == r { 1 } else { 0 }) + (if up == r { 1 } else { 0 }) + (if right == r { 1 } else { 0 })
+    if same == 1 { return if left == r { a } else if up == r { b } else { c } }
+    Vector { x: middle(a.x, b.x, c.x), y: middle(a.y, b.y, c.y) }
+}
+
+/// Moves a skipped block along with its surroundings.
+priv fn still(mut j: Job) {
+    let a: u64 = 8
+    let b: u64 = 1
+    let v: Vector = STILL
+    let zero: bool = j.near_refs[a] == -2 || j.near_refs[b] == -2 || j.near_refs[a] == 0 && j.near_moves[a] == STILL || j.near_refs[b] == 0 && j.near_moves[b] == STILL
+    if !zero { v = expect(j, 0, 0, 0, 4, 0, ANY) }
+    for i in 0..16u64 { j.shift.moves[i] = v }
+    let id: i32 = which_picture(j, 0, 0)
+    for q in 0..4u64 { j.shift.refs[q] = 0; j.shift.pics[q] = id }
+    j.me.whole = true
+}
+
+/// The picture that a number in a list stands for, or the field of it.
+@inline(always) @overflow(wrap)
+priv fn refer(j: Job, list: u64, r: u64) -> Ref {
+    if !j.mixed || !j.field { return j.lists[list * 32 + (r & 31)] }
+    let f: Ref = j.lists[list * 32 + (r >> 1 & 31)]
+    f.field = if (r & 1 == 1) == j.low { 1 } else { 2 }
+    f
+}
+
+@inline(always) @overflow(wrap)
+priv fn which_picture(j: Job, list: u64, r: u64) -> i32 { let f: Ref = refer(j, list, r); f.id * 4 + f.field.to_i32() }
+
+/// Reads how a block that's guessed from other pictures moves.
+@overflow(wrap)
+priv fn read_moves(mut j: Job, d: Decoder, arithmetic: bool, kind: u32) -> bool {
+    let both: bool = j.head.kind == B
+    if both && kind == 0 { j.me.direct = 31; direct(mut j, d, 15); return true }
+    if arithmetic { j.swing = Swing {} }
+    // What each quarter uses: the lists, and how it's divided.
+    let uses: [u8; 4] = [1; 4]
+    let cuts: [u8; 4] = [0; 4]
+    let shape: u32 = if both { if kind == 22 { 3 } else if kind < 4 { 0 } else { 1 + (kind & 1) } } else { std.num.min(kind, 3) }
+    if shape == 3 {
+        for q in 0..4u64 {
+            if both {
+                let n: u32 = if arithmetic { quarter_odds(mut j) } else { j.bits.number(j.data) }
+                if n > 12 { return false }
+                if n == 0 { j.me.direct |= 1 << q.to_u8(); uses[q] = 0; continue }
+                uses[q] = QUARTERS[n.to_u64()] >> 4
+                cuts[q] = QUARTERS[n.to_u64()] & 3
+            } else {
+                let n: u32 = if arithmetic { if j.pick(21) { 0 } else if !j.pick(22) { 1 } else if j.pick(23) { 2 } else { 3 } } else { j.bits.number(j.data) }
+                if n > 3 { return false }
+                cuts[q] = n.to_u8()
+            }
+            if cuts[q] != 0 { j.fine |= 1 << q.to_u8() }
+        }
+        if j.me.direct != 0 { direct(mut j, d, j.me.direct) }
+    } else if both {
+        let pair: u8 = if kind < 4 { kind.to_u8() * 0x11 } else { PAIRS[((kind - 4) >> 1).to_u64()] }
+        uses = if shape == 1 { [pair >> 4, pair >> 4, pair & 3, pair & 3] } else { [pair >> 4, pair & 3, pair >> 4, pair & 3] }
+    }
+    let direct: u8 = j.me.direct
+    for list in 0..(if both { 2u64 } else { 1 }) {
+        let bit: u8 = 1 << list.to_u8()
+        let count: u64 = j.head.refs[list] * (if j.mixed && j.field { 2 } else { 1 })
+        for q in 0..4u64 {
+            if direct >> q.to_u8() & 1 == 1 { continue }
+            // The parts that a whole or half block starts with stand for the rest.
+            let from: u64 = match shape { 0 => 0, 1 => q & 2, 2 => q & 1, _ => q }
+            if from != q { j.shift.refs[list * 4 + q] = j.shift.refs[list * 4 + from]; continue }
+            if uses[q] & bit == 0 { continue }
+            let r: u64 = 0
+            if count > 1 && !(shape == 3 && !both && !arithmetic && kind == 4) {
+                r = if arithmetic { ref_odds(mut j, list, q) } else if count == 2 { if j.bits.bit(j.data) { 0 } else { 1 } } else { j.bits.number(j.data).to_u64() }
+                if r >= count { return false }
+            }
+            j.shift.refs[list * 4 + q] = r.to_i8()
+            // The other parts of it are asked about before they're reached.
+            if shape == 0 || shape == 1 { j.shift.refs[list * 4 + q + 1] = r.to_i8() }
+        }
+        for q in 0..4u64 {
+            let r: i8 = j.shift.refs[list * 4 + q]
+            if direct >> q.to_u8() & 1 == 0 { j.shift.pics[list * 4 + q] = if r < 0 { -1 } else { which_picture(j, list, r.to_u64()) } }
+        }
+    }
+    for list in 0..(if both { 2u64 } else { 1 }) {
+        for q in 0..4u64 {
+            let x: u64 = (q & 1) * 2
+            let y: u64 = (q >> 1) * 2
+            let r: i8 = j.shift.refs[list * 4 + q]
+            if direct >> q.to_u8() & 1 == 1 {
+                for b in y..y + 2 { for a in x..x + 2 { let v: Vector = j.shift.moves[list * 16 + b * 4 + a]; settle_move(mut j, list, a, b, 1, 1, v, r) } }
+                continue
+            }
+            match shape {
+                0 => { if q == 0 { read_move(mut j, arithmetic, list, 0, 0, 4, 4, r, ANY) } },
+                1 => { if q & 1 == 0 { read_move(mut j, arithmetic, list, 0, y, 4, 2, r, if q == 0 { FROM_UP } else { FROM_LEFT }) } },
+                2 => { if q < 2 { read_move(mut j, arithmetic, list, x, 0, 2, 4, r, if q == 0 { FROM_LEFT } else { FROM_RIGHT }) } },
+                _ => {
+                    let w: u64 = if cuts[q] & 2 != 0 { 1 } else { 2 }
+                    let h: u64 = if cuts[q] & 1 != 0 { 1 } else { 2 }
+                    let b: u64 = 0
+                    while b < 2 { let a: u64 = 0; while a < 2 { read_move(mut j, arithmetic, list, x + a, y + b, w, h, r, ANY); a += w }; b += h }
+                },
+            }
+        }
+    }
+    j.me.whole = shape == 0
+    if arithmetic { let s: Swing = j.swing; j.swings[j.at] = s }
+    true
+}
+
+/// One movement: the difference to what was to be expected.
+@overflow(wrap)
+priv fn read_move(mut j: Job, arithmetic: bool, list: u64, x: u64, y: u64, w: u64, h: u64, r: i8, way: u8) {
+    if r < 0 {
+        settle_move(mut j, list, x, y, w, h, STILL, -1)
+        if arithmetic { settle_swing(mut j, list, x, y, w, h, 0, 0) }
+        return
+    }
+    let v: Vector = expect(j, list, x, y, w, r, way)
+    if arithmetic {
+        let o: u64 = spot(list, x, y)
+        let a: i32 = move_odds(mut j, 40, j.near_x[o - 1].to_u32() + j.near_x[o - 8].to_u32())
+        let b: i32 = move_odds(mut j, 47, j.near_y[o - 1].to_u32() + j.near_y[o - 8].to_u32())
+        settle_swing(mut j, list, x, y, w, h, std.num.min(a.abs(), 128).to_u8(), std.num.min(b.abs(), 128).to_u8())
+        v = Vector { x: (v.x.to_i32() + a).to_i16(), y: (v.y.to_i32() + b).to_i16() }
+    } else {
+        let a: i32 = j.bits.signed(j.data)
+        let b: i32 = j.bits.signed(j.data)
+        v = Vector { x: (v.x.to_i32() + a).to_i16(), y: (v.y.to_i32() + b).to_i16() }
+    }
+    settle_move(mut j, list, x, y, w, h, v, r)
+}
+
+@inline(always) @overflow(wrap)
+priv fn settle_swing(mut j: Job, list: u64, x: u64, y: u64, w: u64, h: u64, dx: u8, dy: u8) {
+    for b in y..y + h {
+        for a in x..x + w {
+            let o: u64 = spot(list, a, b)
+            j.near_x[o] = dx
+            j.near_y[o] = dy
+            j.swing.x[list * 16 + b * 4 + a] = dx
+            j.swing.y[list * 16 + b * 4 + a] = dy
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn move_odds(mut j: Job, base: u64, around: u32) -> i32 {
+    if !j.pick(base + (if around > 32 { 2 } else if around > 2 { 1 } else { 0 })) { return 0 }
+    let x: i32 = 1
+    let c: u64 = base + 3
+    while x < 9 && j.pick(c) { if x < 4 { c += 1 }; x += 1 }
+    if x >= 9 {
+        let n: i32 = 3
+        while n < 16 && j.odds.toss(j.data) { x += 1 << n; n += 1 }
+        while n > 0 { n -= 1; if j.odds.toss(j.data) { x += 1 << n } }
+    }
+    if j.odds.toss(j.data) { -x } else { x }
+}
+
+@overflow(wrap)
+priv fn quarter_odds(mut j: Job) -> u32 {
+    if !j.pick(36) { return 0 }
+    if !j.pick(37) { return if j.pick(39) { 2 } else { 1 } }
+    let n: u32 = 3
+    if j.pick(38) {
+        if j.pick(39) { return if j.pick(39) { 12 } else { 11 } }
+        n = 7
+    }
+    if j.pick(39) { n += 2 }
+    if j.pick(39) { n += 1 }
+    n
+}
+
+@overflow(wrap)
+priv fn ref_odds(mut j: Job, list: u64, q: u64) -> u64 {
+    let c: u64 = 0
+    if q & 1 == 1 { if j.me.direct >> (q - 1).to_u8() & 1 == 0 && j.shift.refs[list * 4 + q - 1] > 0 { c += 1 } }
+    else if j.lefts[q] != NONE && far(j, j.lefts[q], list, (j.left_rows[q] >> 1) * 2 + 1) { c += 1 }
+    if q >= 2 { if j.me.direct >> (q - 2).to_u8() & 1 == 0 && j.shift.refs[list * 4 + q - 2] > 0 { c += 2 } }
+    else if j.up != NONE && far(j, j.up, list, q + 2) { c += 2 }
+    let r: u64 = 0
+    let c: u64 = c
+    while j.pick(54 + c) { r += 1; c = if c < 4 { 4 } else { 5 }; if r > 63 { return 99 } }
+    r
+}
+
+/// Whether a quarter of another block refers to anything but the first picture, and says so itself.
+@inline(always)
+priv fn far(j: Job, m: u64, list: u64, q: u64) -> bool {
+    if j.blocks[m].direct >> q.to_u8() & 1 == 1 { return false }
+    j.motion[m].refs[list * 4 + q].to_i32() > (if j.mixed && !j.field && j.blocks[m].field { 1 } else { 0i32 })
+}
+
+/// Where in another picture to look how things moved.
+@derive(Copy)
+priv struct Twin { at: u64 = 0, low: bool = false, there: bool = false }
+
+// How the other picture is laid out compared to this one.
+priv const SAME: u8 = 0
+priv const FRAME_TO_FIELD: u8 = 1
+priv const FIELD_TO_FRAME: u8 = 2
+
+/// How the same place moved in the first picture of the second list: by which reference, to which picture,
+/// how far, and in what units.
+@overflow(wrap)
+priv fn twin(j: Job, d: Decoder, x: u64, y: u64) -> (i8, i32, Vector, u8) {
+    let r: Ref = j.lists[32]
+    if r.at == SELF { return twin_in(j, j.now, x, y) }
+    twin_in(j, d.frames[r.at], x, y)
+}
+
+@overflow(wrap)
+priv fn twin_in(j: Job, f: Frame, x: u64, y: u64) -> (i8, i32, Vector, u8) {
+    let r: Ref = j.lists[32]
+    let across: u64 = j.across
+    let at: u64 = j.at
+    let half: u64 = y >> 1
+    let now: i32 = std.num.min(j.now.order[0], j.now.order[1])
+    let nearer_low: bool = (r.order[0] - now).abs() >= (r.order[1] - now).abs()
+    let low: bool = false
+    let m: u64 = at
+    let row: u64 = y
+    let way: u8 = SAME
+    if j.head.field > 0 {
+        if f.by_field { low = r.field == 2 }
+        else if !f.mixed { m = 2 * across * (at / across) + at % across + across * half; row = y * 2 % 4; way = FRAME_TO_FIELD }
+        else if 2 * at < f.motion.len() && !f.motion[2 * at].field { m = 2 * at + half; row = y * 2 % 4; way = FRAME_TO_FIELD }
+        else { m = 2 * at + (if j.head.field == 2 { 1 } else { 0 }) }
+    } else if !j.mixed {
+        if f.by_field { low = nearer_low; m = across * (at / (2 * across)) + at % across; row = 2 * (at / across % 2) + half; way = FIELD_TO_FRAME }
+    } else if f.by_field {
+        m = at / 2
+        if j.field { low = j.low } else { low = nearer_low; row = 2 * (at % 2) + half; way = FIELD_TO_FRAME }
+    } else if at < f.motion.len() {
+        let other: bool = f.motion[at].field
+        if !j.field && other { m = at / 2 * 2 + (if nearer_low { 1 } else { 0 }); row = 2 * (at % 2) + half; way = FIELD_TO_FRAME }
+        if j.field && !other { m = at / 2 * 2 + half; row = y * 2 % 4; way = FRAME_TO_FIELD }
+    }
+    let q: u64 = (row >> 1) * 2 + (x >> 1)
+    let i: u64 = row * 4 + x
+    if low {
+        if m >= f.motion_low.len() { return (-1, -1, STILL, way) }
+        if f.motion_low[m].refs[q] >= 0 { return (f.motion_low[m].refs[q], f.motion_low[m].pics[q], f.motion_low[m].moves[i], way) }
+        return (f.motion_low[m].refs[4 + q], f.motion_low[m].pics[4 + q], f.motion_low[m].moves[16 + i], way)
+    }
+    if m >= f.motion.len() { return (-1, -1, STILL, way) }
+    if f.motion[m].refs[q] >= 0 { return (f.motion[m].refs[q], f.motion[m].pics[q], f.motion[m].moves[i], way) }
+    (f.motion[m].refs[4 + q], f.motion[m].pics[4 + q], f.motion[m].moves[16 + i], way)
+}
+
+/// Works out how some quarters move that don't say.
+@overflow(wrap)
+priv fn direct(mut j: Job, d: Decoder, quarters: u8) {
+    let corners: bool = d.films[j.head.film].direct_8
+    if j.head.spatial { direct_spatial(mut j, d, quarters, corners) } else { direct_temporal(mut j, d, quarters, corners) }
+}
+
+@overflow(wrap)
+priv fn direct_spatial(mut j: Job, d: Decoder, quarters: u8, corners: bool) {
+    let refs: [i8; 2] = [-1; 2]
+    let moves: [Vector; 2] = [STILL; 2]
+    for list in 0..2u64 {
+        let o: u64 = spot(list, 0, 0)
+        let c: i8 = j.near_refs[o - 4]
+        if c == -2 { c = j.near_refs[o - 9] }
+        // The smallest that's not below 0, if there is one.
+        let least: u8 = std.num.min(j.near_refs[o - 1].to_u8(), std.num.min(j.near_refs[o - 8].to_u8(), c.to_u8()))
+        refs[list] = if least > 127 { -1 } else { least.to_i8() }
+        if refs[list] >= 0 { moves[list] = expect(j, list, 0, 0, 4, refs[list], ANY) }
+    }
+    let nothing: bool = refs[0] < 0 && refs[1] < 0
+    if nothing { refs = [0; 2] }
+    let pics: [i32; 2] = [if refs[0] < 0 { -1 } else { which_picture(j, 0, refs[0].to_u64()) }, if refs[1] < 0 { -1 } else { which_picture(j, 1, refs[1].to_u64()) }]
+    let near: bool = !nothing && !j.lists[32].long && (refs[0] == 0 || refs[1] == 0)
+    let same: bool = quarters == 15
+    for q in 0..4u64 {
+        if quarters >> q.to_u8() & 1 == 0 { continue }
+        for list in 0..2u64 { j.shift.refs[list * 4 + q] = refs[list]; j.shift.pics[list * 4 + q] = pics[list] }
+        let x: u64 = (q & 1) * 2
+        let y: u64 = (q >> 1) * 2
+        let zero: bool = false
+        for i in 0..4u64 {
+            let a: u64 = x + (i & 1)
+            let b: u64 = y + (i >> 1)
+            if near && (i == 0 || !corners) {
+                let (r, _, v, _) = twin(j, d, if corners { (q & 1) * 3 } else { a }, if corners { (q >> 1) * 3 } else { b })
+                zero = r == 0 && v.x >= -1 && v.x <= 1 && v.y >= -1 && v.y <= 1
+                if zero { same = false }
+            }
+            for list in 0..2u64 { j.shift.moves[list * 16 + b * 4 + a] = if refs[list] < 0 || refs[list] == 0 && zero { STILL } else { moves[list] } }
+        }
+    }
+    j.me.whole = same
+}
+
+@overflow(wrap)
+priv fn direct_temporal(mut j: Job, d: Decoder, quarters: u8, corners: bool) {
+    let turned: bool = j.mixed && j.field
+    let way: u64 = if turned { if j.low { 2 } else { 1 } } else { 0 }
+    let own: i32 = if turned { if j.low { 2 } else { 1 } } else { j.head.field.to_i32() }
+    let second: i32 = which_picture(j, 1, 0)
+    for q in 0..4u64 {
+        if quarters >> q.to_u8() & 1 == 0 { continue }
+        let x: u64 = (q & 1) * 2
+        let y: u64 = (q >> 1) * 2
+        let to: u64 = 0
+        for i in 0..4u64 {
+            let a: u64 = x + (i & 1)
+            let b: u64 = y + (i >> 1)
+            if i > 0 && corners { for list in 0..2u64 { j.shift.moves[list * 16 + b * 4 + a] = j.shift.moves[list * 16 + y * 4 + x] }; continue }
+            let (r, pic, v, units) = twin(j, d, if corners { (q & 1) * 3 } else { a }, if corners { (q >> 1) * 3 } else { b })
+            if i == 0 {
+                if r >= 0 {
+                    // The same picture, or the field of it that fits, in this slice's first list.
+                    let frame: bool = turned || units == FIELD_TO_FRAME
+                    let want: i32 = if units == FRAME_TO_FIELD { pic >> 2 << 2 | own } else { pic }
+                    for k in 0..j.head.refs[0] {
+                        let f: Ref = j.lists[k]
+                        if if frame { f.id == pic >> 2 } else { f.id * 4 + f.field.to_i32() == want } { to = k; break }
+                    }
+                    if turned { to = to * 2 + (if units == SAME && pic & 3 != own { 1 } else { 0 }) }
+                }
+                j.shift.refs[q] = to.to_i8()
+                j.shift.refs[4 + q] = 0
+                j.shift.pics[q] = which_picture(j, 0, to)
+                j.shift.pics[4 + q] = second
+            }
+            let m: Vector = if r < 0 { STILL } else { v }
+            if units == FRAME_TO_FIELD { m.y = m.y / 2 }
+            if units == FIELD_TO_FRAME { m.y = m.y * 2 }
+            let f: i32 = j.parts[way * 32 + to]
+            let first: Vector = m
+            if f != APART { first = Vector { x: ((f * m.x.to_i32() + 128) >> 8).to_i16(), y: ((f * m.y.to_i32() + 128) >> 8).to_i16() } }
+            j.shift.moves[b * 4 + a] = first
+            j.shift.moves[16 + b * 4 + a] = if f == APART { STILL } else { Vector { x: first.x - m.x, y: first.y - m.y } }
+        }
+    }
+    j.me.whole = false
+}

@@ -1,0 +1,160 @@
+namespace bloodamp
+
+/// Seven pictures of a moving ball, 48 by 34 and ten a second, that GStreamer made with libvpx.
+priv fn tiny_film() -> Vec<u8> {
+    let d: Vec<u8> = []
+    for row in [
+        "1a45dfa301000000000000104282857765626d0042878104428581021853806701000000000005af114d9b74010000000000008c4dbb010000000000",
+        "001253ab841549a96653ac8800000000000000984dbb010000000000001253ab841654ae6b53ac880000000000000106ec9a010000000000001253ab",
+        "841043a77053ac88ffffffffffffffff4dbb010000000000001253ab841c53bb6b53ac88000000000000056aec9a010000000000001253ab841254c3",
+        "6753ac88ffffffffffffffff1549a96601000000000000622ad7b1830f42404489884085e000000000004d80a64753747265616d6572206d6174726f",
+        "736b616d75782076657273696f6e20312e32362e3131005741994753747265616d6572204d6174726f736b61206d75786572004461880b6071c29873",
+        "10301654ae6b0100000000000067ae010000000000005ed7810183810173c5889e9a8585cf50833f23e3838405f5e100536e86566964656f00e00100",
+        "00000000002bb08130ba81229a810255b0010000000000001855b9810155b1810655ba810655bb810655b7810255b881028686565f565038001f43b6",
+        "7501000000000003e5e78100a34116810000801006009d012a300022000247088585889984880c82032d6fc724e78b07e19f9b05f5f9be364e267e23",
+        "d6da1016499a0c80b55f29dd47eaf91000fef90b0d57eb1fc7fb03d8fb5a7fb78fd1555cf6b47f5f5d9144f4b9b53d5fbb6e2c7e68afacaa9969e651",
+        "5265972d875c92c9d6721fb5cf994ef3c1897a09651bfb95cc225bcd4ec77bc6bf696babfb6ef0e048d51d3a7363adc5a3d8e7479bfe7a08a0345f5e",
+        "dadf7ff5305444125eee0bd338847f0f43858810ee7eaae75117e77d07caf274ed476945f4c947cd9854b491449b02652a0ab929773f567ddf2dfe3f",
+        "d81ec7da675b1f4d8a67e6caac73a7fd5af9e97a828c8d4740fcf78e2f61fe4afc686dfb9ea9f87d9568aa35bebd049c304240f200a3d38100640091",
+        "0200091064001807f5743fdf510a54bb9d1801231d00c981a93b8fde9892f7feb7bd7b988bbf8f95328e8d819db85fac4efaaaa9f90b9f0e1e3d63b9",
+        "30fd2cf56fd3104c04ca9b1e170bf1d1a970a3bf8100c800f101001510640018001d802ff400a03b92e8ccffd70fd9cca817e332270186213bc7c3ba",
+        "ed073bc909c64c8cf6180c4e7fe42f24b9b2ded33fe000a3cf81012c00510200341064001e813d0f00f8a1979a0561dc9740fb3f534f7917d1a991fe",
+        "efa254b394ad1f8189a3bfefb9ca02fe8a71395188692b47a16ef388ff17f6a3525d3159504b041b019c5100a3412381019080f006009d012a300022",
+        "000b47088585889984880c82032d7feef1f840ff5596669f11fe03f182cda95467271333a9ff6c730d7a6c6bf9e49e3882d4a894f1f7d350fef90b0d",
+        "57eb12505264f1593fc5bf8b533f8941fce026dab3ec71eeca39d8dd5dfeef172988adda55ff8d96af2aebba5e4abc5a13d9163607d3262d757d440a",
+        "fa31dbaa61be81a577f17183afc4aff1538c6726ff174aba350adb9883af93567b8f3cba8e5629edbc0ed3c7cff5d7fc0a5d0cca2feb119996d47666",
+        "4d9b3a51fd89ae9342b34376c4aa8b6b9294016f51255316c6059168a6282c9499962c99bb007ac49414993c531931ba35d0013863b77ead69922ffe",
+        "a80bba8bfea094754e0e735af994a62a876a3045ede128c932e2971a477161196067b8d18000a3dc8101f400110300381064001809baf72059d88ab6",
+        "d661a559f782003486b448c8b1310d18aadbe7ab91327f9b70074feacf7019252caf197671792714e5b36416c8d8a9f06064d89951bbbb86e344ea03",
+        "5667400bc50ec071e6a12380a3dc81025800310200231064001a703c040114cecc00713f17206f5e8d2d554846fa306af3678f86cdd2a1581fac3ca4",
+        "e9bae4d8ea8e7e93aed80987b7061d42558a0993aa1468fc4558109704d50f7741f8ef696988bb0d8ace7b37c8001c53bb6b0100000000000039bb01",
+        "00000000000013b38100b70100000000000007f78101f1820179bb0100000000000014b3820190b70100000000000007f78101f1820179",
+    ] { let _ = d.push_hex_decoded(row) ?? 0 }
+    d
+}
+
+/// One number for many, which changes if any of them does.
+priv fn sum(mut h: u64, d: [u8]) { for b in d { h = (h ^ b.to_u64()).wrapping_mul(0x100_0000_01b3) } }
+
+test "a film's pictures come out as libvpx makes them" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.webm", tiny_film())?
+        let r: bloodamp.webm.Reader = bloodamp.webm.open("/a.webm")?
+        assert r.kind == "WebM" && r.tracks.len() == 1 && r.tracks[0].codec == "V_VP8"
+        let v: bloodamp.vp8.Decoder = bloodamp.vp8.decoder()
+        let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+        let d: Vec<u8> = []
+        let h: u64 = 0xcbf2_9ce4_8422_2325
+        let n: u64 = 0
+        while r.next(r.tracks[0].number, mut d) is .Some(t) {
+            assert t / 1_000_000 == n * 100
+            assert v.decode(d)
+            v.picture(mut p)
+            assert p.w == 48 && p.h == 34 && p.u.len() == 24 * 17
+            sum(mut h, p.y)
+            sum(mut h, p.u)
+            sum(mut h, p.v)
+            n += 1
+        }
+        assert n == 7
+        assert h == 0xa5b2_d802_7e5d_d2bc
+    }
+}
+
+test "a film can be read from the middle, and when it's cut short" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.webm", tiny_film())?
+        std.sys.Fs.write("/b.webm", tiny_film()[0..900].to_vec())?
+        let r: bloodamp.webm.Reader = bloodamp.webm.open("/a.webm")?
+        let d: Vec<u8> = []
+        r.seek(650_000_000)
+        assert (r.next(1, mut d) ?? 999_000_000) <= 650_000_000
+        let cut: bloodamp.webm.Reader = bloodamp.webm.open("/b.webm")?
+        let n: u64 = 0
+        while cut.next(0, mut d) is .Some(_) { n += 1 }
+        assert n > 0 && n < 7
+    }
+}
+
+test "without sound, a film is silent for as long as it lasts" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.webm", tiny_film())?
+        let s: bloodamp.song.Song = bloodamp.song.open("/a.webm", tiny_film())?
+        assert s.shape().is_some()
+        let all: Vec<f32> = []
+        while s.next(mut all) > 0 {}
+        assert all.len() == s.info.frames * 2 && s.info.frames >= 48000 * 6 / 10
+        for x in all { assert x == 0.0 }
+    }
+}
+
+test "sound in a film says what isn't supported" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = tiny_film()
+        // The codec's name, with another number.
+        for i in 0..d.len() - 5 { if d[i..i + 5].eq(b"V_VP8") { d[i + 4] = '9' } }
+        std.sys.Fs.write("/a.webm", d)?
+        let why: str = try { let _ = bloodamp.film.open("/a.webm")?; "" } catch { bloodamp.pcm.Error { why } => why }
+        assert why == "it holds VP9, which Bloodamp can't play yet"
+    }
+}
+
+priv fn still(turn: u64, ms: u64) -> bloodamp.reel.News { .Picture { s: bloodamp.reel.Still { turn, at: ms * 1_000_000 } } }
+
+test "pictures wait for their time, and late ones are left out" {
+    let s: bloodamp.show.Show = bloodamp.show.new()
+    s.open(0, "a", .Some(bloodamp.film.Shape { w: 4, h: 4 }), 0)
+    // Room for a few pictures, and what to open.
+    assert s.asks.len() == bloodamp.reel.PICTURES + 1 && s.waiting
+    // The first goes on at once, even before its time.
+    s.hear(still(1, 40))
+    s.tick(0)
+    assert s.fresh && !s.waiting && s.now.at == 40_000_000
+    s.fresh = false
+    for ms in [80u64, 120, 160] { s.hear(still(1, ms)) }
+    s.tick(79_000_000)
+    assert !s.fresh && (s.next_in(79_000_000) ?? 0) == 1_000_000
+    s.asks.clear()
+    s.tick(130_000_000)
+    assert s.fresh && s.now.at == 120_000_000
+    // The one that was on and the one that was too late go back.
+    assert s.asks.len() == 2
+    // What was asked for before a jump is no use after it.
+    s.jump(5_000_000_000)
+    s.hear(still(1, 200))
+    s.tick(5_000_000_000)
+    assert s.waiting && s.now.at == 120_000_000
+    s.hear(still(2, 4990))
+    s.tick(5_000_000_000)
+    assert !s.waiting && s.now.at == 4_990_000_000
+    // Far behind with nothing to show, it asks to go faster, but not all the time.
+    s.asks.clear()
+    s.tick(6_000_000_000)
+    s.tick(6_100_000_000)
+    assert s.asks.len() == 1 && s.asks[0] is .Hurry { .. }
+}
+
+test "a picture keeps its shape in any window" {
+    let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 720, h: 576, wide: 1024.0, high: 576.0 }
+    assert bloodamp.paint.fit(f, bloodamp.paint.Box { w: 1024, h: 1024 }) == bloodamp.paint.Box { y: 224, w: 1024, h: 576 }
+    assert bloodamp.paint.fit(f, bloodamp.paint.Box { x: 10, w: 2048, h: 288 }) == bloodamp.paint.Box { x: 10 + 768, w: 512, h: 288 }
+}
+
+test "white, black and red look like it at any size" {
+    provide { std.tasks.PoolTasks } {
+        let a: bloodamp.paint.Painter = bloodamp.paint.painter()
+        let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+        c.resize(40, 40)
+        let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 33, h: 21, wide: 33.0, high: 21.0 }
+        for t in [(235u8, 128u8, 128u8, 0xffffffu32), (16, 128, 128, 0), (81, 90, 240, 0xff0000)] {
+            let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: 33, h: 21, y: std.Vec.filled(33 * 21, t.0), u: std.Vec.filled(17 * 11, t.1), v: std.Vec.filled(17 * 11, t.2) }
+            for size in [1u64, 5, 16, 33, 40] {
+                a.paint(mut c, p, f, bloodamp.paint.Box { w: size, h: size })
+                for shift in [0u32, 8, 16] {
+                    let got: i32 = (c.px[(size - 1) * 41] >> shift & 255).to_i32()
+                    assert (got - (t.3 >> shift & 255).to_i32()).abs() <= 2
+                }
+            }
+        }
+    }
+}

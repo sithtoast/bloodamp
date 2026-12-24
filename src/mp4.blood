@@ -1,0 +1,581 @@
+/// MP4 files, and QuickTime's, which they come from.
+///
+/// These say in one place where everything is: each packet of each track, how long it lasts, and which
+/// pictures need no others. Some are cut into pieces that each say so for themselves.
+namespace bloodamp.mp4
+
+/// How much is read at a time, and the most that the description of a film can take.
+priv const PIECE: u64 = 1_048_576
+priv const MOST: u64 = 268_435_456
+/// The most packets of a track: more than a day of sound.
+priv const PACKETS: u64 = 10_000_000
+
+/// A packet: where it is, when it's decoded, how much later it's shown, both by the track's own clock, and
+/// whether it needs no others.
+@derive(Copy)
+priv struct Packet { at: u64, size: u32, shift: i32, time: i64, key: bool }
+
+/// What's known of a track besides what everyone needs.
+priv struct List {
+    scale: u64 = 1,
+    packets: Vec<Packet> = [],
+    next: u64 = 0,
+    /// Where on its own clock the film starts, how much later than others that is, and where it ends.
+    skip: i64 = 0,
+    lead: i64 = 0,
+    end: Option<i64> = .None,
+    /// Where its next piece starts, and what holds for packets that don't say.
+    clock: i64 = 0,
+    lasts: u32 = 0,
+    size: u32 = 0,
+    flags: u32 = 0,
+}
+
+pub struct Reader {
+    pub path: str,
+    pub size: u64 = 0,
+    pub kind: str = "MP4",
+    pub tracks: Vec<bloodamp.webm.Track> = [],
+    /// In billionths of a second, or 0 if the file doesn't say.
+    pub length: u64 = 0,
+    pub title: str = "",
+    pub artist: str = "",
+    /// Whether the last packet needs no others.
+    pub key: bool = false,
+    priv lists: Vec<List> = [],
+    /// Ticks to a second.
+    priv scale: u64 = 1000,
+    /// What a music shop's file says about silence at its start, and how long it really is, in frames.
+    priv silence: u64 = 0,
+    priv frames: u64 = 0,
+    /// A piece of the file, where in the file it starts, and how much to read at once.
+    priv data: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv from: u64 = 0,
+    priv piece: u64 = 65536,
+}
+
+/// Something in the file: what it is, and where its contents start and end.
+@derive(Copy)
+priv struct Part { id: u32, from: u64, to: u64 }
+
+priv const FTYP: u32 = 0x66747970
+priv const MOOV: u32 = 0x6d6f6f76
+priv const MOOF: u32 = 0x6d6f6f66
+priv const TRAK: u32 = 0x7472616b
+priv const TRAF: u32 = 0x74726166
+priv const UDTA: u32 = 0x75647461
+priv const META: u32 = 0x6d657461
+priv const ILST: u32 = 0x696c7374
+priv const DATA: u32 = 0x64617461
+priv const ESDS: u32 = 0x65736473
+
+pub fn is_mp4(d: [u8]) -> bool {
+    if d.len() < 12 { return false }
+    // Older ones start right away with the film or its description.
+    match std.bytes.load_u32_be(d, 4) { FTYP | MOOV => true, 0x6d646174 | 0x77696465 | 0x736b6970 | 0x66726565 => std.bytes.load_u32_be(d, 0) >= 8 || std.bytes.load_u32_be(d, 0) == 1, _ => false }
+}
+
+/// The next thing in `d`, and moves on past it.
+@overflow(wrap)
+priv fn child(d: [u8], mut at: u64) -> Option<Part> {
+    if at + 8 > d.len() { return .None }
+    let size: u64 = std.bytes.load_u32_be(d, at).to_u64()
+    let id: u32 = std.bytes.load_u32_be(d, at + 4)
+    let from: u64 = at + 8
+    if size == 1 { if at + 16 > d.len() { return .None }; size = std.bytes.load_u64_be(d, at + 8); from += 8 }
+    if size == 0 { size = d.len() - at }
+    if size < from - at { return .None }
+    let to: u64 = if size > d.len() - at { d.len() } else { at + size }
+    if from > to { return .None }
+    at = to
+    .Some(Part { id, from, to })
+}
+
+/// Makes sure that `n` bytes from `at` on are in memory. False if the file ends before that.
+priv fn Reader.have(mut r: Reader, at: u64, n: u64) -> bool needs { std.sys.Fs } {
+    if n > MOST || at > r.size || n > r.size - at { return false }
+    if at >= r.from && at + n <= r.from + r.data.len() { return true }
+    r.data.clear()
+    r.from = at
+    let path: str = r.path.clone()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while r.data.len() < n { if std.sys.Fs.read_at(fd, at + r.data.len(), std.num.max(n - r.data.len(), r.piece), mut r.data)? == 0 { break } }
+    } catch { std.sys.IoError { .. } => () }
+    r.data.len() >= n
+}
+
+priv fn Reader.contents(mut r: Reader, from: u64, to: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if !r.have(from, to - from) { return [] }
+    r.data.view_range(from - r.from, to - r.from).to_vec()
+}
+
+/// Opens a file and learns what's in it.
+pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    let r: Reader = Reader { path: path.clone() }
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        r.size = std.sys.Fs.size(fd)?
+    } catch { std.sys.IoError { .. } => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    let at: u64 = 0
+    let known: bool = false
+    while at + 8 <= r.size {
+        if !r.have(at, std.num.min(16, r.size - at)) { break }
+        let o: u64 = at - r.from
+        let size: u64 = std.bytes.load_u32_be(r.data, o).to_u64()
+        let id: u32 = std.bytes.load_u32_be(r.data, o + 4)
+        let from: u64 = at + 8
+        if size == 1 && r.size - at >= 16 { size = std.bytes.load_u64_be(r.data, o + 8); from += 8 }
+        if size == 0 || size > r.size - at { size = r.size - at }
+        if size < from - at { break }
+        let to: u64 = at + size
+        if id == FTYP {
+            let d: Vec<u8> = r.contents(from, std.num.min(to, from + 4))
+            if d.len() == 4 { r.kind = match std.bytes.load_u32_be(d, 0) { 0x71742020 => "QuickTime", 0x4d344120 | 0x4d344220 => "M4A", _ => "MP4" } }
+        }
+        if id == MOOV && !known { known = true; let d: Vec<u8> = r.contents(from, to); r.learn(d) }
+        if id == MOOF && known { let d: Vec<u8> = r.contents(from, to); r.learn_piece(d, at) }
+        at = to
+    }
+    if !known || r.tracks.is_empty() { fail bloodamp.pcm.Error { why: if known { "it has no pictures or sound in it" } else { "it's an MP4 file without its index, so it was probably never finished" } } }
+    r.piece = PIECE
+    for i in 0..r.lists.len() {
+        // A music shop's own way to say what's to be left out, if the usual one isn't used.
+        if r.frames > 0 && r.tracks[i].kind == 2 && r.lists[i].skip == 0 && r.tracks[i].rate > 0.0 {
+            let per: f64 = r.lists[i].scale.to_f64() / r.tracks[i].rate
+            r.lists[i].skip = (r.silence.to_f64() * per).to_i64()
+            r.lists[i].end = .Some(((r.silence + r.frames).to_f64() * per).to_i64())
+        }
+        if r.lists[i].packets.is_empty() { continue }
+        let last: Packet = r.lists[i].packets[r.lists[i].packets.len() - 1]
+        let end: i64 = r.lists[i].end ?? (last.time + std.num.max(last.shift, 0).to_i64() + r.lists[i].lasts.to_i64())
+        r.length = std.num.max(r.length, std.num.max(when(r.lists[i], end), 0).to_u64())
+    }
+    r
+}
+
+/// A moment on a track's own clock in billionths of a second from the start of the film.
+@overflow(wrap)
+priv fn when(l: List, t: i64) -> i64 { ns(t - l.skip, l.scale) + l.lead }
+
+@overflow(wrap)
+priv fn ns(t: i64, scale: u64) -> i64 { let s: i64 = scale.to_i64(); t / s * 1_000_000_000 + t % s * 1_000_000_000 / s }
+
+/// Takes in the description of the film.
+priv fn Reader.learn(mut r: Reader, d: [u8]) {
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        // The film's clock is needed to make sense of its tracks.
+        if p.id == 0x6d766864 { r.scale = clock(e) }
+        continue(at)
+    }
+    let defaults: Vec<(u32, [u32; 3])> = []
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        if p.id == TRAK && r.tracks.len() < 64 { r.learn_track(e) }
+        if p.id == UDTA { r.learn_tags(e, 0) }
+        if p.id == META { r.learn_tags(d[p.from..p.to], 1) }
+        if p.id == 0x6d766578 {
+            loop (at: u64 = 0) {
+                let .Some(q) = child(e, mut at) else { break }
+                if q.id == 0x74726578 && q.to - q.from >= 24 { defaults.push((word(e, q.from + 4), [word(e, q.from + 12), word(e, q.from + 16), word(e, q.from + 20)])) }
+                continue(at)
+            }
+        }
+        continue(at)
+    }
+    for (number, x) in defaults {
+        for i in 0..r.tracks.len() { if r.tracks[i].number == number.to_u64() { r.lists[i].lasts = x[0]; r.lists[i].size = x[1]; r.lists[i].flags = x[2] } }
+    }
+}
+
+priv fn word(d: [u8], at: u64) -> u32 { if at + 4 <= d.len() { std.bytes.load_u32_be(d, at) } else { 0 } }
+
+/// How many ticks to a second, from a header of the film or of a track.
+priv fn clock(d: [u8]) -> u64 { std.num.max(word(d, if !d.is_empty() && d[0] == 1 { 20 } else { 12 }), 1).to_u64() }
+
+/// The parts of a track that say where its packets are.
+priv struct Tables { lasts: [u8], shifts: [u8], chunks: [u8], sizes: [u8], small: [u8], places: [u8], far: [u8], keys: [u8], keyed: bool }
+
+@overflow(wrap)
+priv fn Reader.learn_track(mut r: Reader, d: [u8]) {
+    let t: bloodamp.webm.Track = bloodamp.webm.Track {}
+    let l: List = List {}
+    let packets: Vec<Packet> = []
+    let edits: [u8] = d[0..0]
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        match p.id {
+            0x746b6864 => {
+                let long: bool = !e.is_empty() && e[0] == 1
+                t.number = word(e, if long { 20 } else { 12 }).to_u64()
+                let m: u64 = if long { 52 } else { 40 }
+                t.turned = turned(word(e, m), word(e, m + 4), word(e, m + 12), word(e, m + 16))
+                t.show_w = (word(e, m + 36) >> 16).to_u64()
+                t.show_h = (word(e, m + 40) >> 16).to_u64()
+            },
+            0x65647473 => { let k: u64 = 0; if child(e, mut k) is .Some(q) { if q.id == 0x656c7374 { edits = e[q.from..q.to] } } },
+            0x6d646961 => loop (at: u64 = 0) {
+                let .Some(q) = child(e, mut at) else { break }
+                let f: [u8] = e[q.from..q.to]
+                match q.id {
+                    0x6d646864 => l.scale = clock(f),
+                    0x68646c72 => if t.kind == 0 { t.kind = match word(f, 8) { 0x76696465 => 1, 0x736f756e => 2, _ => 9 } },
+                    0x6d696e66 => loop (at: u64 = 0) {
+                        let .Some(q) = child(f, mut at) else { break }
+                        if q.id == 0x7374626c { let g: [u8] = f[q.from..q.to]; learn_list(g, mut t, mut l, mut packets, r.size) }
+                        continue(at)
+                    },
+                    _ => (),
+                }
+                continue(at)
+            },
+            _ => (),
+        }
+        continue(at)
+    }
+    if t.kind > 2 || t.kind == 0 || t.codec.is_empty() { return }
+    l.packets = packets
+    learn_edits(edits, mut l, r.scale)
+    r.tracks.push(t)
+    r.lists.push(l)
+}
+
+/// How far to turn the pictures, in quarters to the right. Phones don't turn them but only say so.
+priv fn turned(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let one: u32 = 0x10000
+    let less: u32 = 0xffff_0000
+    if a == 0 && b == one && c == less && d == 0 { 1 } else if a == less && d == less && b == 0 && c == 0 { 2 } else if a == 0 && b == less && c == one && d == 0 { 3 } else { 0 }
+}
+
+/// Where on its own clock a track starts and ends. Only its first stretch is taken into account.
+@overflow(wrap)
+priv fn learn_edits(d: [u8], mut l: List, scale: u64) {
+    if d.len() < 8 { return }
+    let long: bool = d[0] == 1
+    let each: u64 = if long { 20 } else { 12 }
+    let count: u64 = std.num.min(word(d, 4).to_u64(), (d.len() - 8) / each)
+    let real: u64 = 0
+    for i in 0..count {
+        let o: u64 = 8 + i * each
+        let lasts: u64 = if long { std.bytes.load_u64_be(d, o) } else { word(d, o).to_u64() }
+        let from: i64 = if long { std.bytes.load_i64_be(d, o + 8) } else { std.bytes.load_i32_be(d, o + 4).to_i64() }
+        if lasts > 0xffff_ffff_ffff || from > 0xffff_ffff_ffff { return }
+        if from < 0 { if real == 0 { l.lead += ns(lasts.to_i64(), scale) }; continue }
+        real += 1
+        if real > 1 { l.end = .None; return }
+        l.skip = from
+        if lasts > 0 { l.end = .Some(from + (lasts.to_f64() * l.scale.to_f64() / scale.to_f64() + 0.5).to_i64()) }
+    }
+}
+
+/// Lists all the packets of a track.
+@overflow(wrap)
+priv fn learn_list(d: [u8], mut t: bloodamp.webm.Track, mut l: List, mut out: Vec<Packet>, size: u64) {
+    let no: [u8] = d[0..0]
+    let s: Tables = Tables { lasts: no, shifts: no, chunks: no, sizes: no, small: no, places: no, far: no, keys: no, keyed: false }
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        match p.id {
+            0x73747364 => learn_codec(e, mut t),
+            0x73747473 => s.lasts = e,
+            0x63747473 => s.shifts = e,
+            0x73747363 => s.chunks = e,
+            0x7374737a => s.sizes = e,
+            0x73747a32 => s.small = e,
+            0x7374636f => s.places = e,
+            0x636f3634 => s.far = e,
+            0x73747373 => { s.keys = e; s.keyed = true },
+            _ => (),
+        }
+        continue(at)
+    }
+    if t.kind > 2 { return }
+    let count: u64 = std.num.min(word(if s.small.is_empty() { s.sizes } else { s.small }, 8).to_u64(), PACKETS)
+    let same: u32 = if s.small.is_empty() { word(s.sizes, 4) } else { 0 }
+    let bits: u32 = word(s.small, 4) & 255
+    let wide: bool = s.places.is_empty()
+    let places: u64 = word(if wide { s.far } else { s.places }, 4).to_u64()
+    let groups: u64 = word(s.chunks, 4).to_u64()
+    // Where each table has got to, and how much longer its current line holds.
+    let group: u64 = 0
+    let chunk: u64 = 0
+    let left: u64 = 0
+    let at: u64 = 0
+    let time: i64 = 0
+    let (a, long, lasts) = (0u64, 0u64, 0u32)
+    let (b, more, shift) = (0u64, 0u64, 0i32)
+    let k: u64 = 0
+    for i in 0..count {
+        while left == 0 {
+            if chunk >= places || group >= groups { return }
+            while group + 1 < groups && word(s.chunks, 8 + (group + 1) * 12).to_u64() <= chunk + 1 { group += 1 }
+            left = word(s.chunks, 8 + group * 12 + 4).to_u64()
+            let o: u64 = 8 + chunk * (if wide { 8 } else { 4 })
+            if o + (if wide { 8 } else { 4 }) > (if wide { s.far.len() } else { s.places.len() }) { return }
+            at = if wide { std.bytes.load_u64_be(s.far, o) } else { word(s.places, o).to_u64() }
+            chunk += 1
+        }
+        left -= 1
+        let n: u32 = if same > 0 { same } else if s.small.is_empty() { word(s.sizes, 12 + i * 4) }
+            else if bits == 16 { if 14 + i * 2 <= s.small.len() { std.bytes.load_u16_be(s.small, 12 + i * 2).to_u32() } else { 0 } }
+            else if bits == 8 { if 12 + i < s.small.len() { s.small[12 + i].to_u32() } else { 0 } }
+            else if 12 + i / 2 < s.small.len() { (s.small[12 + i / 2] >> (if i & 1 == 0 { 4 } else { 0u8 }) & 15).to_u32() } else { 0 }
+        while long == 0 { if 16 + a * 8 > s.lasts.len() { long = 0xffff_ffff_ffff; break }; long = word(s.lasts, 8 + a * 8).to_u64(); lasts = word(s.lasts, 12 + a * 8); a += 1 }
+        while more == 0 { if 16 + b * 8 > s.shifts.len() { more = 0xffff_ffff_ffff; shift = 0; break }; more = word(s.shifts, 8 + b * 8).to_u64(); shift = std.bytes.load_i32_be(s.shifts, 12 + b * 8); b += 1 }
+        let key: bool = !s.keyed
+        if s.keyed { while word(s.keys, 8 + k * 4).to_u64() < i + 1 && 12 + k * 4 < s.keys.len() { k += 1 }; key = word(s.keys, 8 + k * 4).to_u64() == i + 1 }
+        if at > size || n.to_u64() > size - at { return }
+        out.push(Packet { at, size: n, shift, time, key })
+        at += n.to_u64()
+        time += lasts.to_i64()
+        long -= 1
+        more -= 1
+        l.lasts = lasts
+        l.clock = time
+    }
+}
+
+/// Which codec a track uses, and what its decoder needs to know.
+@overflow(wrap)
+priv fn learn_codec(d: [u8], mut t: bloodamp.webm.Track) {
+    if d.len() < 8 { return }
+    let k: u64 = 8
+    let .Some(p) = child(d, mut k) else { return }
+    let e: [u8] = d[p.from..p.to]
+    t.codec = match p.id {
+        0x61766331 | 0x61766333 => "V_MPEG4/ISO/AVC", 0x68766331 | 0x68657631 => "V_MPEGH/ISO/HEVC", 0x61763031 => "V_AV1", 0x76703038 => "V_VP8",
+        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 | 0x65632d33 => "A_AC3", 0x2e6d7033 => "A_MPEG/L3",
+        0x616c6163 => "ALAC", 0x6d703476 => "MPEG-4 video", 0x656e6376 | 0x656e6361 => "locked",
+        _ => bloodamp.tags.clean(std.text.from_utf8_lossy(d[p.from - 4..p.from])),
+    }
+    if t.codec == "locked" { t.codec = if t.kind == 1 { "locked pictures" } else { "locked sound" }; t.packed = true }
+    let inside: u64 = 78
+    if t.kind == 1 {
+        if e.len() < 78 { return }
+        t.w = std.bytes.load_u16_be(e, 24).to_u64()
+        t.h = std.bytes.load_u16_be(e, 26).to_u64()
+    } else {
+        if e.len() < 28 { return }
+        t.channels = std.bytes.load_u16_be(e, 16).to_u64()
+        t.rate = (word(e, 24) >> 16).to_f64()
+        inside = match std.bytes.load_u16_be(e, 8) { 1 => 44, 2 => 64, _ => 28 }
+    }
+    if inside < e.len() { learn_setup(e[inside..], mut t, 0) }
+}
+
+priv fn learn_setup(d: [u8], mut t: bloodamp.webm.Track, deep: u64) {
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        match p.id {
+            0x61766343 => t.setup = e.to_vec(),
+            ESDS => learn_sound(e, mut t),
+            0x77617665 => if deep < 4 { learn_setup(e, mut t, deep + 1) },
+            0x636f6c72 => if e.len() >= 10 && (word(e, 0) == 0x6e636c78 || word(e, 0) == 0x6e636c63) {
+                t.matrix = std.bytes.load_u16_be(e, 8).to_u64()
+                t.full = e.len() > 10 && word(e, 0) == 0x6e636c78 && e[10] >= 128
+            },
+            _ => (),
+        }
+        continue(at)
+    }
+}
+
+/// What the sound is, in the way that MPEG-4 describes everything: things in things, each with its size.
+priv fn learn_sound(d: [u8], mut t: bloodamp.webm.Track) {
+    let at: u64 = 4
+    while at < d.len() {
+        let what: u8 = d[at]
+        at += 1
+        let n: u64 = 0
+        for _ in 0..4u64 { if at >= d.len() { return }; let x: u8 = d[at]; at += 1; n = n << 7 | (x & 127).to_u64(); if x < 128 { break } }
+        if what == 3 {
+            if at + 3 > d.len() { return }
+            let flags: u8 = d[at + 2]
+            at += 3 + (if flags & 128 != 0 { 2 } else { 0 })
+            if flags & 64 != 0 { if at >= d.len() { return }; at += 1 + d[at].to_u64() }
+            if flags & 32 != 0 { at += 2 }
+        } else if what == 4 {
+            if at + 13 > d.len() { return }
+            match d[at] { 0x40 | 0x66 | 0x67 | 0x68 => (), 0x69 | 0x6b => t.codec = "A_MPEG/L3", 0xa5 | 0xa6 => t.codec = "A_AC3", 0xa9 => t.codec = "A_DTS", 0xad => t.codec = "A_OPUS", 0xdd => t.codec = "A_VORBIS", _ => t.codec = "unknown sound" }
+            at += 13
+        } else if what == 5 {
+            t.setup = d[at..std.num.min(at + n, d.len())].to_vec()
+            return
+        } else { at += n }
+    }
+}
+
+/// What the film is called and who it's by.
+priv fn Reader.learn_tags(mut r: Reader, d: [u8], deep: u64) {
+    if deep > 2 { return }
+    // Some have four bytes more before what they hold, and some don't.
+    let first: u64 = if deep == 1 && d.len() >= 8 && word(d, 4) != 0x68646c72 { 4 } else { 0 }
+    loop (at: u64 = first) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        if deep == 0 && p.id == META { r.learn_tags(e, 1) }
+        if deep == 1 && p.id == ILST { r.learn_tags(e, 2) }
+        if deep == 2 {
+            let name: str = ""
+            let what: str = ""
+            loop (at: u64 = 0) {
+                let .Some(q) = child(e, mut at) else { break }
+                let f: [u8] = e[q.from..std.num.min(q.to, q.from + 4096)]
+                if q.id == 0x6e616d65 && f.len() > 4 { name = std.text.from_utf8_lossy(f[4..]) }
+                if q.id == DATA && f.len() > 8 { what = bloodamp.tags.clean(std.text.from_utf8_lossy(f[8..])) }
+                continue(at)
+            }
+            if p.id == 0xa96e_616d { r.title = what } else if p.id == 0xa941_5254 { r.artist = what }
+            else if name == "iTunSMPB" { r.learn_silence(what) }
+        }
+        continue(at)
+    }
+}
+
+/// Four numbers: nothing, the silence before the music, that after it, and how long it is.
+priv fn Reader.learn_silence(mut r: Reader, s: str) {
+    let n: [u64; 4] = [0; 4]
+    let i: u64 = 0
+    let inside: bool = false
+    for c in std.bytes.of_str(s) {
+        let x: u64 = if c >= 48 && c <= 57 { (c - 48).to_u64() } else if c >= 65 && c <= 70 { (c - 55).to_u64() } else if c >= 97 && c <= 102 { (c - 87).to_u64() } else { 99 }
+        if x == 99 { if inside { i += 1; inside = false; if i == 4 { break } }; continue }
+        inside = true
+        if n[i] > 0xffff_ffff_ffff { return }
+        n[i] = n[i] << 4 | x
+    }
+    if n[1] < 100_000 && n[3] < 0xffff_ffff_ffff { r.silence = n[1]; r.frames = n[3] }
+}
+
+/// Takes in a piece of the film, which starts at `place` in the file.
+@overflow(wrap)
+priv fn Reader.learn_piece(mut r: Reader, d: [u8], place: u64) {
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        if p.id == TRAF { r.learn_run(d[p.from..p.to], place) }
+        continue(at)
+    }
+}
+
+@overflow(wrap)
+priv fn Reader.learn_run(mut r: Reader, d: [u8], place: u64) {
+    let which: Option<u64> = .None
+    let base: u64 = place
+    let lasts: u32 = 0
+    let size: u32 = 0
+    let flags: u32 = 0
+    let here: u64 = place
+    loop (at: u64 = 0) {
+        let .Some(p) = child(d, mut at) else { break }
+        let e: [u8] = d[p.from..p.to]
+        let has: u32 = word(e, 0) & 0xff_ffff
+        if p.id == 0x74666864 {
+            for i in 0..r.tracks.len() { if r.tracks[i].number == word(e, 4).to_u64() { which = .Some(i) } }
+            let .Some(i) = which else { return }
+            lasts = r.lists[i].lasts
+            size = r.lists[i].size
+            flags = r.lists[i].flags
+            let o: u64 = 8
+            if has & 1 != 0 { if o + 8 > e.len() { return }; base = std.bytes.load_u64_be(e, o); o += 8 }
+            if has & 2 != 0 { o += 4 }
+            if has & 8 != 0 { lasts = word(e, o); o += 4 }
+            if has & 16 != 0 { size = word(e, o); o += 4 }
+            if has & 32 != 0 { flags = word(e, o) }
+            here = base
+        }
+        let .Some(i) = which else { continue(at) }
+        if p.id == 0x74666474 && e.len() >= 8 {
+            let t: u64 = if e[0] == 1 && e.len() >= 12 { std.bytes.load_u64_be(e, 4) } else { word(e, 4).to_u64() }
+            if t < 0xff_ffff_ffff_ffff { r.lists[i].clock = t.to_i64() }
+        }
+        if p.id == 0x7472756e {
+            let count: u64 = word(e, 4).to_u64()
+            let o: u64 = 8
+            if has & 1 != 0 { if o + 4 > e.len() { return }; here = base + std.bytes.load_i32_be(e, o).to_i64().to_u64(); o += 4 }
+            let first: u32 = flags
+            if has & 4 != 0 { first = word(e, o); o += 4 }
+            let each: u64 = 4 * ((has >> 8 & 15).popcount().to_u64())
+            if each > 0 && count > (e.len() - std.num.min(o, e.len())) / each { return }
+            for k in 0..count {
+                let long: u32 = lasts
+                let n: u32 = size
+                let f: u32 = if k == 0 { first } else { flags }
+                let shift: i32 = 0
+                if has & 0x100 != 0 { long = word(e, o); o += 4 }
+                if has & 0x200 != 0 { n = word(e, o); o += 4 }
+                if has & 0x400 != 0 { f = word(e, o); o += 4 }
+                if has & 0x800 != 0 { shift = std.bytes.load_i32_be(e, o); o += 4 }
+                if here > r.size || n.to_u64() > r.size - here || r.lists[i].packets.len() >= PACKETS { return }
+                let time: i64 = r.lists[i].clock
+                r.lists[i].packets.push(Packet { at: here, size: n, shift, time, key: f & 0x1_0000 == 0 })
+                r.lists[i].clock = time + long.to_i64()
+                if r.lists[i].lasts == 0 { r.lists[i].lasts = long }
+                here += n.to_u64()
+            }
+        }
+        continue(at)
+    }
+}
+
+priv fn Reader.list(r: Reader, number: u64) -> Option<u64> {
+    for i in 0..r.tracks.len() { if r.tracks[i].number == number { return .Some(i) } }
+    .None
+}
+
+/// Where a reader is.
+@derive(Copy)
+pub struct Place { priv next: u64 }
+
+pub fn Reader.place(r: Reader, number: u64) -> Place { Place { next: if r.list(number) is .Some(i) { r.lists[i].next } else { 0 } } }
+pub fn Reader.go_back(mut r: Reader, number: u64, p: Place) { if r.list(number) is .Some(i) { r.lists[i].next = p.next } }
+
+/// Goes to the last packet before `to` that needs no others.
+pub fn Reader.seek(mut r: Reader, number: u64, to: i64) {
+    let .Some(i) = r.list(number) else { return }
+    let good: u64 = 0
+    // Packets are in the order they're decoded in, so the ones shown by now needn't all come first.
+    let late: i64 = to + 2_000_000_000
+    for k in 0..r.lists[i].packets.len() {
+        let p: Packet = r.lists[i].packets[k]
+        if when(r.lists[i], p.time) > late { break }
+        if p.key && when(r.lists[i], p.time + p.shift.to_i64()) <= to { good = k }
+    }
+    r.lists[i].next = good
+}
+
+/// When a track's sound is to end, if that's before its last packet does.
+pub fn Reader.ends(r: Reader, number: u64) -> Option<i64> {
+    let .Some(i) = r.list(number) else { return .None }
+    let .Some(end) = r.lists[i].end else { return .None }
+    .Some(when(r.lists[i], end))
+}
+
+/// When the last packet of a track is decoded.
+pub fn Reader.last(r: Reader, number: u64) -> i64 {
+    let .Some(i) = r.list(number) else { return 0 }
+    let n: u64 = r.lists[i].packets.len()
+    if n == 0 { 0 } else { when(r.lists[i], r.lists[i].packets[n - 1].time) }
+}
+
+/// The next packet of track `number`. Answers its time, which can be before the start of the film.
+pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<i64> needs { std.sys.Fs } {
+    let .Some(i) = r.list(number) else { return .None }
+    let k: u64 = r.lists[i].next
+    if k >= r.lists[i].packets.len() { return .None }
+    r.lists[i].next = k + 1
+    let p: Packet = r.lists[i].packets[k]
+    let to: u64 = p.at + p.size.to_u64()
+    if !r.have(p.at, p.size.to_u64()) { return .None }
+    out.clear()
+    out.push_bytes(r.data.view_range(p.at - r.from, to - r.from))
+    r.key = p.key
+    .Some(when(r.lists[i], p.time + p.shift.to_i64()))
+}

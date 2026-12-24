@@ -1,0 +1,74 @@
+/// Sixteen dots at a time, for everything that makes pictures.
+namespace bloodamp.dots
+
+/// Sixteen dots, eight each from two numbers.
+@inline(always) @overflow(wrap)
+pub fn pair(a: u64, b: u64) -> simd<u8, 16> {
+    let t: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le_slice(mut t, 0, a)
+    std.bytes.store_u64_le_slice(mut t, 8, b)
+    std.simd.u8x16.load(t, 0)
+}
+
+/// The first halves of two, a byte from each in turn.
+@inline(always) @overflow(wrap)
+priv fn zip_low(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
+    let a: [u8; 16] = x.to_array()
+    let b: [u8; 16] = y.to_array()
+    std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+@inline(always) @overflow(wrap)
+priv fn zip_high(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
+    let a: [u8; 16] = x.to_array()
+    let b: [u8; 16] = y.to_array()
+    std.simd.u8x16.from_array([a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]])
+}
+@inline(always) @overflow(wrap)
+priv fn join_low(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> { pair(std.bytes.load_u64_le(x.to_array(), 0), std.bytes.load_u64_le(y.to_array(), 0)) }
+@inline(always) @overflow(wrap)
+priv fn join_high(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> { pair(std.bytes.load_u64_le(x.to_array(), 8), std.bytes.load_u64_le(y.to_array(), 8)) }
+
+/// Turns columns into rows for one half of the sixteen places.
+@inline(always) @overflow(wrap)
+priv fn weave(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>) -> [simd<u8, 16>; 4] {
+    let e: simd<u8, 16> = zip_low(a, c)
+    let f: simd<u8, 16> = zip_high(a, c)
+    let g: simd<u8, 16> = zip_low(b, d)
+    let h: simd<u8, 16> = zip_high(b, d)
+    [zip_low(e, g), zip_high(e, g), zip_low(f, h), zip_high(f, h)]
+}
+
+/// Sixteen rows of eight dots, two to a vector, as eight columns of sixteen, and the other way round.
+@inline(always) @overflow(wrap)
+pub fn turn(q: [simd<u8, 16>; 8]) -> [simd<u8, 16>; 8] {
+    let x: [simd<u8, 16>; 4] = weave(zip_low(q[0], q[4]), zip_low(q[1], q[5]), zip_low(q[2], q[6]), zip_low(q[3], q[7]))
+    let y: [simd<u8, 16>; 4] = weave(zip_high(q[0], q[4]), zip_high(q[1], q[5]), zip_high(q[2], q[6]), zip_high(q[3], q[7]))
+    [join_low(x[0], y[0]), join_high(x[0], y[0]), join_low(x[1], y[1]), join_high(x[1], y[1]), join_low(x[2], y[2]), join_high(x[2], y[2]), join_low(x[3], y[3]), join_high(x[3], y[3])]
+}
+
+/// How far apart two rows are, dot by dot.
+@inline(always) @overflow(wrap)
+pub fn apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.sat_sub(a, b) | std.simd.u8x16.sat_sub(b, a) }
+
+/// Sixteen numbers as dots, those outside 0 to 255 at the nearest end.
+@inline(always) @overflow(wrap)
+pub fn narrow(x: simd<i16, 16>) -> simd<u8, 16> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.i16x16.store(std.simd.i16x16.min(std.simd.i16x16.max(x, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255)), mut t, 0)
+    std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 0), std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128]))
+        | std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 16), std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14]))
+}
+
+/// Stores the first 2, 4, 8 or 16.
+@inline(always) @overflow(wrap)
+pub fn save(mut to: [u8], at: u64, x: simd<u8, 16>, size: u64) {
+    if size == 16 { std.simd.u8x16.store(x, mut to, at); return }
+    let t: [u8; 16] = x.to_array()
+    if size == 8 { std.bytes.store_u64_le_slice(mut to, at, std.bytes.load_u64_le(t, 0)) }
+    else if size == 4 { std.bytes.store_u32_le_slice(mut to, at, std.bytes.load_u32_le(t, 0)) }
+    else { to[at] = t[0]; to[at + 1] = t[1] }
+}
+
+/// The mean of two rows, rounded up.
+@inline(always) @overflow(wrap)
+pub fn between(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { (a | b) - (((a ^ b) >> std.simd.u8x16.splat(1)) & std.simd.u8x16.splat(127)) }

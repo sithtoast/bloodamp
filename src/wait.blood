@@ -1,0 +1,84 @@
+/// Waiting for whatever comes first: sound to be wanted, something to happen in the window or on the
+/// keyboard, word from another thread, or a moment.
+namespace bloodamp.wait
+
+priv const SOUND: u64 = 1
+priv const TYPED: u64 = 2
+priv const WINDOW: u64 = 3
+priv const BELL: u64 = 4
+
+pub struct Waiter {
+    priv poll: std.sys.Poller,
+    /// Whether it also waits until the sound server and the display take more.
+    priv writing: bool = false,
+    priv drawing: bool = false,
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv bell: u64 = 0,
+}
+
+/// What there's something from.
+@derive(Copy)
+pub struct Woken { pub sound: bool = false, pub typed: bool = false, pub window: bool = false }
+
+/// Another thread rings it to end a wait.
+pub linear struct Bell { priv waker: std.sys.Waker, priv event: u64 = 0 }
+
+pub fn open() -> Waiter needs { std.sys.Poll, bloodamp.win.Api } fails { std.sys.IoError } {
+    let w: Waiter = Waiter { poll: std.sys.Poll.open()? }
+    if std.os.target() is .Windows { w.bell = bloodamp.win.Api.event(0, 0, 0, 0) }
+    w
+}
+
+pub fn Waiter.close(mut w: Waiter) needs { std.sys.Poll, bloodamp.win.Api } {
+    std.sys.Poll.close(mut w.poll) ?? ()
+    if std.os.target() is .Windows { let _ = bloodamp.win.Api.close_handle(w.bell) }
+}
+
+/// What another thread needs to have a bell that ends this wait: these two, for `bell_of`.
+pub fn Waiter.waker(mut w: Waiter) -> std.sys.Waker fails { std.sys.IoError } { w.poll.waker(std.sys.Token { raw: BELL })? }
+pub fn Waiter.event(w: Waiter) -> u64 { w.bell }
+pub fn bell_of(waker: std.sys.Waker, event: u64) -> Bell { Bell { waker: waker.share(), event } }
+
+pub fn Bell.ring(b: Bell) needs { bloodamp.win.Api } {
+    if std.os.target() is .Windows { let _ = bloodamp.win.Api.set_event(b.event); return }
+    b.waker.wake()
+}
+
+pub fn Bell.release(move b: Bell) {
+    let Bell { waker, .. } = move b
+    waker.release()
+}
+
+/// Says what to wait for. Those that aren't there have -1.
+pub fn Waiter.watch(mut w: Waiter, sound: i32, typed: i32, window: i32) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return }
+    let reading: std.sys.Interest = std.sys.Interest.of(.Readable)
+    for (fd, token) in [(sound, SOUND), (typed, TYPED), (window, WINDOW)] {
+        if fd >= 0 { std.sys.Poll.register(mut w.poll, fd, std.sys.Token { raw: token }, reading)? }
+    }
+}
+
+/// Waits for no longer than `ns` billionths of a second.
+pub fn Waiter.wait(mut w: Waiter, out: bloodamp.sound.Server, win: bloodamp.window.Window, ns: u64) -> Woken needs { std.sys.Poll, bloodamp.win.Api } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        // Too late is better than too soon, which would only go round again.
+        let _ = bloodamp.win.Api.wait(2, [w.bell, out.event()], ((ns + 999_999) / 1_000_000).to_u32(), 0x4ff, 4)
+        return Woken { sound: true, window: win.is_open() }
+    }
+    let reading: std.sys.Interest = std.sys.Interest.of(.Readable)
+    if out.has_output() != w.writing {
+        w.writing = !w.writing
+        std.sys.Poll.modify(mut w.poll, out.raw_fd(), std.sys.Token { raw: SOUND }, if w.writing { reading.with(.Writable) } else { reading })?
+    }
+    if win.has_output() != w.drawing {
+        w.drawing = !w.drawing
+        std.sys.Poll.modify(mut w.poll, win.raw_fd(), std.sys.Token { raw: WINDOW }, if w.drawing { reading.with(.Writable) } else { reading })?
+    }
+    w.events.clear()
+    let _ = std.sys.Poll.wait(mut w.poll, mut w.events, .Some(ns))?
+    let got: Woken = Woken {}
+    for e in w.events {
+        if e.token.raw == SOUND { got.sound = true } else if e.token.raw == TYPED { got.typed = true } else if e.token.raw == WINDOW { got.window = true }
+    }
+    got
+}

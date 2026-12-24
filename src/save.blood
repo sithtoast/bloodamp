@@ -1,0 +1,74 @@
+/// Decodes a song into a WAV file of 32-bit floats.
+///
+/// It's written as it's decoded. A song can be longer than fits in memory, and a damaged film can claim
+/// to be days long.
+namespace bloodamp.save
+
+/// The most sound a WAV file can hold, in bytes: it says how long it is, header and all, in 32 bits.
+pub const MOST: u64 = 0xffff_ffff - 36
+
+/// How many bytes to write at once.
+priv const PIECE: u64 = 1 << 20
+
+pub struct Done {
+    pub frames: u64 = 0,
+    /// How long decoding took, in billionths of a second.
+    pub took: u64 = 0,
+}
+
+priv fn header(f: bloodamp.pcm.Format, size: u64) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(44)
+    out.push_str("RIFF")
+    out.push_u32_le((size + 36).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(3)
+    out.push_u16_le(f.channels.to_u16())
+    out.push_u32_le(f.rate)
+    out.push_u32_le(f.rate * f.channels * 4)
+    out.push_u16_le((f.channels * 4).to_u16())
+    out.push_u16_le(32)
+    out.push_str("data")
+    out.push_u32_le(size.to_u32())
+    out
+}
+
+/// Writes the rest of `s` to `to`, which only changes once all of it is there. Refuses more than `most` bytes of sound.
+pub fn save(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(to)
+    let part: str = "$to.$pid-$nonce.part"
+    try {
+        let done: Done = write(mut s, part, most)?
+        std.sys.Fs.rename(part, to)?
+        done
+    } catch {
+        bloodamp.pcm.Error { why } => { std.sys.Fs.remove(part) ?? (); fail bloodamp.pcm.Error { why } },
+        std.sys.IoError { .. } => { std.sys.Fs.remove(part) ?? (); fail bloodamp.pcm.Error { why: "it can't be written to $to" } },
+    }
+}
+
+priv fn write(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.sys.Fs } fails { bloodamp.pcm.Error, std.sys.IoError } {
+    let f: bloodamp.pcm.Format = s.info.format
+    let fd: std.os.Fd = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // The sizes aren't known until the end.
+    std.sys.Fs.write_all(fd, header(f, 0))?
+    let done: Done = Done {}
+    let pcm: Vec<f32> = []
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(PIECE)
+    let size: u64 = 0
+    loop {
+        let t: u64 = std.perf.now_ns()
+        let n: u64 = s.next(mut pcm)
+        done.took += std.perf.now_ns() - t
+        size += pcm.len() * 4
+        if size > most { fail bloodamp.pcm.Error { why: "it has more sound than the 4 GB that a WAV file can hold" } }
+        for x in pcm { out.push_u32_le(x.to_bits()) }
+        pcm.clear()
+        done.frames += n
+        if out.len() >= PIECE || n == 0 { std.sys.Fs.write_all(fd, out)?; out.clear() }
+        if n == 0 { break }
+    }
+    let _ = std.sys.Fs.write_at(fd, 0, header(f, size))?
+    done
+}
