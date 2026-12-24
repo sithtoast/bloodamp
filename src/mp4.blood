@@ -351,7 +351,7 @@ priv fn learn_codec(d: [u8], mut t: bloodamp.webm.Track) {
     let e: [u8] = d[p.from..p.to]
     t.codec = match p.id {
         0x61766331 | 0x61766333 => "V_MPEG4/ISO/AVC", 0x68766331 | 0x68657631 => "V_MPEGH/ISO/HEVC", 0x61763031 => "V_AV1", 0x76703038 => "V_VP8",
-        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 | 0x65632d33 => "A_AC3", 0x2e6d7033 => "A_MPEG/L3",
+        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 => "A_MPEG/L3",
         0x616c6163 => "ALAC", 0x6d703476 => "MPEG-4 video", 0x656e6376 | 0x656e6361 => "locked",
         _ => bloodamp.tags.clean(std.text.from_utf8_lossy(d[p.from - 4..p.from])),
     }
@@ -404,7 +404,7 @@ priv fn learn_sound(d: [u8], mut t: bloodamp.webm.Track) {
             if flags & 32 != 0 { at += 2 }
         } else if what == 4 {
             if at + 13 > d.len() { return }
-            match d[at] { 0x40 | 0x66 | 0x67 | 0x68 => (), 0x69 | 0x6b => t.codec = "A_MPEG/L3", 0xa5 | 0xa6 => t.codec = "A_AC3", 0xa9 => t.codec = "A_DTS", 0xad => t.codec = "A_OPUS", 0xdd => t.codec = "A_VORBIS", _ => t.codec = "unknown sound" }
+            match d[at] { 0x40 | 0x66 | 0x67 | 0x68 => (), 0x69 | 0x6b => t.codec = "A_MPEG/L3", 0xa5 => t.codec = "A_AC3", 0xa6 => t.codec = "A_EAC3", 0xa9 => t.codec = "A_DTS", 0xad => t.codec = "A_OPUS", 0xdd => t.codec = "A_VORBIS", _ => t.codec = "unknown sound" }
             at += 13
         } else if what == 5 {
             t.setup = d[at..std.num.min(at + n, d.len())].to_vec()

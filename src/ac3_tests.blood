@@ -1,0 +1,108 @@
+namespace bloodamp
+
+/// A Matroska file with seven packets of AC-3 at 32 kbit/s: a tone on the left, and one half as loud on the right.
+/// libavcodec and libavformat made it.
+priv fn tones() -> Vec<u8> {
+    let d: Vec<u8> = []
+    for row in [
+        "1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b614287810442858102185380670100000000000581114d9b74c0bf848e",
+        "b6e7374dbb8b53ab841549a96653ac81a14dbb8b53ab841654ae6b53ac81ef4dbb8c53ab841254c36753ac8201434dbb8c53ab841c53bb6b53ac8205",
+        "65ec01000000000000530000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000001549a966c9bf8445436a462ad7b1830f42404d808c4c6176663631",
+        "2e372e31303357418c4c61766636312e372e31303373a490844b1be3002f4604db233b7f4dd7cd74448988406c0000000000001654ae6bcfbf846eb6",
+        "dea7ae0100000000000040d7810173c588527030efd13863279c810022b59c83756e648881008685415f41433383810223e3838401e84800e18d9f81",
+        "02b58840e770000000000055ee81001254c367ddbf844898e78673739f63c08067c89945a387454e434f44455244878c4c61766636312e372e313033",
+        "7373b263c08b63c588527030efd138632767c8a145a3884455524154494f4e44879330303a30303a30302e323234303030303030001f43b67543babf",
+        "843fdb468ee78100a34084810000800b7769c9004043e100f0011353536189898ffd2e3f7ca3bb431dbfcea65fc668d1a4039b2d7753c6ab629e5800",
+        "b4026b361f3e8324f1fcb961f3e7cf9faa3f480344f1fcb975cbe7cf8068790232296005c26e3e7e04194e3caed800984d7aefc0bb25c6ea24200c26",
+        "bd77c0ce35c46452c00b853e7d5c043225795db000a783a34084810020800b7789ae004043e100f0010d4d4d62424245966bbf7cf9f3e7344f1fcb96",
+        "1f3e7cf9f533f480344f1fcb975f257cf8cbf9010204805991c4cb50968520100036bcbe935ec2d5200426bbe7d5df3e7cf9f3e7cfc045ddf56eedc5",
+        "b48050016747d2ed425a14804000dae2b64d7b0b548086a649e000d4ed798eedc5b480006c7aa34084810040800b772683004043e100f0010dcdcde2",
+        "4a4a4d966bbf7cf9f437344f1fcb961f3e7cf9f433f480344f1fcb975f257cf8cbf8cd1a34803fb8b6dd4484020009c9686322960086664600009d85",
+        "b3caed80218191a2e1371f4304ab9b4dd448404494949984d87d0c10d28d46452c021190901853e7ef809dc5f3caed8000000002a2a3408481006080",
+        "0b775158004043e100f0010d8dce21c1b1acd69f3f7ce689e3f972c3e7cf9f3e7e7e900689e3f972eb97cf9f197f182040900952cc24aa011292d2d8",
+        "4dc7d5c0cc42769040424232230a7cfdf01482afad9408707477084f4e9053e7cfabbe7c09530c24aa0113135380019876ed20808484846000550abe",
+        "b65000000000324ca34084810080800b7710a7004043e100f00109c94921491905569f3e7cfa1577cf9f3e7cf9cd13c7f2e587cf9f3e7d0cfd200d13",
+        "c7f2e5d4af9f3e32fe30408120124618495404383b3d8606263000330d1da41010949494000aa1d7d6ca04132f2b8205047400479a21255010e8f886",
+        "1a1a9ac0008c2476904042727270002c091f5b28002f83a340848100a0800b77f8c3004043e100f0010544842169492dd6abbf7ce689e3f972c3e7cf",
+        "9f3e7e7e900689e3f972ea57cf9f197f0c2040900948a0008444c5108c8882414fdf3e7ef9f0207c69021495154373939000758848082626250a0989",
+        "400251e8002000b89c1e1129b05577d0df3e7c081a1a4085e202108084860007588480008144a340848100c0800b7753b4004043e100f001048484a1",
+        "29292496abbe7d5df3e7344f1fcb961f3e7cf9f3f3f480344f1fcb975cbe7cf8cbf8810204805b550e40417161482058514001b4558a0042abbe7cf9",
+        "f42aef9f3e7cf80fecae801048484a12921240016d5239010b0b4ba1f9f9f8001b61d8a041d151283620534003fb2960000000db851c53bb6b97bf84",
+        "c4422542bb8fb38100b78af78101f18201a5f08109",
+    ] { let _ = d.push_hex_decoded(row) ?? 0 }
+    d
+}
+
+/// The packets in it, 128 bytes each.
+priv fn packets() -> Vec<Vec<u8>> {
+    let d: Vec<u8> = tones()
+    let all: Vec<Vec<u8>> = []
+    loop (at: u64 = 0) {
+        if at + 128 > d.len() { break }
+        if d[at] == 0x0b && d[at + 1] == 0x77 { all.push(d[at..at + 128].to_vec()); continue(at + 128) }
+        continue(at + 1)
+    }
+    all
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.00002 }
+
+test "AC-3 in a film sounds as libavcodec makes it" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mkv", tones())?
+        let d: bloodamp.film.Decoder = bloodamp.film.open("/a.mkv")?
+        assert d.info.format.rate == 48000 && d.info.format.channels == 2
+        assert d.info.note == "AC-3, 48000 Hz, stereo"
+        let out: Vec<f32> = []
+        while d.next(mut out) > 0 {}
+        assert out.len() == 7 * 1536 * 2 && d.bad() == 0
+        for (at, left, right) in [(2000u64, -0.040745f32, 0.189733f32), (3000, 0.384365, 0.168906), (4567, 0.044168, -0.222569), (6100, -0.247826, -0.232690)] {
+            assert near(out[at * 2], left) && near(out[at * 2 + 1], right)
+        }
+        // From the middle on, it's the same as when it gets there by itself.
+        d.seek(5000)
+        let rest: Vec<f32> = []
+        while d.next(mut rest) > 0 {}
+        assert rest.len() == out.len() - 10000
+        for i in 0..rest.len() { assert near(rest[i], out[10000 + i]) }
+    }
+}
+
+test "a damaged packet of AC-3 is silent, and the next one isn't" {
+    let all: Vec<Vec<u8>> = packets()
+    assert all.len() == 7
+    let whole: Vec<f32> = []
+    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
+    for p in all { let _ = d.feed(p, mut whole) }
+    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
+    all[3][60] = all[3][60] ^ 16
+    let out: Vec<f32> = []
+    for p in all { assert d.feed(p, mut out) == bloodamp.ac3.FRAMES }
+    assert d.bad == 1
+    // The sound before fades out over the first block.
+    for i in 9728..12288u64 { assert out[i] == 0.0 }
+    // One packet on, it's just as if nothing had been wrong.
+    assert near(out[10000 * 2], whole[10000 * 2]) && near(out[10001 * 2], whole[10001 * 2]) && whole[10000 * 2].abs() + whole[10001 * 2].abs() > 0.01
+    // Half a packet is damaged too, but takes as long as a whole one.
+    assert d.feed(all[0][..70], mut out) == bloodamp.ac3.FRAMES && d.bad == 2
+}
+
+test "a stream of AC-3 whose checksums are all wrong still plays" {
+    let all: Vec<Vec<u8>> = packets()
+    let (good, wrong): (Vec<f32>, Vec<f32>) = ([], [])
+    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
+    for p in all { let _ = d.feed(p, mut good) }
+    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
+    for p in mut all { p[126] = p[126] ^ 1; let _ = d.feed(p, mut wrong) }
+    assert d.bad == 0 && good == wrong
+}
+
+test "E-AC-3 isn't taken for AC-3" {
+    let p: Vec<u8> = packets()[0].clone()
+    assert bloodamp.ac3.is_ac3(p) && !bloodamp.ac3.is_ac3(p[..100])
+    p[5] = 16 << 3
+    assert !bloodamp.ac3.is_ac3(p)
+    let failed: bool = try { let _ = bloodamp.ac3.decoder(p)?; false } catch { bloodamp.pcm.Error { .. } => true }
+    assert failed
+}

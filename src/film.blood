@@ -38,7 +38,7 @@ pub struct Decoder {
 }
 
 /// What makes the sound.
-priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Silent }
+priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Ac3 { d: bloodamp.ac3.Decoder }, Silent }
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
@@ -46,8 +46,8 @@ pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 priv fn named(codec: str) -> str {
     match codec {
         "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265",
-        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_AC3" => "AC-3", "A_DTS" => "DTS",
-        _ => if codec.starts_with("A_AAC") { "AAC" } else { codec.clone() },
+        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_DTS" => "DTS",
+        _ => if codec.starts_with("A_AAC") { "AAC" } else if codec.starts_with("A_AC3") { "AC-3" } else { codec.clone() },
     }
 }
 
@@ -119,6 +119,15 @@ priv fn voice(d: [u8]) -> bloodamp.vorbis.Decoder fails { bloodamp.pcm.Error } {
     v
 }
 
+/// The first packet of a track of AC-3 that's whole. Files say little about such sound, but every packet says it all.
+priv fn first(mut r: bloodamp.reader.Reader, number: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let from: bloodamp.reader.Place = r.place(number)
+    let p: Vec<u8> = []
+    for _ in 0..20u64 { if r.next(number, mut p).is_none() || bloodamp.ac3.is_ac3(p) { break } }
+    r.go_back(number, from)
+    p
+}
+
 pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
     let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
     let shown: Option<Shape> = .None
@@ -131,7 +140,8 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
     let format: Option<bloodamp.pcm.Format> = .None
     let sound: str = ""
     let track: u64 = 0
-    for t in r.tracks {
+    for i in 0..r.tracks.len() {
+        let t: bloodamp.webm.Track = r.tracks[i].clone()
         if t.kind != 2 || format.is_some() { continue }
         try {
             if t.packed { fail bloodamp.pcm.Error { why: "" } }
@@ -141,6 +151,12 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
                 format = .Some(v.info.format)
                 sound = if v.dull { "HE-AAC without its high tones" } else { "AAC" }
                 heard = .Aac { d: v }
+            }
+            else if t.codec.starts_with("A_AC3") {
+                let v: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(first(mut r, t.number))?
+                format = .Some(v.info.format)
+                sound = "AC-3"
+                heard = .Ac3 { d: v }
             }
             else { fail bloodamp.pcm.Error { why: "" } }
             track = t.number
@@ -165,7 +181,7 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
     Decoder { info, reader: r, shape: shown, track, voice: heard, end }
 }
 
-pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Silent => 0 } }
+pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Silent => 0 } }
 
 /// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end.
 pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
@@ -213,6 +229,7 @@ priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
     match move std.mem.replace(mut v, .Silent) {
         .Vorbis { d } => { let n: u64 = d.feed(p, mut out); v = .Vorbis { d }; n },
         .Aac { d } => { let n: u64 = d.feed(p, mut out); v = .Aac { d }; n },
+        .Ac3 { d } => { let n: u64 = d.feed(p, mut out); v = .Ac3 { d }; n },
         .Silent => 0,
     }
 }
@@ -221,6 +238,7 @@ priv fn Voice.cut(mut v: Voice) {
     match move std.mem.replace(mut v, .Silent) {
         .Vorbis { d } => { d.cut(); v = .Vorbis { d } },
         .Aac { d } => { d.cut(); v = .Aac { d } },
+        .Ac3 { d } => { d.cut(); v = .Ac3 { d } },
         .Silent => (),
     }
 }

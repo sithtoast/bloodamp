@@ -6,7 +6,7 @@ It plays:
 
 - WAV, FLAC, MP3 and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264 or VP8 pictures and AAC or Vorbis sound
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264 or VP8 pictures and AAC, AC-3 (Dolby Digital) or Vorbis sound
 - M4A: AAC sound on its own
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
@@ -67,6 +67,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 - Opus, ALAC and other formats, saved playlists, or an equalizer
 - The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac).
+- E-AC-3 (Dolby Digital Plus), DTS or TrueHD sound, MP3 or FLAC sound in a film, or bare AC-3 files (.ac3)
 - VP9, AV1 and H.265 pictures. A WebM file with VP8 pictures and Opus sound plays without its sound, and one with VP9 pictures and Vorbis sound without its pictures.
 - H.264 with more than 8 bits a colour, with colour at more than half size (4:2:2 and 4:4:4), or in the slice arrangements that hardly anything but video calls used
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
@@ -92,6 +93,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
 - `src/h264.blood`: H.264 pictures, starting with what a stream says about itself. `h264_bits.blood` reads the codes, `h264_slice.blood` the blocks and `h264_move.blood` how they move. `h264_refs.blood` keeps the pictures that others refer to, `h264_guess.blood` makes the blocks, `h264_smooth.blood` smooths the seams, and `h264_tables.blood` has the numbers.
 - `src/aac.blood`, `aac_tables.blood`: AAC sound
+- `src/ac3.blood`, `ac3_tables.blood`: AC-3 sound
 - `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it.
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. `dots.blood` is what both kinds of pictures share.
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it.
@@ -100,12 +102,12 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` compares every picture of the official VP8 test files, `tools/check_h264.py` does the same for H.264, and `tools/check_aac.py` compares sound with the official AAC test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` compares every picture of the official VP8 test files, `tools/check_h264.py` does the same for H.264, `tools/check_aac.py` compares sound with the official AAC test files, and `tools/check_ac3.py` compares AC-3 with libavcodec. Each says where to get the files it needs.
 
 ## Credits
 
 The MP3 decoder follows [minimp3](https://github.com/lieff/minimp3), and its tables are converted from there. minimp3 is in the public domain (CC0 1.0).
 
-The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AAC code tables come from VisualOn's encoder, vo-aacenc. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of both.
+The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 decoder and its tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of both.
 
 The H.264 decoder follows Recommendation ITU-T H.264, and its tables come from there. Patents may still cover H.264 in some countries, which matters mostly to those who sell or hand out players.

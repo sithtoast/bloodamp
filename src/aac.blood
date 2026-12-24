@@ -110,7 +110,7 @@ priv fn sines(n: u64) -> Vec<f32> {
 }
 
 /// Kaiser and Bessel's slope.
-priv fn steep(n: u64, alpha: f64) -> Vec<f32> {
+pub fn steep(n: u64, alpha: f64) -> Vec<f32> {
     let sums: Vec<f64> = []
     let sum: f64 = 0.0
     for i in 0..n + 1 {
