@@ -53,16 +53,29 @@ priv fn named(codec: str) -> str {
     }
 }
 
-/// Asks VP9 pictures about themselves, since files say little of them.
+/// Asks VP9 and AV1 pictures about themselves, since files say little of them.
 pub fn learn(mut r: bloodamp.reader.Reader) needs { std.sys.Fs } {
     for i in 0..r.tracks.len() {
-        if r.tracks[i].codec != "V_VP9" || r.tracks[i].packed { continue }
+        if r.tracks[i].packed { continue }
+        if r.tracks[i].codec == "V_AV1" { learn_av1(mut r, i); continue }
+        if r.tracks[i].codec != "V_VP9" { continue }
         let number: u64 = r.tracks[i].number
         let .Some((w, h, matrix, full)) = bloodamp.vp9.look(first(mut r, number, bloodamp.vp9.is_key)) else { r.tracks[i].packed = true; continue }
         r.tracks[i].w = w
         r.tracks[i].h = h
         if matrix != 2 { r.tracks[i].matrix = matrix; r.tracks[i].full = full }
     }
+}
+
+/// The same for AV1, which says it before its first picture, and mostly in the file as well.
+priv fn learn_av1(mut r: bloodamp.reader.Reader, i: u64) needs { std.sys.Fs } {
+    let told: Option<(u64, u64, u64, u64, bool)> = if r.tracks[i].setup.len() > 4 { bloodamp.av1.look(r.tracks[i].setup[4..]) } else { .None }
+    if told.is_none() { let number: u64 = r.tracks[i].number; told = bloodamp.av1.look(first(mut r, number, bloodamp.av1.is_key)) }
+    let .Some((w, h, curve, matrix, full)) = told else { r.tracks[i].packed = true; return }
+    r.tracks[i].w = w
+    r.tracks[i].h = h
+    if r.tracks[i].curve == 2 { r.tracks[i].curve = curve }
+    if matrix != 2 { r.tracks[i].matrix = matrix; r.tracks[i].full = full }
 }
 
 /// The track of pictures to show: the first that can be, or the first.
@@ -103,12 +116,12 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
             if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
         }
         if matrix == 2 && h >= 720 { matrix = 1 }
-    } else if t.codec == "V_VP9" {
+    } else if t.codec == "V_VP9" || t.codec == "V_AV1" {
         if bloodamp.h265.needs_shades(t.curve.to_u32(), matrix.to_u32()) { matrix = 1; full = false }
         if matrix == 2 && h >= 720 { matrix = 1 }
     } else if t.codec != "V_VP8" { return .None }
     if w == 0 || h == 0 { return .None }
-    let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 }, of: if t.codec == "V_VP9" { [w, h] } else { [0u64; 2] } }
+    let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 }, of: if t.codec == "V_VP9" || t.codec == "V_AV1" { [w, h] } else { [0u64; 2] } }
     if t.cut[0] < w && t.cut[2] < w - t.cut[0] && t.cut[1] < h && t.cut[3] < h - t.cut[1] {
         s.x = t.cut[0]
         s.y = t.cut[1]

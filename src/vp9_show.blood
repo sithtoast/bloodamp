@@ -4,7 +4,6 @@ namespace bloodamp.vp9
 /// Which way of mixing colours each of the numbers for that in a picture stands for, as H.273 has them.
 priv const MIXES: [u32; 8] = [2, 6, 1, 6, 7, 9, 2, 1]
 
-@overflow(wrap)
 priv fn show(mut f: Frame, curve: u32, mut s: bloodamp.h265.Shades, mut p: bloodamp.vp8.Picture) needs { std.tasks.Tasks } {
     let k: Kind = f.kind
     let mix: u32 = MIXES[(f.tone & 7).to_u64()]
@@ -12,45 +11,52 @@ priv fn show(mut f: Frame, curve: u32, mut s: bloodamp.h265.Shades, mut p: blood
         bloodamp.h265.show(mut f.y, mut f.c, [f.stride, f.rows], k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p)
         return
     }
+    show_more(mut f.y, f.c, [f.stride, f.rows], k.half, k.w, k.h, k.deep, curve, if f.tone == 7 { 0 } else { mix }, f.full, mut s, mut p)
+}
+
+/// The same where there's more colour than that. `half` says for which ways there's only half as much, and `mix` how
+/// colours are mixed as H.273 has it: 0 if they aren't.
+@overflow(wrap)
+pub fn show_more(mut light: Vec<i16>, colour: [i16], size: [u64; 2], half: [u64; 2], w: u64, h: u64, deep: i32, curve: u32, mix: u32, full: bool, mut s: bloodamp.h265.Shades, mut p: bloodamp.vp8.Picture) needs { std.tasks.Tasks } {
     // Colours are brought down to half as many first.
-    let (from, rows) = (f.stride >> k.half[0], f.rows >> k.half[1])
-    let to: u64 = f.stride / 2
-    let c: Vec<i16> = std.Vec.filled(f.stride * f.rows / 2 + SPARE, 0i16)
-    if f.tone != 7 {
+    let (from, rows) = (size[0] >> half[0], size[1] >> half[1])
+    let to: u64 = size[0] / 2
+    let c: Vec<i16> = std.Vec.filled(size[0] * size[1] / 2 + SPARE, 0i16)
+    if mix != 0 {
         std.tasks.par_for_chunks_mut(mut c[..], to * 32, |r, mut out| {
             let y: u64 = 0
             while (y + 1) * to <= out.len() {
                 let row: u64 = r * 32 + y
-                let plane: u64 = row / (f.rows / 2)
-                if plane < 2 { fewer(mut out, y * to, f.c, plane * from * rows + (row - plane * (f.rows / 2)) * (if k.half[1] == 1 { from } else { 2 * from }), if k.half[1] == 1 { 0 } else { from }, k.half[0] == 0, (k.w + 1) / 2) }
+                let plane: u64 = row / (size[1] / 2)
+                if plane < 2 { fewer(mut out, y * to, colour, plane * from * rows + (row - plane * (size[1] / 2)) * (if half[1] == 1 { from } else { 2 * from }), if half[1] == 1 { 0 } else { from }, half[0] == 0, (w + 1) / 2) }
                 y += 1
             }
         })
-        bloodamp.h265.show(mut f.y, mut c, [f.stride, f.rows], k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p)
+        bloodamp.h265.show(mut light, mut c, size, w, h, deep, curve, mix, full, mut s, mut p)
         return
     }
     // Green, blue and red, all of them as finely.
-    let y: Vec<i16> = std.Vec.filled(f.y.len(), 0i16)
-    let size: u64 = f.stride * f.rows
-    std.tasks.par_for_chunks_mut(mut y[..], f.stride * 32, |r, mut out| {
+    let y: Vec<i16> = std.Vec.filled(light.len(), 0i16)
+    let all: u64 = size[0] * size[1]
+    std.tasks.par_for_chunks_mut(mut y[..], size[0] * 32, |r, mut out| {
         for i in 0..out.len() {
-            let at: u64 = r * f.stride * 32 + i
-            if at < size { out[i] = ((f.y[at].to_i32() * 11720 + f.c[at].to_i32() * 1183 + f.c[size + at].to_i32() * 3483 + 8192) >> 14).to_i16() }
+            let at: u64 = r * size[0] * 32 + i
+            if at < all { out[i] = ((light[at].to_i32() * 11720 + colour[at].to_i32() * 1183 + colour[all + at].to_i32() * 3483 + 8192) >> 14).to_i16() }
         }
     })
-    let middle: i32 = 1 << (k.deep - 1)
+    let middle: i32 = 1 << (deep - 1)
     std.tasks.par_for_chunks_mut(mut c[..], to * 32, |r, mut out| {
         for i in 0..out.len() {
             let at: u64 = r * to * 32 + i
-            let plane: u64 = at / (size / 4)
+            let plane: u64 = at / (all / 4)
             if plane > 1 { continue }
-            let at: u64 = at - plane * (size / 4)
-            let q: u64 = (at / to) * 2 * f.stride + at % to * 2
-            let o: i32 = f.c[plane * size + q].to_i32() - y[q].to_i32()
+            let at: u64 = at - plane * (all / 4)
+            let q: u64 = (at / to) * 2 * size[0] + at % to * 2
+            let o: i32 = colour[plane * all + q].to_i32() - y[q].to_i32()
             out[i] = (middle + ((o * (if plane == 0 { 8829 } else { 10404 }) + 8192) >> 14)).to_i16()
         }
     })
-    bloodamp.h265.show(mut y, mut c, [f.stride, f.rows], k.w, k.h, k.deep, curve, 1, true, mut s, mut p)
+    bloodamp.h265.show(mut y, mut c, size, w, h, deep, curve, 1, true, mut s, mut p)
 }
 
 /// One row of a colour from two rows (`down` apart), or from twice as many across, or both.

@@ -376,7 +376,7 @@ priv fn learn_setup(d: [u8], mut t: bloodamp.webm.Track, deep: u64) {
         let .Some(p) = child(d, mut at) else { break }
         let e: [u8] = d[p.from..p.to]
         match p.id {
-            0x61766343 | 0x68766343 => t.setup = e.to_vec(),
+            0x61766343 | 0x68766343 | 0x61763143 => t.setup = e.to_vec(),
             ESDS => learn_sound(e, mut t),
             // Four bytes of its own, and then what a FLAC file starts with but for its name.
             0x64664c61 => if e.len() > 4 { t.setup = b"fLaC".to_vec(); t.setup.push_bytes(e[4..]) },

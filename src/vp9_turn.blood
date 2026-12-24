@@ -252,14 +252,14 @@ priv fn ones(a: simd<i32, 8>, b: simd<i32, 8>, high: bool) -> simd<i32, 8> {
 }
 /// Rows for columns.
 @inline(always)
-priv fn over(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
+pub fn over(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
     let a: [simd<i32, 8>; 8] = [ones(x[0], x[1], false), ones(x[0], x[1], true), ones(x[2], x[3], false), ones(x[2], x[3], true), ones(x[4], x[5], false), ones(x[4], x[5], true), ones(x[6], x[7], false), ones(x[6], x[7], true)]
     let b: [simd<i32, 8>; 8] = [pairs(a[0], a[2], false), pairs(a[0], a[2], true), pairs(a[1], a[3], false), pairs(a[1], a[3], true), pairs(a[4], a[6], false), pairs(a[4], a[6], true), pairs(a[5], a[7], false), pairs(a[5], a[7], true)]
     [halves(b[0], b[4], false), halves(b[1], b[5], false), halves(b[2], b[6], false), halves(b[3], b[7], false), halves(b[0], b[4], true), halves(b[1], b[5], true), halves(b[2], b[6], true), halves(b[3], b[7], true)]
 }
 
 @inline(always) @overflow(wrap)
-priv fn short(a: simd<i32, 8>) -> simd<i16, 8> {
+pub fn short(a: simd<i32, 8>) -> simd<i16, 8> {
     let p: [i32; 8] = a.to_array()
     std.simd.i16x8.from_array([p[0].to_i16(), p[1].to_i16(), p[2].to_i16(), p[3].to_i16(), p[4].to_i16(), p[5].to_i16(), p[6].to_i16(), p[7].to_i16()])
 }

@@ -1,0 +1,221 @@
+/// Reads the numbers that guesses are corrected by.
+namespace bloodamp.av1
+
+// Squares that are corrected at once: how wide and high they are in fours, and as powers of 2.
+priv const TURN_WIDE: [u8; 19] = [1, 2, 4, 8, 16, 1, 2, 2, 4, 4, 8, 8, 16, 1, 4, 2, 8, 4, 16]
+priv const TURN_HIGH: [u8; 19] = [1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4]
+priv const TURN_ACROSS: [u8; 19] = [0, 1, 2, 3, 4, 0, 1, 1, 2, 2, 3, 3, 4, 0, 2, 1, 3, 2, 4]
+priv const TURN_DOWN: [u8; 19] = [0, 1, 2, 3, 4, 1, 0, 2, 1, 3, 2, 4, 3, 2, 0, 3, 1, 4, 2]
+/// The size by how wide it is (rows) and how high, as powers of 2.
+priv const TURN_OF: [u8; 25] = [0, 5, 13, 19, 19, 6, 1, 7, 15, 19, 14, 8, 2, 9, 17, 19, 16, 10, 3, 11, 19, 19, 18, 12, 4]
+priv const TURN_HALF: [u8; 19] = [0, 0, 1, 2, 3, 0, 0, 1, 1, 2, 2, 3, 3, 5, 6, 7, 8, 9, 10]
+
+// Kinds of waves: first those down, then those across. Plain ones start in the middle of a wave, rising ones at 0, and
+// falling ones are the same turned over.
+priv const PLAIN: u8 = 0
+priv const AS_IS: u8 = 9
+priv const KINDS_MANY: [u8; 16] = [9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 4, 5, 3, 6, 7, 8]
+priv const KINDS_SOME: [u8; 12] = [9, 10, 11, 0, 1, 2, 4, 5, 3, 6, 7, 8]
+priv const KINDS_STILL: [u8; 7] = [9, 0, 10, 11, 3, 1, 2]
+priv const KINDS_FEW: [u8; 5] = [9, 0, 3, 1, 2]
+/// The kind that goes with each way to guess colours.
+priv const KIND_OF_WAY: [u8; 14] = [0, 1, 2, 0, 3, 1, 2, 2, 1, 3, 1, 2, 3, 0]
+
+/// How many times as much as 32 a number counts by its place.
+@overflow(wrap)
+priv fn weight(level: u64, colour: u64, w: u64, h: u64, x: u64, y: u64) -> u32 {
+    let set: u64 = level * 2 + colour
+    let (x, y, w, h) = if w < h { (y, x, h, w) } else { (x, y, w, h) }
+    let a: u64 = 32 / w
+    let x: u64 = x * a + (a + 1) / 2 - 1
+    if w == h {
+        let y: u64 = y * a + (a + 1) / 2 - 1
+        let (x, y) = if x > y { (y, x) } else { (x, y) }
+        return WEIGHTS_SQUARE[set * 528 + y * (y + 1) / 2 + x].to_u32()
+    }
+    let b: u64 = 16 / h
+    WEIGHTS_WIDE[set * 512 + (y * b + (b + 1) / 2 - 1) * 32 + x].to_u32()
+}
+
+/// Which set of kinds there is to choose from.
+@inline(always)
+priv fn kinds_of(h: Head, inter: bool, small: u64, large: u64) -> u64 {
+    if large > 3 { 0 }
+    else if inter { if h.fewer || large == 3 { 3 } else if small == 2 { 2 } else { 1 } }
+    else { if large == 3 { 0 } else if h.fewer || small == 2 { 2 } else { 1 } }
+}
+
+/// Reads the numbers of one square, whose place is given in the tile and in the block, in fours of its plane.
+@overflow(wrap)
+priv fn read_numbers(mut t: Tile, h: Head, d: [u8], b: Block, plane: u64, size: u8, x: u64, y: u64, bx: u64, by: u64) -> Turn {
+    let s: u64 = size.to_u64()
+    let (w4, h4) = (TURN_WIDE[s].to_u64(), TURN_HIGH[s].to_u64())
+    let (lw, lh) = (TURN_ACROSS[s].to_u64(), TURN_DOWN[s].to_u64())
+    let (small, large) = (std.num.min(lw, lh), std.num.max(lw, lh))
+    let at_size: u64 = small + large + 1 >> 1
+    let kind: u64 = as_one(plane > 0)
+    let turn: Turn = Turn { at: t.numbers.len().to_u32(), plane: plane.to_u8(), size, x: bx.to_u8(), y: by.to_u8() }
+    let y: u64 = y & 31
+
+    // What's around it says how much there may be.
+    let place: u64 = 0
+    let sign: i32 = 0
+    let (up, left): (u8, u8) = (0, 0)
+    if plane == 0 {
+        for i in 0..w4 { let v: u8 = t.lit[0][x + i]; up = std.num.max(up, v & 63); sign += (v >> 7).to_i32() - (v >> 6 & 1).to_i32() }
+        for i in 0..h4 { let v: u8 = t.lit_left[0][y + i]; left = std.num.max(left, v & 63); sign += (v >> 7).to_i32() - (v >> 6 & 1).to_i32() }
+        if WIDE[b.size.to_u64()].to_u64() != w4 || HIGH[b.size.to_u64()].to_u64() != h4 {
+            let (low, high) = (std.num.min(up, left), std.num.max(up, left))
+            place = if high == 0 { 1 } else if low == 0 { 2 + as_one(high > 3) } else if high <= 3 { 4 } else if low <= 3 { 5 } else { 6 }
+        }
+    } else {
+        for i in 0..w4 { let v: u8 = t.lit[plane][x + i]; up |= v; sign += (v >> 7).to_i32() - (v >> 6 & 1).to_i32() }
+        for i in 0..h4 { let v: u8 = t.lit_left[plane][y + i]; left |= v; sign += (v >> 7).to_i32() - (v >> 6 & 1).to_i32() }
+        let wide: u64 = std.num.max(WIDE[b.size.to_u64()].to_u64() >> h.kind.half[0], 1)
+        let high: u64 = std.num.max(HIGH[b.size.to_u64()].to_u64() >> h.kind.half[1], 1)
+        place = 7 + as_one(up != 0) + as_one(left != 0) + 3 * as_one(wide * high > w4 * h4)
+    }
+    let empty: bool = t.r.ask(d, mut t.odds, AT_EMPTY + (at_size * 13 + place) * 3)
+
+    let how: u8 = PLAIN
+    if plane == 0 {
+        if !empty {
+            let set: u64 = kinds_of(h, b.inter, small, large)
+            if set > 0 && step_of(h, h.base, b.sort.to_u64()) > 0 {
+                if b.inter {
+                    how = if set == 1 { KINDS_MANY[t.r.pick(d, mut t.odds, AT_KIND_1 + small * 17, 16)] }
+                        else if set == 2 { KINDS_SOME[t.r.pick(d, mut t.odds, AT_KIND_2, 12)] }
+                        else { [AS_IS, PLAIN][t.r.pick(d, mut t.odds, AT_KIND_3 + small * 3, 2)] }
+                } else {
+                    let way: u64 = if b.spread > 0 { [0u64, 1, 2, 6, 0][(b.spread - 1).to_u64()] } else { b.way.to_u64() }
+                    how = if set == 1 { KINDS_STILL[t.r.pick(d, mut t.odds, AT_KIND_STILL_1 + (small * 13 + way) * 8, 7)] }
+                        else { KINDS_FEW[t.r.pick(d, mut t.odds, AT_KIND_STILL_2 + (small * 13 + way) * 6, 5)] }
+                }
+            }
+        }
+        if b.inter { for r in by..std.num.min(by + h4, 32) { for c in bx..std.num.min(bx + w4, 32) { t.kinds[r * 32 + c] = how } } }
+    } else if !b.exact && large <= 3 {
+        if b.inter {
+            // The same as in that place in brightness, if there is that for this size.
+            let c: u64 = if WIDE[b.size.to_u64()] == 1 { 0 } else { bx << h.kind.half[0] }
+            let r: u64 = if HIGH[b.size.to_u64()] == 1 { 0 } else { by << h.kind.half[1] }
+            how = t.kinds[(r * 32 + c) & 1023]
+            let set: u64 = kinds_of(h, true, small, large)
+            if set == 0 || set == 2 && how >= 12 || set == 3 && how != AS_IS { how = PLAIN }
+        } else {
+            how = KIND_OF_WAY[b.colour.to_u64()]
+            if kinds_of(h, false, small, large) == 0 { how = PLAIN }
+        }
+    }
+    turn.how = how
+
+    let seen: u8 = 0
+    if !empty {
+        let (tw, th) = (4u64 << std.num.min(lw, 3), 4u64 << std.num.min(lh, 3))
+        // 0 if there are waves both ways, 1 if only across, 2 if only down.
+        let class: u64 = if how < 10 { 0 } else { 2 - (how & 1).to_u64() }
+        let sum: u64 = std.num.min(lw, 3) + std.num.min(lh, 3)
+        let two: u64 = kind * 2 + as_one(class > 0)
+        let last: u64 = 1 + (match sum {
+            0 => t.r.pick(d, mut t.odds, AT_END_16 + two * 6, 5),
+            1 => t.r.pick(d, mut t.odds, AT_END_32 + two * 7, 6),
+            2 => t.r.pick(d, mut t.odds, AT_END_64 + two * 8, 7),
+            3 => t.r.pick(d, mut t.odds, AT_END_128 + two * 9, 8),
+            4 => t.r.pick(d, mut t.odds, AT_END_256 + two * 10, 9),
+            5 => t.r.pick(d, mut t.odds, AT_END_512 + kind * 11, 10),
+            _ => t.r.pick(d, mut t.odds, AT_END_1024 + kind * 12, 11),
+        })
+        let n: u64 = last
+        if last > 1 { n = (1u64 << (last - 2)) + 1 }
+        if last > 2 {
+            let more: u64 = last - 3
+            if t.r.ask(d, mut t.odds, AT_END_MORE + ((at_size * 2 + kind) * 9 + more) * 3) { n += 1u64 << more }
+            n += t.r.bits(d, more).to_u64()
+        }
+
+        let wide: u64 = tw + 4
+        let _ = std.slice.fill(mut t.near[0..wide * (th + 4)], 0u8)
+        let shift: u64 = 2 + std.num.min(lw, 3)
+        let down: u64 = 2 + std.num.min(lh, 3)
+        let order: u64 = AT_ORDER[s].to_u64()
+        let numbers: u64 = AT_NUMBER + (at_size * 2 + kind) * 210
+        let mores: u64 = AT_MORE + (std.num.min(at_size, 3) * 2 + kind) * 105
+        let places: u64 = s * 25
+        let c: u64 = n - 1
+        loop {
+            let pos: u64 = if class == 0 { ORDERS[order + c].to_u64() } else if class == 2 { c } else { ((c & (th - 1)) << shift) + (c >> down) }
+            let row: u64 = pos >> shift
+            let col: u64 = pos & (tw - 1)
+            let p: u64 = pos + 4 * row
+            // The top two bits have at most 3 of each, the others all.
+            let near: u32 = t.near[p + 1].to_u32() + t.near[p + wide].to_u32()
+            let v: u64 = 0
+            if class == 0 { near += t.near[p + wide + 1].to_u32() } else if class == 1 { near += t.near[p + 2].to_u32() } else { near += t.near[p + 2 * wide].to_u32() }
+            if c == n - 1 {
+                let all: u64 = tw * th
+                let place: u64 = if c == 0 { 0 } else if c <= all / 8 { 1 } else if c <= all / 4 { 2 } else { 3 }
+                v = 1 + t.r.pick(d, mut t.odds, AT_LAST + ((at_size * 2 + kind) * 4 + place) * 4, 3)
+            } else {
+                let place: u64 = 0
+                if class == 0 {
+                    let all: u32 = near + t.near[p + 2].to_u32() + t.near[p + 2 * wide].to_u32()
+                    if pos > 0 { place = std.num.min((all + 64 >> 7).to_u64(), 4) + NEAR_PLACES[places + std.num.min(row, 4) * 5 + std.num.min(col, 4)].to_u64() }
+                } else if class == 1 {
+                    let all: u32 = near + t.near[p + 3].to_u32() + t.near[p + 4].to_u32()
+                    place = 26 + 5 * std.num.min(col, 2) + std.num.min((all + 64 >> 7).to_u64(), 4)
+                } else {
+                    let all: u32 = near + t.near[p + 3 * wide].to_u32() + t.near[p + 4 * wide].to_u32()
+                    place = 26 + 5 * std.num.min(row, 2) + std.num.min((all + 64 >> 7).to_u64(), 4)
+                }
+                v = t.r.pick(d, mut t.odds, numbers + place * 5, 4)
+            }
+            if v > 2 {
+                let place: u64 = std.num.min((near & 63) + 1 >> 1, 6).to_u64()
+                if pos > 0 { place += if (if class == 0 { row < 2 && col < 2 } else if class == 1 { col == 0 } else { row == 0 }) { 7 } else { 14 } }
+                for _ in 0..4u64 {
+                    let more: u64 = t.r.pick(d, mut t.odds, mores + place * 5, 4)
+                    v += more
+                    if more < 3 { break }
+                }
+            }
+            t.near[p] = (v | std.num.min(v, 3) << 6).to_u8()
+            if c == 0 { break }
+            c -= 1
+        }
+
+        // Then their signs, and the rest of large ones.
+        let steps: [i32; 2] = t.steps[plane]
+        let level: u64 = if how < AS_IS && !b.exact { if h.weights is .Some(l) { l[plane] } else { 15 } } else { 15 }
+        let less: u32 = if s == 3 || s == 9 || s == 10 || s == 17 || s == 18 { 1 } else if s == 4 || s == 11 || s == 12 { 2 } else { 0 }
+        let most: i32 = 1i32 << (7 + h.kind.deep)
+        let sum: u32 = 0
+        for c in 0..n {
+            let pos: u64 = if class == 0 { ORDERS[order + c].to_u64() } else if class == 2 { c } else { ((c & (th - 1)) << shift) + (c >> down) }
+            let row: u64 = pos >> shift
+            let v: u32 = (t.near[pos + 4 * row] & 63).to_u32()
+            if v == 0 { continue }
+            let below: bool = if c == 0 { t.r.ask(d, mut t.odds, AT_FIRST_SIGN + (kind * 3 + (if sign < 0 { 1u64 } else if sign > 0 { 2 } else { 0 })) * 3) } else { t.r.chance(d, 16384) }
+            if v > 14 {
+                let long: u64 = 0
+                while !t.r.chance(d, 16384) { long += 1; if long > 19 { t.broken = true; break } }
+                v = (1u32 << long.to_u32() | t.r.bits(d, long)) + 14 & 0xfffff
+            }
+            if c == 0 && v > 0 { seen = if below { 64 } else { 128 } }
+            sum += v
+            let step: u32 = steps[as_one(pos > 0)].to_u32()
+            if level < 15 { step = step * weight(level, kind, tw, th, pos & (tw - 1), row) + 16 >> 5 }
+            let x: i32 = (v * step & 0xffffff).to_i32() >> less.to_i32()
+            x = if below { std.num.max(-x, -most) } else { std.num.min(x, most - 1) }
+            if x != 0 { t.numbers.push(x << 10 | pos.to_i32()) }
+        }
+        seen |= std.num.min(sum, 63).to_u8()
+        turn.many = (t.numbers.len().to_u32() - turn.at).to_u16()
+    }
+    // Outside of the picture there's nothing.
+    let cols: u64 = h.kind.cols - t.cols[0]
+    let rows: u64 = h.kind.rows - b.row.to_u64()
+    if plane > 0 { cols >>= h.kind.half[0]; rows = std.num.max(rows >> h.kind.half[1], 1) }
+    for i in 0..w4 { t.lit[plane][x + i] = if x + i < cols { seen } else { 0 } }
+    for i in 0..h4 { t.lit_left[plane][y + i] = if by + i < rows { seen } else { 0 } }
+    turn
+}

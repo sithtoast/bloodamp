@@ -1,0 +1,178 @@
+/// Turns pictures into what's shown: noise goes over them if there should be some, and then there are 8 bits for each
+/// dot, and half as much colour each way.
+namespace bloodamp.av1
+
+@overflow(wrap)
+priv fn show(mut f: Frame, curve: u32, mix: u32, mut s: bloodamp.h265.Shades, mut p: bloodamp.vp8.Picture) needs { std.tasks.Tasks } {
+    let k: Kind = f.kind
+    // For brightness it counts what the file says, and else what the pictures do. For colours it's the other way.
+    let curve: u32 = if curve == 2 { f.tone[1] } else { curve }
+    let mix: u32 = if f.tone[2] == 2 { mix } else { f.tone[2] }
+    if k.gray {
+        let c: Vec<i16> = std.Vec.filled(f.stride * f.rows / 2 + SPARE, (1i32 << k.deep - 1).to_i16())
+        bloodamp.h265.show(mut f.y, mut c, [f.stride, f.rows], k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p)
+    }
+    else if k.half == [1; 2] { bloodamp.h265.show(mut f.y, mut f.c, [f.stride, f.rows], k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p) }
+    else { bloodamp.vp9.show_more(mut f.y, f.c, [f.stride, f.rows], k.half, k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p) }
+}
+
+/// Random numbers, each made from the last.
+@overflow(wrap)
+priv fn random(mut seed: u32, bits: u32) -> u64 {
+    let bit: u32 = (seed ^ seed >> 1 ^ seed >> 3 ^ seed >> 12) & 1
+    seed = seed >> 1 | bit << 15
+    (seed >> 16 - bits & (1u32 << bits) - 1).to_u64()
+}
+@inline(always) @overflow(wrap)
+priv fn rounded(x: i32, by: i32) -> i32 { (x + (1i32 << by >> 1)) >> by }
+
+/// How wide rows of a sheet of noise are.
+priv const SHEET: u64 = 82
+
+/// A sheet of noise for one plane, where each dot goes on a little from those before it.
+@overflow(wrap)
+priv fn sheet(g: Grain, p: u64, k: Kind, light: [i16]) -> Vec<i16> {
+    let out: Vec<i16> = std.Vec.filled(SHEET * 73, 0i16)
+    let (sx, sy): (u64, u64) = if p == 0 { (0, 0) } else { (k.half[0], k.half[1]) }
+    let (w, h): (u64, u64) = (if sx == 1 { 44 } else { 82 }, if sy == 1 { 38 } else { 73 })
+    if g.many[p] == 0 && !(p > 0 && g.follows) { return out }
+    let seed: u32 = g.seed ^ [0u32, 0xb524, 0x49d8][p]
+    let down: i32 = 12 - k.deep + g.noise_shift
+    for y in 0..h { for x in 0..w { out[y * SHEET + x] = rounded(NOISE[random(mut seed, 11)].to_i32(), down).to_i16() } }
+    let middle: i32 = 128i32 << k.deep - 8
+    let lag: u64 = g.lag.to_u64()
+    for y in 3..h { for x in 3..w - 3 {
+        let sum: i32 = 0
+        let n: u64 = 0
+        for r in 0..lag + 1 { for c in 0..2 * lag + 1 {
+            if r == lag && c == lag { break }
+            sum += out[(y + r - lag) * SHEET + x + c - lag].to_i32() * g.weights[p][n]
+            n += 1
+        } }
+        if p > 0 && g.many[0] > 0 {
+            let v: i32 = 0
+            let o: u64 = ((y - 3 << sy) + 3) * SHEET + (x - 3 << sx) + 3
+            for i in 0..sy + 1 { for m in 0..sx + 1 { v += light[o + i * SHEET + m].to_i32() } }
+            sum += rounded(v, (sx + sy).to_i32()) * g.weights[p][n]
+        }
+        let o: u64 = y * SHEET + x
+        out[o] = std.num.clamp(out[o].to_i32() + rounded(sum, g.weights_shift), -middle, middle - 1).to_i16()
+    } }
+    out
+}
+
+/// How strong noise is for each brightness, from a line through some points.
+@overflow(wrap)
+priv fn strength(g: Grain, p: u64) -> [i32; 257] {
+    let out: [i32; 257] = [0; 257]
+    let n: u64 = g.many[p]
+    if n == 0 { return out }
+    let q: [[i32; 2]; 16] = g.points[p]
+    for x in 0..q[0][0].to_u64() { out[x] = q[0][1] }
+    for i in 0..n - 1 {
+        let wide: i32 = std.num.max(q[i + 1][0] - q[i][0], 1)
+        let by: i32 = (q[i + 1][1] - q[i][1]) * ((65536 + (wide >> 1)) / wide)
+        for x in 0..wide { out[(q[i][0] + x & 255).to_u64()] = q[i][1] + (x * by + 32768 >> 16) }
+    }
+    for x in q[n - 1][0].to_u64()..257 { out[x] = q[n - 1][1] }
+    out
+}
+@inline(always) @overflow(wrap)
+priv fn strength_at(s: [i32; 257], v: i32, up: i32) -> i32 {
+    let x: u64 = (v >> up & 255).to_u64()
+    if up == 0 { return s[x] }
+    s[x] + rounded((s[x + 1] - s[x]) * (v & (1i32 << up) - 1), up)
+}
+
+/// A copy of a picture with noise over it.
+@overflow(wrap)
+priv fn grainy(f: Frame, g: Grain) -> Frame needs { std.tasks.Tasks } {
+    let k: Kind = f.kind
+    let out: Frame = Frame { y: std.Vec.filled(f.y.len(), 0i16), c: std.Vec.filled(f.c.len(), 0i16), kind: k, stride: f.stride, rows: f.rows, tone: f.tone, full: f.full }
+    let light: Vec<i16> = sheet(g, 0, k, [])
+    let s: [i32; 257] = strength(g, 0)
+    let stride: u64 = f.stride
+    // Noise is put down in stripes of 32 rows.
+    std.tasks.par_for_chunks_mut(mut out.y[..], stride * 32, |n, mut o| { sprinkle(mut o, f, g, 0, n, light, s, 0) })
+    if k.gray { return out }
+    let (sx, sy) = (k.half[0], k.half[1])
+    let size: u64 = (stride >> sx) * (f.rows >> sy)
+    for p in 1..3u64 {
+        let noise: Vec<i16> = sheet(g, p, k, light)
+        let s: [i32; 257] = strength(g, if g.follows { 0 } else { p })
+        let from: u64 = (p - 1) * size
+        std.tasks.par_for_chunks_mut(mut out.c[from..from + size], (stride >> sx) * (32 >> sy), |n, mut o| { sprinkle(mut o, f, g, p, n, noise, s, from) })
+    }
+    out
+}
+
+/// The noise of one stripe: squares of it from random places in the sheet, which overlap a little.
+@overflow(wrap)
+priv fn stripe(g: Grain, k: Kind, p: u64, n: u64, noise: [i16]) -> Vec<i32> {
+    let (sx, sy): (u64, u64) = if p == 0 { (0, 0) } else { (k.half[0], k.half[1]) }
+    let (across, down): (u64, u64) = (34 >> sx, 34 >> sy)
+    let wide: u64 = (k.w >> sx) + 48
+    let out: Vec<i32> = std.Vec.filled(wide * down, 0i32)
+    let middle: i32 = 128i32 << k.deep - 8
+    let seed: u32 = g.seed ^ ((n * 37 + 178 & 255) << 8).to_u32() ^ (n * 173 + 105 & 255).to_u32()
+    let x: u64 = 0
+    while x < (k.w + 1) / 2 {
+        let r: u64 = random(mut seed, 8)
+        let ox: u64 = if sx == 1 { 6 + (r >> 4) } else { 9 + (r >> 4) * 2 }
+        let oy: u64 = if sy == 1 { 6 + (r & 15) } else { 9 + (r & 15) * 2 }
+        let to: u64 = if sx == 1 { x } else { 2 * x }
+        for i in 0..down { for c in 0..across {
+            let v: i32 = noise[(oy + i) * SHEET + ox + c].to_i32()
+            let o: u64 = i * wide + to + c
+            if c < 2 >> sx && g.overlaps && x > 0 { v = blended(out[o], v, c, sx, middle) }
+            out[o] = v
+        } }
+        x += 16
+    }
+    out
+}
+/// Goes from one square to the next, where `i` is how far that is already.
+@inline(always) @overflow(wrap)
+priv fn blended(a: i32, b: i32, i: u64, half: u64, middle: i32) -> i32 {
+    let v: i32 = if half == 1 { a * 23 + b * 22 } else if i == 0 { a * 27 + b * 17 } else { a * 17 + b * 27 }
+    std.num.clamp(v + 16 >> 5, -middle, middle - 1)
+}
+
+/// Puts a stripe of noise over what's below it.
+@overflow(wrap)
+priv fn sprinkle(mut out: [i16], f: Frame, g: Grain, p: u64, n: u64, noise: [i16], s: [i32; 257], from: u64) {
+    let k: Kind = f.kind
+    let (sx, sy): (u64, u64) = if p == 0 { (0, 0) } else { (k.half[0], k.half[1]) }
+    let each: u64 = 32 >> sy
+    let (w, h) = (k.w + sx >> sx, k.h + sy >> sy)
+    if n * each >= h { return }
+    let stride: u64 = f.stride >> sx
+    let rows: u64 = std.num.min(each, h - n * each)
+    let plain: bool = g.many[p] == 0 && !(p > 0 && g.follows)
+    let now: Vec<i32> = if plain { [] } else { stripe(g, k, p, n, noise) }
+    let before: Vec<i32> = if n > 0 && g.overlaps && !plain { stripe(g, k, p, n - 1, noise) } else { [] }
+    let wide: u64 = (k.w >> sx) + 48
+    let up: i32 = k.deep - 8
+    let middle: i32 = 128i32 << up
+    let (low, top): (i32, i32) = if g.narrow { (16i32 << up, (if p == 0 || f.tone[2] == 0 { 235i32 } else { 240 }) << up) } else { (0, (256i32 << up) - 1) }
+    let most: i32 = (256i32 << up) - 1
+    for y in 0..rows {
+        let o: u64 = (n * each + y) * stride
+        if plain { if p == 0 { let _ = std.slice.copy_from(mut out[y * stride..y * stride + w], f.y[o..o + w]) } else { let _ = std.slice.copy_from(mut out[y * stride..y * stride + w], f.c[from + o..from + o + w]) }; continue }
+        let light: u64 = (n * each + y << sy) * f.stride
+        for x in 0..w {
+            let v: i32 = now[y * wide + x]
+            if y < 2 >> sy && before.len() > 0 { v = blended(before[(y + each) * wide + x], v, y, sy, middle) }
+            let was: i32 = 0
+            let at: i32 = 0
+            if p == 0 { was = f.y[o + x].to_i32(); at = was } else {
+                was = f.c[from + o + x].to_i32()
+                let l: u64 = light + (x << sx)
+                at = f.y[l].to_i32()
+                if sx == 1 { at = at + f.y[light + std.num.min((x << 1) + 1, k.w - 1)].to_i32() + 1 >> 1 }
+                if !g.follows { at = std.num.clamp((at * g.by_light[p - 1] + was * g.by[p - 1] >> 6) + (g.plus[p - 1] << up), 0, most) }
+            }
+            out[y * stride + x] = std.num.clamp(was + rounded(strength_at(s, at, up) * v, g.shift), low, top).to_i16()
+        }
+    }
+}

@@ -1,0 +1,727 @@
+/// Reads what comes before a picture's data, and keeps track of what later ones need of it.
+namespace bloodamp.av1
+
+/// A piece of a packet: what it is, where its data is, and which layer it's for, if it says so.
+@derive(Copy)
+priv struct Piece { what: u32 = 0, from: u64 = 0, to: u64 = 0, layer: Option<u32> = .None }
+
+/// The piece that starts at `at`.
+@overflow(wrap)
+priv fn part(p: [u8], at: u64) -> Option<Piece> {
+    if at >= p.len() { return .None }
+    let b: u8 = p[at]
+    if b & 0x80 != 0 { return .None }
+    let o: Piece = Piece { what: (b >> 3 & 15).to_u32(), from: at + 1, to: p.len() }
+    if b & 4 != 0 {
+        if o.from >= p.len() { return .None }
+        let e: u32 = p[o.from].to_u32()
+        o.layer = .Some(1u32 << (e >> 5) | 256u32 << (e >> 3 & 3))
+        o.from += 1
+    }
+    if b & 2 != 0 {
+        let size: u64 = 0
+        for i in 0..8u64 {
+            if o.from >= p.len() { return .None }
+            let x: u64 = p[o.from].to_u64()
+            o.from += 1
+            size |= (x & 127) << 7 * i
+            if x < 128 { break }
+        }
+        if size > p.len() - o.from { return .None }
+        o.to = o.from + size
+    }
+    .Some(o)
+}
+
+/// Reads bits, with nothing but zeros after the end.
+@derive(Copy)
+priv struct Bits { at: u64 = 0 }
+@overflow(wrap)
+pub fn Bits.take(mut b: Bits, d: [u8], n: u64) -> u32 {
+    let x: u32 = 0
+    for _ in 0..n {
+        let i: u64 = b.at >> 3
+        x = x << 1 | (if i < d.len() { (d[i] >> (7 - (b.at & 7)).to_u8() & 1).to_u32() } else { 0 })
+        b.at += 1
+    }
+    x
+}
+pub fn Bits.flag(mut b: Bits, d: [u8]) -> bool { b.take(d, 1) == 1 }
+/// A number with a sign, of `n` bits in all.
+@overflow(wrap)
+pub fn Bits.signed(mut b: Bits, d: [u8], n: u64) -> i32 { let x: i32 = b.take(d, n).to_i32(); if x >= 1i32 << (n - 1).to_i32() { x - (1i32 << n.to_i32()) } else { x } }
+/// One of `n` numbers, where the first few take a bit less.
+@overflow(wrap)
+pub fn Bits.of(mut b: Bits, d: [u8], n: u32) -> u32 {
+    let w: u32 = 32 - n.leading_zeros()
+    let m: u32 = (1u32 << w) - n
+    let v: u32 = b.take(d, (w - 1).to_u64())
+    if v < m { v } else { (v << 1) - m + b.take(d, 1) }
+}
+
+/// What's true for many pictures, if they can be decoded.
+priv fn series(d: [u8]) -> Option<Series> {
+    let b: Bits = Bits {}
+    let s: Series = Series { there: true }
+    let profile: u32 = b.take(d, 3)
+    if profile > 2 { return .None }
+    let _ = b.flag(d)
+    s.small = b.flag(d)
+    if s.small { let _ = b.take(d, 5) }
+    else {
+        let paced: bool = b.flag(d)
+        if paced {
+            let _ = b.take(d, 32)
+            let _ = b.take(d, 32)
+            s.even = b.flag(d)
+            if s.even { let n: u64 = 0; while n < 32 && !b.flag(d) { n += 1 }; if n < 32 { let _ = b.take(d, n) } }
+            s.timed = b.flag(d)
+            if s.timed {
+                s.delay_bits = b.take(d, 5).to_u64() + 1
+                let _ = b.take(d, 32)
+                s.removal_bits = b.take(d, 5).to_u64() + 1
+                s.time_bits = b.take(d, 5).to_u64() + 1
+            }
+        }
+        let waits: bool = b.flag(d)
+        s.points = b.take(d, 5).to_u64() + 1
+        for i in 0..s.points {
+            s.layers[i] = b.take(d, 12)
+            if b.take(d, 5) > 7 { let _ = b.flag(d) }
+            if s.timed {
+                s.has_times[i] = b.flag(d)
+                if s.has_times[i] { let _ = b.take(d, s.delay_bits); let _ = b.take(d, s.delay_bits); let _ = b.flag(d) }
+            }
+            if waits && b.flag(d) { let _ = b.take(d, 4) }
+        }
+    }
+    s.size_bits = [b.take(d, 4).to_u64() + 1, 1]
+    s.size_bits[1] = b.take(d, 4).to_u64() + 1
+    s.size = [b.take(d, s.size_bits[0]).to_u64() + 1, 1]
+    s.size[1] = b.take(d, s.size_bits[1]).to_u64() + 1
+    s.ids = !s.small && b.flag(d)
+    if s.ids { s.id_less = b.take(d, 4).to_u64() + 2; s.id_bits = b.take(d, 3).to_u64() + 1 + s.id_less }
+    s.large = b.flag(d)
+    s.spreads = b.flag(d)
+    s.edges = b.flag(d)
+    if !s.small {
+        s.mixes = b.flag(d)
+        s.masks = b.flag(d)
+        s.bends = b.flag(d)
+        s.twofold = b.flag(d)
+        let ordered: bool = b.flag(d)
+        if ordered { s.distances = b.flag(d); s.fields = b.flag(d) }
+        s.screen = if b.flag(d) { 2 } else { b.take(d, 1) }
+        s.whole = if s.screen == 0 || b.flag(d) { 2 } else { b.take(d, 1) }
+        if ordered { s.order_bits = b.take(d, 3) + 1 }
+    }
+    s.widens = b.flag(d)
+    s.clears = b.flag(d)
+    s.restores = b.flag(d)
+
+    let k: Kind = Kind {}
+    let high: bool = b.flag(d)
+    k.deep = if profile == 2 && high && b.flag(d) { 12 } else if high { 10 } else { 8 }
+    k.gray = profile != 1 && b.flag(d)
+    if b.flag(d) { for i in 0..3u64 { s.tone[i] = b.take(d, 8) } }
+    if k.gray { s.full = b.flag(d) }
+    else {
+        if s.tone[0] == 1 && s.tone[1] == 13 && s.tone[2] == 0 { s.full = true; k.half = [0, 0] }
+        else {
+            s.full = b.flag(d)
+            if profile == 1 { k.half = [0, 0] }
+            else if profile == 2 {
+                if k.deep == 12 { k.half[0] = b.take(d, 1).to_u64(); k.half[1] = if k.half[0] == 1 { b.take(d, 1).to_u64() } else { 0 } }
+                else { k.half = [1, 0] }
+            }
+            if k.half[1] == 1 { let _ = b.take(d, 2) }
+        }
+        s.apart = b.flag(d)
+    }
+    s.grain = b.flag(d)
+    s.kind = k
+    if b.at > d.len() * 8 { .None } else { .Some(s) }
+}
+
+/// How much later `a` is than `b`, where only the lowest bits are known.
+@inline(always) @overflow(wrap)
+priv fn later(s: Series, a: u32, b: u32) -> i32 {
+    if s.order_bits == 0 { return 0 }
+    let m: i32 = 1i32 << (s.order_bits - 1).to_i32()
+    let x: i32 = a.to_i32() - b.to_i32()
+    (x & (m - 1)) - (x & m)
+}
+
+/// How often `size` has to be doubled to be at least as much as `target`.
+@overflow(wrap)
+priv fn doublings(size: u64, target: u64) -> u64 { let k: u64 = 0; while size << k < target { k += 1 }; k }
+
+/// Reads how large a picture is.
+@overflow(wrap)
+priv fn read_size(mut h: Head, mut b: Bits, d: [u8], own: bool) {
+    h.kind.w = h.s.size[0]
+    h.kind.h = h.s.size[1]
+    if own { h.kind.w = b.take(d, h.s.size_bits[0]).to_u64() + 1; h.kind.h = b.take(d, h.s.size_bits[1]).to_u64() + 1 }
+    read_wider(mut h, mut b, d)
+    // The size it's meant to be shown at.
+    if b.flag(d) { let _ = b.take(d, 32) }
+}
+@overflow(wrap)
+priv fn read_wider(mut h: Head, mut b: Bits, d: [u8]) {
+    h.wider = if h.s.widens && b.flag(d) { b.take(d, 3).to_u64() + 9 } else { 8 }
+    // It never gets narrower than 16 by that.
+    h.kind.across = std.num.max((h.kind.w * 8 + h.wider / 2) / h.wider, std.num.min(h.kind.w, 16))
+    if h.kind.across == h.kind.w { h.wider = 8 }
+    h.kind.cols = 2 * ((h.kind.across + 7) >> 3)
+    h.kind.rows = 2 * ((h.kind.h + 7) >> 3)
+}
+
+/// How much larger `from` is than `to`, in 16384ths.
+@inline(always)
+priv fn scale_of(from: u64, to: u64) -> u64 { ((from << 14) + to / 2) / to }
+
+/// Works out which pictures are referred to when only two are named.
+@overflow(wrap)
+priv fn guess_refs(mut h: Head, g: Reading, last: u64, golden: u64) {
+    let at: [i32; 8] = [0; 8]
+    for i in 0..8u64 { at[i] = later(h.s, g.slots[i].order, h.order) }
+    let refs: [i32; 8] = [-1; 8]
+    let used: [bool; 8] = [false; 8]
+    refs[1] = last.to_i32()
+    refs[4] = golden.to_i32()
+    used[last] = true
+    used[golden] = true
+    // The latest that comes after this one, then the two next ones, and then those before from the latest on.
+    for (to, how) in [(7u64, 0u64), (5, 1), (6, 1), (2, 2), (3, 2), (5, 2), (6, 2), (7, 2)] {
+        if refs[to] >= 0 { continue }
+        let best: i32 = -1
+        let where: i32 = 0
+        for i in 0..8u64 {
+            if used[i] || (at[i] >= 0) != (how < 2) { continue }
+            if best < 0 || (if how == 1 { at[i] < where } else { at[i] >= where }) { best = i.to_i32(); where = at[i] }
+        }
+        if best >= 0 { refs[to] = best; used[best.to_u64()] = true }
+    }
+    let first: u64 = 0
+    for i in 1..8u64 { if at[i] < at[first] { first = i } }
+    for i in 1..8u64 { h.refs[i] = if refs[i] >= 0 { refs[i].to_u64() } else { first } }
+}
+
+/// Reads how a picture is divided. False if it can't be.
+@overflow(wrap)
+priv fn read_tiles_at(mut h: Head, mut b: Bits, d: [u8]) -> bool {
+    let up: u64 = if h.s.large { 5 } else { 4 }
+    let cols: u64 = h.kind.cols + h.side - 1 >> up
+    let rows: u64 = h.kind.rows + h.side - 1 >> up
+    let widest: u64 = 4096 >> up + 2
+    let area: u64 = 4096 * 2304 >> 2 * (up + 2)
+    let least: u64 = doublings(widest, cols)
+    let least_both: u64 = std.num.max(least, doublings(area, rows * cols))
+    let n: u64 = 0
+    let at: u64 = 0
+    if b.flag(d) {
+        let most: u64 = doublings(1, std.num.min(cols, 64))
+        h.split[0] = least
+        while h.split[0] < most && b.flag(d) { h.split[0] += 1 }
+        let size: u64 = cols + (1u64 << h.split[0]) - 1 >> h.split[0]
+        while at < cols { h.col_at[n & 63] = at << up; n += 1; at += size }
+        h.tiles[0] = n
+        let most: u64 = doublings(1, std.num.min(rows, 64))
+        h.split[1] = if least_both > h.split[0] { least_both - h.split[0] } else { 0 }
+        while h.split[1] < most && b.flag(d) { h.split[1] += 1 }
+        let size: u64 = rows + (1u64 << h.split[1]) - 1 >> h.split[1]
+        n = 0
+        at = 0
+        while at < rows { h.row_at[n & 63] = at << up; n += 1; at += size }
+        h.tiles[1] = n
+    } else {
+        let largest: u64 = 0
+        while at < cols && n < 64 {
+            h.col_at[n] = at << up
+            let size: u64 = b.of(d, std.num.min(cols - at, widest).to_u32()).to_u64() + 1
+            largest = std.num.max(largest, size)
+            at += size
+            n += 1
+        }
+        if at < cols { return false }
+        h.tiles[0] = n
+        h.split[0] = doublings(1, n)
+        let area: u64 = if least_both > 0 { rows * cols >> least_both + 1 } else { rows * cols }
+        let highest: u64 = std.num.max(area / largest, 1)
+        n = 0
+        at = 0
+        while at < rows && n < 64 {
+            h.row_at[n] = at << up
+            at += b.of(d, std.num.min(rows - at, highest).to_u32()).to_u64() + 1
+            n += 1
+        }
+        if at < rows { return false }
+        h.tiles[1] = n
+        h.split[1] = doublings(1, n)
+    }
+    if h.tiles[0] > 64 || h.tiles[1] > 64 { return false }
+    h.col_at[h.tiles[0]] = h.kind.cols
+    h.row_at[h.tiles[1]] = h.kind.rows
+    if h.split[0] + h.split[1] > 0 {
+        h.teacher = b.take(d, h.split[0] + h.split[1]).to_u64()
+        h.size_bytes = b.take(d, 2).to_u64() + 1
+    }
+    h.teacher < h.tiles[0] * h.tiles[1]
+}
+
+/// The step that numbers have in some sort of place, where a tile may have changed it.
+@inline(always) @overflow(wrap)
+priv fn step_of(h: Head, base: i32, sort: u64) -> i32 { if h.sorts && h.kept.told[sort][0] { std.num.clamp(base + h.kept.value[sort][0], 0, 255) } else { base } }
+
+/// A number near `r`, of `n` in all, that's shorter the nearer it is.
+@overflow(wrap)
+priv fn read_near(mut b: Bits, d: [u8], n: i32, r: i32) -> i32 {
+    let i: i32 = 0
+    let from: i32 = 0
+    let v: i32 = 0
+    loop {
+        let bits: i32 = if i > 0 { 2 + i } else { 3 }
+        let a: i32 = 1i32 << bits
+        if n <= from + 3 * a { v = b.of(d, (n - from).to_u32()).to_i32() + from; break }
+        if !b.flag(d) { v = b.take(d, bits.to_u64()).to_i32() + from; break }
+        i += 1
+        from += a
+    }
+    if r << 1 <= n { around(r, v) } else { n - 1 - around(n - 1 - r, v) }
+}
+/// Numbers that go away from `r` to both sides in turn.
+@overflow(wrap)
+priv fn around(r: i32, v: i32) -> i32 { if v > 2 * r { v } else if v & 1 == 1 { r - (v + 1 >> 1) } else { r + (v >> 1) } }
+
+/// Reads how a whole picture moved, turned or was stretched against others.
+@overflow(wrap)
+priv fn read_global(mut h: Head, mut b: Bits, d: [u8]) {
+    let before: [[i32; 6]; 8] = h.kept.global
+    h.kept.global = [[0, 0, 65536, 0, 0, 65536]; 8]
+    if h.alone { return }
+    for ref in 1..8u64 {
+        let kind: u8 = if !b.flag(d) { 0 } else if b.flag(d) { 2 } else if b.flag(d) { 1 } else { 3 }
+        h.global[ref] = kind
+        let g: [i32; 6] = h.kept.global[ref]
+        let list: [u64; 6] = if kind == 3 { [2, 3, 4, 5, 0, 1] } else if kind == 2 { [2, 3, 0, 1, 6, 6] } else if kind == 1 { [0, 1, 6, 6, 6, 6] } else { [6; 6] }
+        for i in list {
+            if i > 5 { continue }
+            let (all, part): (i32, i32) = if i >= 2 { (12, 15) } else if kind == 1 { if h.fine { (9, 3) } else { (8, 2) } } else { (12, 6) }
+            let up: i32 = 16 - part
+            let one: i32 = if i % 3 == 2 { 1 } else { 0 }
+            let r: i32 = (before[ref][i] >> up) - (one << part)
+            let most: i32 = 1i32 << all
+            g[i] = (read_near(mut b, d, 2 * most + 1, r + most) - most << up) + (one << 16)
+            if kind == 2 && i == 3 { g[4] = -g[3]; g[5] = g[2] }
+        }
+        h.kept.global[ref] = g
+    }
+}
+
+/// Reads what noise goes over a picture. False if it's like that of one that isn't referred to.
+@overflow(wrap)
+priv fn read_grain(mut h: Head, mut b: Bits, d: [u8], g: Reading, inter: bool) -> bool {
+    h.grain = Grain {}
+    if !h.s.grain || !h.shown && !h.showable || !b.flag(d) { return true }
+    let n: Grain = Grain { on: true, seed: b.take(d, 16) }
+    if inter && !b.flag(d) {
+        let from: u64 = b.take(d, 3).to_u64()
+        let seed: u32 = n.seed
+        n = g.slots[from].grain
+        n.seed = seed
+        h.grain = n
+        return true
+    }
+    let k: Kind = h.kind
+    n.many[0] = b.take(d, 4).to_u64()
+    if n.many[0] > 14 { return false }
+    for i in 0..n.many[0] { n.points[0][i] = [b.take(d, 8).to_i32(), b.take(d, 8).to_i32()] }
+    n.follows = !k.gray && b.flag(d)
+    if !(k.gray || n.follows || k.half[0] == 1 && k.half[1] == 1 && n.many[0] == 0) {
+        for p in 1..3u64 {
+            n.many[p] = b.take(d, 4).to_u64()
+            if n.many[p] > 10 { return false }
+            for i in 0..n.many[p] { n.points[p][i] = [b.take(d, 8).to_i32(), b.take(d, 8).to_i32()] }
+        }
+    }
+    n.shift = b.take(d, 2).to_i32() + 8
+    n.lag = b.take(d, 2).to_i64()
+    let many: u64 = (2 * n.lag * (n.lag + 1)).to_u64()
+    if n.many[0] > 0 { for i in 0..many { n.weights[0][i] = b.take(d, 8).to_i32() - 128 } }
+    for p in 1..3u64 {
+        if !n.follows && n.many[p] == 0 { continue }
+        for i in 0..many + (if n.many[0] > 0 { 1 } else { 0 }) { n.weights[p][i] = b.take(d, 8).to_i32() - 128 }
+    }
+    n.weights_shift = b.take(d, 2).to_i32() + 6
+    n.noise_shift = b.take(d, 2).to_i32()
+    for p in 0..2u64 {
+        if n.many[p + 1] == 0 { continue }
+        n.by[p] = b.take(d, 8).to_i32() - 128
+        n.by_light[p] = b.take(d, 8).to_i32() - 128
+        n.plus[p] = b.take(d, 9).to_i32() - 256
+    }
+    n.overlaps = b.flag(d)
+    n.narrow = b.flag(d)
+    h.grain = n
+    true
+}
+
+/// What came of reading the start of a picture.
+priv enum Told { Wrong, Again(u64), New(u64) }
+
+/// Reads the start of a picture into `g.head`, and answers where it ends in bits, or which picture is only shown
+/// again. `layer` says which one it's for.
+@overflow(wrap)
+priv fn read_head(mut g: Reading, d: [u8], layer: Option<u32>) -> Told {
+    let s: Series = g.s
+    if !s.there { return .Wrong }
+    let b: Bits = Bits {}
+    let h: Head = Head { s, kind: s.kind, side: if s.large { 32 } else { 16 } }
+    let kind: u32 = 0
+    if s.small { h.sturdy = true }
+    else {
+        if b.flag(d) { return .Again(b.take(d, 3).to_u64()) }
+        kind = b.take(d, 2)
+        h.shown = b.flag(d)
+        if h.shown && s.timed && !s.even { let _ = b.take(d, s.time_bits) }
+        h.showable = if h.shown { kind != 0 } else { b.flag(d) }
+        h.sturdy = kind == 3 || kind == 0 && h.shown || b.flag(d)
+    }
+    h.key = kind == 0
+    h.alone = kind == 0 || kind == 2
+    if h.key && h.shown { for i in 0..8u64 { g.slots[i].there = false; g.slots[i].order = 0 } }
+    h.fixed = b.flag(d)
+    h.screen = (if s.screen == 2 { b.take(d, 1) } else { s.screen }) == 1
+    if h.screen { h.whole = (if s.whole == 2 { b.take(d, 1) } else { s.whole }) == 1 }
+    if h.alone { h.whole = true }
+    if s.ids { let _ = b.take(d, s.id_bits) }
+    let own: bool = kind == 3 || !s.small && b.flag(d)
+    h.order = b.take(d, s.order_bits.to_u64())
+    let after: u64 = if h.alone || h.sturdy { 7 } else { b.take(d, 3).to_u64() }
+    if s.timed && b.flag(d) {
+        for i in 0..s.points {
+            if !s.has_times[i] { continue }
+            let of: u32 = s.layers[i]
+            let all: u32 = layer ?? 0x101
+            if of == 0 || of & all == all { let _ = b.take(d, s.removal_bits) }
+        }
+    }
+    h.renews = if kind == 3 || h.key && h.shown { 255 } else { b.take(d, 8) }
+    if (!h.alone || h.renews != 255) && h.sturdy && s.order_bits > 0 {
+        for i in 0..8u64 {
+            let o: u32 = b.take(d, s.order_bits.to_u64())
+            // One that got lost can't be used.
+            if o != g.slots[i].order || !g.slots[i].there { g.slots[i].there = false; g.slots[i].order = o }
+        }
+    }
+    if h.alone {
+        read_size(mut h, mut b, d, own)
+        if h.screen && h.kind.w == h.kind.across { h.copies = b.flag(d) }
+    } else {
+        let short: bool = s.order_bits > 0 && b.flag(d)
+        if short { let last: u64 = b.take(d, 3).to_u64(); let golden: u64 = b.take(d, 3).to_u64(); guess_refs(mut h, g, last, golden) }
+        for i in 1..8u64 {
+            if !short { h.refs[i] = b.take(d, 3).to_u64() }
+            if s.ids { let _ = b.take(d, s.id_less) }
+        }
+        let found: bool = false
+        if own && !h.sturdy {
+            for i in 1..8u64 {
+                if !b.flag(d) { continue }
+                let from: Kind = g.slots[h.refs[i]].kind
+                h.kind.w = from.w
+                h.kind.h = from.h
+                read_wider(mut h, mut b, d)
+                found = true
+                break
+            }
+        }
+        if !found { read_size(mut h, mut b, d, own) }
+        h.fine = !h.whole && b.flag(d)
+        h.filter = if b.flag(d) { 4 } else { b.take(d, 2).to_u8() }
+        h.blends = b.flag(d)
+        h.field = !h.sturdy && s.fields && b.flag(d)
+        for i in 1..8u64 {
+            let o: Slot = g.slots[h.refs[i]]
+            if !o.there || o.kind.deep != h.kind.deep || o.kind.half != h.kind.half || o.kind.gray != h.kind.gray { return .Wrong }
+            if 2 * h.kind.across < o.kind.w || 2 * h.kind.h < o.kind.h || h.kind.across > 16 * o.kind.w || h.kind.h > 16 * o.kind.h { return .Wrong }
+            h.orders[i] = o.order
+            h.later[i] = later(s, o.order, h.order) > 0
+            h.before[i] = later(s, o.order, h.order) < 0
+            h.scaled[i] = scale_of(o.kind.w, h.kind.across) != 16384 || scale_of(o.kind.h, h.kind.h) != 16384
+        }
+    }
+    if h.kind.w * h.kind.h > MOST || h.kind.w > 32768 || h.kind.h > 32768 || h.kind.w < 1 { return .Wrong }
+    h.learns = !(s.small || h.fixed) && !b.flag(d)
+    if after < 7 {
+        h.after = .Some(h.refs[after + 1])
+        h.kept = g.slots[h.refs[after + 1]].kept
+    }
+    if !read_tiles_at(mut h, mut b, d) { return .Wrong }
+
+    h.base = b.take(d, 8).to_i32()
+    h.finer[0][0] = read_change(mut b, d)
+    if !h.kind.gray {
+        let apart: bool = s.apart && b.flag(d)
+        h.finer[1] = [read_change(mut b, d), 0]
+        h.finer[1][1] = read_change(mut b, d)
+        h.finer[2] = h.finer[1]
+        if apart { h.finer[2] = [read_change(mut b, d), 0]; h.finer[2][1] = read_change(mut b, d) }
+    }
+    if b.flag(d) {
+        let w: [u64; 3] = [b.take(d, 4).to_u64(), 0, 0]
+        w[1] = b.take(d, 4).to_u64()
+        w[2] = if s.apart { b.take(d, 4).to_u64() } else { w[1] }
+        h.weights = .Some(w)
+    }
+
+    h.sorts = b.flag(d)
+    if h.sorts {
+        let data: bool = true
+        h.sorts_told = true
+        if after < 7 {
+            h.sorts_told = b.flag(d)
+            if h.sorts_told { h.sorts_guessed = b.flag(d) }
+            data = b.flag(d)
+        }
+        if data {
+            for i in 0..8u64 { for j in 0..8u64 {
+                let bits: u64 = [8u64, 6, 6, 6, 6, 3, 0, 0][j]
+                let most: i32 = [255i32, 63, 63, 63, 63, 7, 0, 0][j]
+                h.kept.told[i][j] = b.flag(d)
+                h.kept.value[i][j] = if !h.kept.told[i][j] { 0 } else if j < 5 { std.num.clamp(b.signed(d, bits + 1), -most, most) } else { std.num.min(b.take(d, bits).to_i32(), most) }
+            } }
+        }
+        for i in 0..8u64 { for j in 0..8u64 { if h.kept.told[i][j] { h.sort_last = i.to_i32(); if j >= 5 { h.sort_first = true } } } }
+    } else { h.kept.told = [[false; 8]; 8]; h.kept.value = [[0; 8]; 8] }
+
+    h.delta_q = h.base > 0 && b.flag(d)
+    if h.delta_q {
+        h.delta_q_up = b.take(d, 2)
+        h.delta_level = !h.copies && b.flag(d)
+        if h.delta_level { h.delta_level_up = b.take(d, 2); h.delta_levels = b.flag(d) }
+    }
+    h.all_exact = true
+    for i in 0..8u64 {
+        h.exact[i] = step_of(h, h.base, i) == 0 && h.finer == [[0; 2]; 3]
+        if !h.exact[i] { h.all_exact = false }
+    }
+
+    if h.all_exact || h.copies { let k: Kept = Kept {}; h.kept.by_ref = k.by_ref; h.kept.by_way = k.by_way }
+    else {
+        h.level[0] = b.take(d, 6).to_i32()
+        h.level[1] = b.take(d, 6).to_i32()
+        if !h.kind.gray && (h.level[0] != 0 || h.level[1] != 0) { h.level[2] = b.take(d, 6).to_i32(); h.level[3] = b.take(d, 6).to_i32() }
+        h.sharp = b.take(d, 3).to_i32()
+        h.adjust = b.flag(d)
+        if h.adjust && b.flag(d) {
+            for i in 0..8u64 { if b.flag(d) { h.kept.by_ref[i] = b.signed(d, 7) } }
+            for i in 0..2u64 { if b.flag(d) { h.kept.by_way[i] = b.signed(d, 7) } }
+        }
+    }
+    if !(h.all_exact || h.copies || !s.clears) {
+        h.damping = b.take(d, 2).to_i32() + 3
+        h.clear_bits = b.take(d, 2).to_u64()
+        for i in 0..1u64 << h.clear_bits { for j in 0..(if h.kind.gray { 1u64 } else { 2 }) {
+            h.clears[i][2 * j] = b.take(d, 4).to_i32()
+            let x: i32 = b.take(d, 2).to_i32()
+            h.clears[i][2 * j + 1] = if x == 3 { 4 } else { x }
+        } }
+    }
+    if !(h.all_exact && h.kind.w == h.kind.across || h.copies || !s.restores) {
+        for p in 0..(if h.kind.gray { 1u64 } else { 3 }) { h.restores[p] = [0u8, 3, 1, 2][b.take(d, 2).to_u64()] }
+        if h.restores != [0; 3] {
+            let up: u64 = b.take(d, 1).to_u64()
+            if s.large { up += 1 } else if up == 1 { up += b.take(d, 1).to_u64() }
+            h.restore_size[0] = 64u64 << up
+            let less: u64 = if h.kind.half == [1, 1] && (h.restores[1] != 0 || h.restores[2] != 0) { b.take(d, 1).to_u64() } else { 0 }
+            h.restore_size[1] = h.restore_size[0] >> less
+            h.restore_size[2] = h.restore_size[1]
+        }
+    }
+    h.picks = !h.all_exact && b.flag(d)
+    h.pairs = !h.alone && b.flag(d)
+    if h.pairs && s.order_bits > 0 {
+        // The nearest one before and the nearest one after, or the two before.
+        let near: [u64; 2] = [0; 2]
+        for i in 1..8u64 {
+            let x: i32 = later(s, h.orders[i], h.order)
+            if x < 0 && (near[0] == 0 || later(s, h.orders[i], h.orders[near[0]]) > 0) { near[0] = i }
+            if x > 0 && (near[1] == 0 || later(s, h.orders[i], h.orders[near[1]]) < 0) { near[1] = i }
+        }
+        if near[0] > 0 && near[1] == 0 {
+            for i in 1..8u64 { if later(s, h.orders[i], h.orders[near[0]]) < 0 && (near[1] == 0 || later(s, h.orders[i], h.orders[near[1]]) > 0) { near[1] = i } }
+        }
+        if near[0] > 0 && near[1] > 0 {
+            h.skip_pair = [std.num.min(near[0], near[1]).to_i8(), std.num.max(near[0], near[1]).to_i8()]
+            h.skips_all = b.flag(d)
+        }
+    }
+    h.bends = !h.alone && !h.sturdy && s.bends && b.flag(d)
+    h.fewer = b.flag(d)
+    read_global(mut h, mut b, d)
+    if !read_grain(mut h, mut b, d, g, kind == 1) { return .Wrong }
+    if b.at > d.len() * 8 { return .Wrong }
+    g.head = h
+    .New(b.at)
+}
+@overflow(wrap)
+priv fn read_change(mut b: Bits, d: [u8]) -> i32 { if b.flag(d) { b.signed(d, 7) } else { 0 } }
+
+/// Reads a packet: everything that's said in it, and its pictures, which are put into `out`.
+@overflow(wrap)
+priv fn read_packet(mut g: Reading, p: Vec<u8>, time: u64, mut out: Vec<Job>, mut spare: Vec<Job>) needs { std.tasks.Tasks } {
+    let at: u64 = 0
+    while part(p, at) is .Some(o) {
+        at = o.to
+        if o.what != 1 && o.what != 2 && g.s.layers[0] != 0 { if o.layer is .Some(l) { if g.s.layers[0] & l != l { continue } } }
+        match o.what {
+            1 => { g.s = series(p[o.from..o.to]) ?? Series {}; g.open = false },
+            2 => g.open = false,
+            3 | 6 | 7 => {
+                // The same start can come again for safety.
+                if g.open { continue }
+                match read_head(mut g, p[o.from..o.to], o.layer) {
+                    .Again(slot) => {
+                        let j: Job = spare.pop() ?? Job {}
+                        if show_again(mut g, mut j, slot) { j.time = time; push_shown(g, mut out, move j) } else { spare.push(j) }
+                    },
+                    .New(bits) => {
+                        g.open = true
+                        g.parts.clear()
+                        if o.what == 6 { read_group(mut g, p, o.from + (bits + 7 >> 3), o.to, time, mut out, mut spare) }
+                    },
+                    .Wrong => (),
+                }
+            },
+            4 => if g.open { read_group(mut g, p, o.from, o.to, time, mut out, mut spare) },
+            _ => (),
+        }
+    }
+}
+
+/// Of the layers of one picture, only the last is meant to be seen.
+priv fn push_shown(g: Reading, mut out: Vec<Job>, move j: Job) {
+    let seen: bool = j.again.is_some() || j.head.shown
+    if seen && g.s.layers[0] >> 8 > 1 { for o in mut out { o.head.shown = false; if o.again.is_some() && !o.anew { o.again = .Some(99) } } }
+    out.push(j)
+}
+
+/// Takes in where the data of some tiles is, and once all are there, reads the picture.
+@overflow(wrap)
+priv fn read_group(mut g: Reading, p: Vec<u8>, from: u64, to: u64, time: u64, mut out: Vec<Job>, mut spare: Vec<Job>) needs { std.tasks.Tasks } {
+    let h: Head = g.head
+    let all: u64 = h.tiles[0] * h.tiles[1]
+    let b: Bits = Bits { at: from * 8 }
+    let (first, last): (u64, u64) = (0, all - 1)
+    if all > 1 && b.flag(p) { first = b.take(p, h.split[0] + h.split[1]).to_u64(); last = b.take(p, h.split[0] + h.split[1]).to_u64() }
+    let at: u64 = b.at + 7 >> 3
+    if first != g.parts.len() || last < first || last >= all { g.open = false; return }
+    for i in first..last + 1 {
+        let size: u64 = if to > at { to - at } else { 0 }
+        if i < last {
+            if size < h.size_bytes { g.open = false; return }
+            let n: u64 = 1
+            for k in 0..h.size_bytes { n += p[at + k].to_u64() << 8 * k }
+            at += h.size_bytes
+            if n > size - h.size_bytes { g.open = false; return }
+            size = n
+        }
+        if size == 0 { g.open = false; return }
+        g.parts.push([at, at + size])
+        at += size
+    }
+    if last + 1 < all { return }
+    g.open = false
+    let j: Job = spare.pop() ?? Job {}
+    j.head = h
+    j.again = .None
+    j.anew = false
+    j.time = time
+    j.data = p.clone()
+    if read_picture(mut g, mut j) { push_shown(g, mut out, move j) } else { spare.push(j) }
+}
+
+/// Has a picture shown that's there already. If it's a key, everything goes on from it.
+priv fn show_again(mut g: Reading, mut j: Job, slot: u64) -> bool {
+    let s: Slot = g.slots[slot]
+    if !s.there { return false }
+    j.again = .Some(slot)
+    j.anew = s.key
+    j.head.grain = s.grain
+    j.head.shown = true
+    if s.key {
+        for i in 0..8u64 { g.slots[i] = s }
+        for p in mut g.past { p.slots = if p.slots >> slot.to_u32() & 1 == 1 { 255 } else { 0 } }
+    }
+    true
+}
+
+/// Reads all of a picture, and keeps what later ones need of it. False if it can't be used.
+@overflow(wrap)
+priv fn read_picture(mut g: Reading, mut j: Job) -> bool needs { std.tasks.Tasks } {
+    let h: Head = g.head
+    let k: Kind = h.kind
+    // The odds to start with, and the last sorts of places.
+    let from: Option<u64> = .None
+    if h.after is .Some(slot) {
+        for i in 0..g.past.len() { if g.past[i].slots >> slot.to_u32() & 1 == 1 { from = .Some(i) } }
+        if from.is_none() { return false }
+    }
+    g.sorts.clear()
+    if from is .Some(i) {
+        set_all(mut g.odds, g.past[i].odds)
+        let slot: Kind = g.slots[h.after ?? 0].kind
+        if h.sorts && slot.cols == k.cols && slot.rows == k.rows { set_all(mut g.sorts, g.past[i].sorts) }
+    } else {
+        g.odds = std.Vec.filled(ODDS, 0u16)
+        let _ = std.slice.copy_from(mut g.odds[0..AT_NUMBERS], FIRST_ODDS)
+        let set: u64 = if h.base <= 20 { 0 } else if h.base <= 60 { 1 } else if h.base <= 120 { 2 } else { 3 }
+        let n: u64 = ODDS - 16 - AT_NUMBERS
+        let _ = std.slice.copy_from(mut g.odds[AT_NUMBERS..AT_NUMBERS + n], FIRST_NUMBER_ODDS[set * n..set * n + n])
+    }
+    if g.sorts.len() != k.rows * k.cols { g.sorts = std.Vec.filled(k.rows * k.cols, 0u8) }
+    if h.field { find_field(mut g, h) }
+
+    if !read_tiles(mut j, h, g) { return false }
+
+    // What's kept goes where nothing's needed any more.
+    for p in mut g.past { p.slots &= h.renews ^ 0xffff_ffff }
+    if h.renews != 0 {
+        let at: u64 = 0
+        while at < g.past.len() && g.past[at].slots != 0 { at += 1 }
+        if at == g.past.len() { g.past.push(Past {}) }
+        let q: Past = std.mem.replace(mut g.past[at], Past {})
+        q.slots = h.renews
+        if h.learns { set_all(mut q.odds, j.tiles[h.teacher].odds); forget(mut q.odds) } else { set_all(mut q.odds, g.odds) }
+        let cells: u64 = (k.rows >> 1) * (k.cols >> 1)
+        if q.cells.len() != cells { q.cells = std.Vec.filled(cells, Cell {}) }
+        if q.sorts.len() != k.rows * k.cols { q.sorts = std.Vec.filled(k.rows * k.cols, 0u8) }
+        let keeps: bool = h.sorts && !h.sorts_told
+        for t in j.tiles {
+            let (w, high) = (t.cols[1] - t.cols[0] >> 1, t.rows[1] - t.rows[0] >> 1)
+            for y in 0..high {
+                let to: u64 = ((t.rows[0] >> 1) + y) * (k.cols >> 1) + (t.cols[0] >> 1)
+                let _ = std.slice.copy_from(mut q.cells[to..to + w], t.cells[y * w..y * w + w])
+            }
+            if keeps || !h.sorts { continue }
+            let w: u64 = w * 2
+            for y in 0..high * 2 { for x in 0..w { q.sorts[(t.rows[0] + y) * k.cols + t.cols[0] + x] = t.blocks[t.grid[y * w + x].to_u64()].sort } }
+        }
+        if keeps { let _ = std.slice.copy_from(mut q.sorts[..], g.sorts) } else if !h.sorts { let _ = std.slice.fill(mut q.sorts[..], 0u8) }
+        std.mem.replace(mut g.past[at], q)
+        let s: Slot = Slot { there: true, kind: k, alone: h.alone, key: h.key, order: h.order, orders: h.orders, kept: h.kept, grain: h.grain }
+        for i in 0..8u64 { if h.renews >> i.to_u32() & 1 == 1 { g.slots[i] = s } }
+    }
+    true
+}
+
+/// Sets back how often each question was asked, so that odds change quickly again.
+priv fn forget(mut odds: Vec<u16>) {
+    let i: u64 = 0
+    while i < COUNTS.len() {
+        let (at, n, stride) = (COUNTS[i].to_u64(), COUNTS[i + 1].to_u64(), COUNTS[i + 2].to_u64())
+        for k in 0..n { odds[at + k * stride + stride - 1] = 0 }
+        i += 3
+    }
+}

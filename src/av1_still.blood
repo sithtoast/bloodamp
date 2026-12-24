@@ -1,0 +1,355 @@
+/// Guesses squares from the dots around them.
+namespace bloodamp.av1
+
+@inline(always)
+priv fn dots(x: i16) -> simd<i16, 16> { std.simd.i16x16.splat(x) }
+@inline(always)
+priv fn load(a: [i16], at: u64) -> simd<i16, 16> { std.simd.i16x16.load_slice(a, at) }
+@inline(always)
+priv fn within(v: simd<i16, 16>, most: i16) -> simd<i16, 16> { std.simd.i16x16.min(std.simd.i16x16.max(v, dots(0)), dots(most)) }
+@inline(always)
+priv fn within_8(v: simd<i16, 8>, most: i16) -> simd<i16, 8> { std.simd.i16x8.min(std.simd.i16x8.max(v, std.simd.i16x8.splat(0)), std.simd.i16x8.splat(most)) }
+/// Copies a row from a line that has room for whole vectors.
+@inline(always) @overflow(wrap)
+priv fn lay(mut out: [i16], at: u64, line: [i16], from: u64, size: u64) {
+    let x: u64 = 0
+    while x < size { std.simd.i16x16.store_slice(load(line, from + x), mut out, at + x); x += 16 }
+}
+
+/// Where a line's first dot is, as some also need what's before it.
+priv const EDGE: u64 = 32
+/// The angle of each way that has one.
+priv const ANGLES: [i32; 9] = [0, 90, 180, 45, 135, 113, 157, 203, 67]
+/// How much five dots next to each other count when lines are smoothed.
+priv const SOFTER: [i32; 15] = [0, 4, 8, 4, 0, 0, 5, 6, 5, 0, 2, 4, 4, 4, 2]
+
+/// What's known about a square that's to be guessed.
+@derive(Copy)
+priv struct Place {
+    /// Its size, as powers of 2 from 4 on.
+    lw: u64 = 0,
+    lh: u64 = 0,
+    way: u8 = 0,
+    angle: i32 = 0,
+    spread: u8 = 0,
+    /// What's there of the dots around it: above, to the left, above and further right, and to the left and further
+    /// down.
+    up: bool = false,
+    side: bool = false,
+    over: bool = false,
+    under: bool = false,
+    /// How far it is to the edges of the picture.
+    right: u64 = 0,
+    below: u64 = 0,
+    /// Whether lines are smoothed first, and whether something next to it was guessed smoothly.
+    edges: bool = false,
+    smooth: bool = false,
+}
+
+@overflow(wrap)
+priv fn guess(mut out: [i16], at: u64, stride: u64, q: Place, deep: i32) {
+    let (w, h) = (4u64 << q.lw, 4u64 << q.lh)
+    let middle: i16 = (1i32 << (deep - 1)).to_i16()
+    let angle: i32 = if q.way > 0 && q.way < 9 { ANGLES[q.way.to_u64()] + 3 * q.angle } else { 0 }
+    // Dots above and to the left, each of them starting at the corner.
+    let a: [i16; 288] = [0; 288]
+    let l: [i16; 288] = [0; 288]
+    let (wide, high): (u64, u64) = (if angle > 0 && angle < 90 { w + h } else { w }, if angle > 180 { w + h } else { h })
+    if q.up {
+        let n: u64 = std.num.min(std.num.min(q.right, if q.over { 2 * w } else { w }), wide)
+        lay(mut a, EDGE, out, at - stride, n)
+        let last: i16 = a[EDGE + n - 1]
+        for i in n..wide + 1 { a[EDGE + i] = last }
+    } else { let v: i16 = if q.side { out[at - 1] } else { middle - 1 }; for i in 0..wide + 1 { a[EDGE + i] = v } }
+    if q.side {
+        let n: u64 = std.num.min(std.num.min(q.below, if q.under { 2 * h } else { h }), high)
+        let o: u64 = at - 1
+        for i in 0..n { l[EDGE + i] = out[o]; o += stride }
+        let last: i16 = l[EDGE + n - 1]
+        for i in n..high + 1 { l[EDGE + i] = last }
+    } else { let v: i16 = if q.up { out[at - stride] } else { middle + 1 }; for i in 0..high + 1 { l[EDGE + i] = v } }
+    a[EDGE - 1] = if q.up && q.side { out[at - stride - 1] } else if q.up { out[at - stride] } else if q.side { out[at - 1] } else { middle }
+    l[EDGE - 1] = a[EDGE - 1]
+
+    if q.spread > 0 { spread(mut out, at, stride, a, l, w, h, (q.spread - 1).to_u64(), (1i32 << deep) - 1); return }
+    if angle > 0 { slope(mut out, at, stride, mut a, mut l, q, angle, deep); return }
+    match q.way {
+        0 => {
+            let sum: u32 = 0
+            if q.up { for i in 0..w { sum += a[EDGE + i].to_u32() } }
+            if q.side { for i in 0..h { sum += l[EDGE + i].to_u32() } }
+            let n: u32 = (if q.up && q.side { w + h } else if q.up { w } else { h }).to_u32()
+            let v: simd<i16, 16> = dots(if q.up || q.side { ((sum + (n >> 1)) / n).to_i16() } else { middle })
+            for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(v, mut out, at + y * stride + x); x += 16 } }
+        },
+        9 => {
+            let (last, low) = (a[EDGE + w - 1], l[EDGE + h - 1])
+            for y in 0..h {
+                let down: i16 = SMOOTH[h - 4 + y].to_i16()
+                let (p, r) = (bloodamp.h265.both(down, 256 - down), l[EDGE + y])
+                let x: u64 = 0
+                while x < w {
+                    let c: simd<i16, 16> = near_side(w, x)
+                    let m: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(a, EDGE + x), dots(low))
+                    let k: [simd<i16, 16>; 2] = bloodamp.h265.weave(c, dots(256) - c)
+                    let n: simd<i16, 16> = bloodamp.h265.both(r, last)
+                    let e: simd<i32, 8> = std.simd.i16x16.madd(m[0], p) + std.simd.i16x16.madd(k[0], n) + all(256)
+                    let o: simd<i32, 8> = std.simd.i16x16.madd(m[1], p) + std.simd.i16x16.madd(k[1], n) + all(256)
+                    std.simd.i16x16.store_slice(bloodamp.h265.unweave(e >> all(9), o >> all(9)), mut out, at + y * stride + x)
+                    x += 16
+                }
+            }
+        },
+        10 => for y in 0..h {
+            let down: i16 = SMOOTH[h - 4 + y].to_i16()
+            let p: simd<i16, 16> = bloodamp.h265.both(down, 256 - down)
+            let x: u64 = 0
+            while x < w {
+                let m: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(a, EDGE + x), dots(l[EDGE + h - 1]))
+                std.simd.i16x16.store_slice(bloodamp.h265.unweave((std.simd.i16x16.madd(m[0], p) + all(128)) >> all(8), (std.simd.i16x16.madd(m[1], p) + all(128)) >> all(8)), mut out, at + y * stride + x)
+                x += 16
+            }
+        },
+        11 => for y in 0..h {
+            let n: simd<i16, 16> = bloodamp.h265.both(l[EDGE + y], a[EDGE + w - 1])
+            let x: u64 = 0
+            while x < w {
+                let c: simd<i16, 16> = near_side(w, x)
+                let k: [simd<i16, 16>; 2] = bloodamp.h265.weave(c, dots(256) - c)
+                std.simd.i16x16.store_slice(bloodamp.h265.unweave((std.simd.i16x16.madd(k[0], n) + all(128)) >> all(8), (std.simd.i16x16.madd(k[1], n) + all(128)) >> all(8)), mut out, at + y * stride + x)
+                x += 16
+            }
+        },
+        _ => {
+            // Whichever of the three next to it fits best.
+            let c: simd<i16, 16> = dots(a[EDGE - 1])
+            for y in 0..h {
+                let side: simd<i16, 16> = dots(l[EDGE + y])
+                let x: u64 = 0
+                while x < w {
+                    let up: simd<i16, 16> = load(a, EDGE + x)
+                    let (p, r) = (far_from(up, c), far_from(side, c))
+                    let s: simd<i16, 16> = far_from(up + side - c, c)
+                    let v: simd<i16, 16> = std.simd.i16x16.select((p <= r) & (p <= s), side, std.simd.i16x16.select(r <= s, up, c))
+                    std.simd.i16x16.store_slice(v, mut out, at + y * stride + x)
+                    x += 16
+                }
+            }
+        },
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn far_from(a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.max(a - b, b - a) }
+/// How much the left side counts for 16 dots.
+@inline(always) @overflow(wrap)
+priv fn near_side(w: u64, x: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(SMOOTH, w - 4 + x)) }
+
+/// Boxes of 4 by 2 that go on from each other.
+@overflow(wrap)
+priv fn spread(mut out: [i16], at: u64, stride: u64, a: [i16; 288], l: [i16; 288], w: u64, h: u64, way: u64, most: i32) {
+    let y: u64 = 0
+    while y < h {
+        let o: u64 = at + y * stride
+        let x: u64 = 0
+        while x < w {
+            let p: [i32; 7] = [0; 7]
+            for i in 0..5u64 { p[i] = (if y == 0 { a[EDGE + x + i - 1] } else if x + i == 0 { l[EDGE + y - 1] } else { out[o - stride + x + i - 1] }).to_i32() }
+            for i in 0..2u64 { p[5 + i] = (if x == 0 { l[EDGE + y + i] } else { out[o + i * stride + x - 1] }).to_i32() }
+            for k in 0..8u64 {
+                let sum: i32 = 0
+                for i in 0..7u64 { sum += SPREAD[way * 56 + k * 7 + i].to_i32() * p[i] }
+                out[o + (k >> 2) * stride + x + (k & 3)] = std.num.clamp(if sum < 0 { -(-sum + 8 >> 4) } else { sum + 8 >> 4 }, 0, most).to_i16()
+            }
+            x += 4
+        }
+        y += 2
+    }
+}
+
+/// How strongly a line is smoothed, by how far the angle is from it.
+priv fn softness(size: u64, smooth: bool, far: i32) -> u64 {
+    let d: i32 = far.abs()
+    if smooth {
+        if size <= 8 { if d >= 64 { 2 } else if d >= 40 { 1 } else { 0 } }
+        else if size <= 16 { if d >= 48 { 2 } else if d >= 20 { 1 } else { 0 } }
+        else if size <= 24 { if d >= 4 { 3 } else { 0 } }
+        else { 3 }
+    }
+    else if size <= 8 { if d >= 56 { 1 } else { 0 } }
+    else if size <= 16 { if d >= 40 { 1 } else { 0 } }
+    else if size <= 24 { if d >= 32 { 3 } else if d >= 16 { 2 } else if d >= 8 { 1 } else { 0 } }
+    else if size <= 32 { if d >= 32 { 3 } else if d >= 4 { 2 } else { 1 } }
+    else { 3 }
+}
+/// Smooths `n` dots from the corner on, but for that one.
+@overflow(wrap)
+priv fn soften(mut a: [i16; 288], n: u64, how: u64) {
+    if how == 0 { return }
+    let e: [i32; 136] = [0; 136]
+    for i in 0..n { e[2 + i] = a[EDGE - 1 + i].to_i32() }
+    e[0] = e[2]
+    e[1] = e[2]
+    e[n + 2] = e[n + 1]
+    e[n + 3] = e[n + 1]
+    let (p, q, r) = (SOFTER[how * 5 - 5], SOFTER[how * 5 - 4], SOFTER[how * 5 - 3])
+    for i in 1..n { a[EDGE - 1 + i] = (((e[i] + e[i + 4]) * p + (e[i + 1] + e[i + 3]) * q + e[i + 2] * r + 8) >> 4).to_i16() }
+}
+/// Puts one more between each two dots.
+@overflow(wrap)
+priv fn finer(mut a: [i16; 288], n: u64, most: i32) {
+    let e: [i32; 40] = [0; 40]
+    for i in 0..n + 1 { e[1 + i] = a[EDGE - 1 + i].to_i32() }
+    e[0] = e[1]
+    e[n + 2] = e[n + 1]
+    a[EDGE - 2] = e[0].to_i16()
+    for i in 0..n {
+        a[EDGE + 2 * i - 1] = std.num.clamp((9 * (e[i + 1] + e[i + 2]) - e[i] - e[i + 3] + 8) >> 4, 0, most).to_i16()
+        a[EDGE + 2 * i] = e[i + 2].to_i16()
+    }
+}
+
+/// Between two dots next to each other, `s` 32nds of the way.
+@inline(always) @overflow(wrap)
+priv fn between(a: [i16], at: u64, s: i16, deep: i32) -> simd<i16, 16> {
+    let (p, q) = (load(a, at), load(a, at + 1))
+    if deep <= 10 { return (p * dots(32 - s) + q * dots(s) + dots(16)) >> dots(5) }
+    let m: [simd<i16, 16>; 2] = bloodamp.h265.weave(p, q)
+    let c: simd<i16, 16> = bloodamp.h265.both(32 - s, s)
+    bloodamp.h265.unweave((std.simd.i16x16.madd(m[0], c) + all(16)) >> all(5), (std.simd.i16x16.madd(m[1], c) + all(16)) >> all(5))
+}
+@inline(always) @overflow(wrap)
+priv fn between_one(a: [i16; 288], at: i32, s: i32) -> i16 {
+    let i: u64 = (at + 32).to_u64()
+    ((a[i].to_i32() * (32 - s) + a[i + 1].to_i32() * s + 16) >> 5).to_i16()
+}
+
+/// Guesses along slanted lines.
+@overflow(wrap)
+priv fn slope(mut out: [i16], at: u64, stride: u64, mut a: [i16; 288], mut l: [i16; 288], q: Place, angle: i32, deep: i32) {
+    let (w, h) = (4u64 << q.lw, 4u64 << q.lh)
+    if angle == 90 { for y in 0..h { lay(mut out, at + y * stride, a, EDGE, w) }; return }
+    if angle == 180 { for y in 0..h { let v: simd<i16, 16> = dots(l[EDGE + y]); let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(v, mut out, at + y * stride + x); x += 16 } }; return }
+    let (fine, fine_left) = (false, false)
+    if q.edges {
+        let size: u64 = w + h
+        if angle > 90 && angle < 180 && size >= 24 {
+            let v: i16 = ((l[EDGE].to_i32() * 5 + a[EDGE - 1].to_i32() * 6 + a[EDGE].to_i32() * 5 + 8) >> 4).to_i16()
+            a[EDGE - 1] = v
+            l[EDGE - 1] = v
+        }
+        let most: i32 = (1i32 << deep) - 1
+        let limit: u64 = if q.smooth { 8 } else { 16 }
+        if angle < 180 {
+            let more: u64 = if angle < 90 { h } else { 0 }
+            if q.up { soften(mut a, std.num.min(w, q.right) + more + 1, softness(size, q.smooth, angle - 90)) }
+            if size <= limit && (angle - 90).abs() < 40 { fine = true; finer(mut a, w + more, most) }
+        }
+        if angle > 90 {
+            let more: u64 = if angle > 180 { w } else { 0 }
+            if q.side { soften(mut l, std.num.min(h, q.below) + more + 1, softness(size, q.smooth, angle - 180)) }
+            if size <= limit && (angle - 180).abs() < 40 { fine_left = true; finer(mut l, h + more, most) }
+        }
+    }
+    if angle < 90 {
+        let dx: i32 = SLOPES[angle.to_u64()].to_i32()
+        let end: u64 = w + h - 1
+        if fine {
+            let end: i32 = (2 * end).to_i32()
+            for y in 0..h {
+                let to: i32 = (y.to_i32() + 1) * dx
+                let s: i32 = to & 31
+                for x in 0..w { let b: i32 = (to >> 5) + 2 * x.to_i32(); out[at + y * stride + x] = if b < end { between_one(a, b, s) } else { a[EDGE + end.to_u64()] } }
+            }
+            return
+        }
+        let last: i16 = a[EDGE + end]
+        for i in end..end + w + 17 { a[EDGE + i] = last }
+        for y in 0..h {
+            let to: i32 = (y.to_i32() + 1) * dx
+            let from: u64 = EDGE + std.num.min((to >> 6).to_u64(), end)
+            let s: i16 = ((to >> 1) & 31).to_i16()
+            let x: u64 = 0
+            while x < w { std.simd.i16x16.store_slice(between(a, from + x, s, deep), mut out, at + y * stride + x); x += 16 }
+        }
+        return
+    }
+    if angle > 180 {
+        let dy: i32 = SLOPES[(270 - angle).to_u64()].to_i32()
+        if fine_left {
+            for x in 0..w {
+                let to: i32 = (x.to_i32() + 1) * dy
+                for y in 0..h { out[at + y * stride + x] = between_one(l, (to >> 5) + 2 * y.to_i32(), to & 31) }
+            }
+            return
+        }
+        // Columns are made as if they were rows.
+        let t: [i16; 80] = [0; 80]
+        for x in 0..w {
+            let to: i32 = (x.to_i32() + 1) * dy
+            let from: u64 = EDGE + (to >> 6).to_u64()
+            let s: i16 = ((to >> 1) & 31).to_i16()
+            let y: u64 = 0
+            while y < h { std.simd.i16x16.store_slice(between(l, from + y, s, deep), mut t, y); y += 16 }
+            let o: u64 = at + x
+            for v in t[0..h] { out[o] = v; o += stride }
+        }
+        return
+    }
+    let (dx, dy) = (SLOPES[(180 - angle).to_u64()].to_i32(), SLOPES[(angle - 90).to_u64()].to_i32())
+    for y in 0..h {
+        let o: u64 = at + y * stride
+        let to: i32 = -(y.to_i32() + 1) * dx
+        // As many dots as come from the left.
+        let n: u64 = 0
+        if fine {
+            while n < w && (to + (n.to_i32() << 6)) >> 5 < -2 { n += 1 }
+            for x in n..w { let b: i32 = to + (x.to_i32() << 6); out[o + x] = between_one(a, b >> 5, b & 31) }
+        } else {
+            n = std.num.min(((-to - 64 + 63) >> 6).to_u64(), w)
+            if -to < 64 { n = 0 }
+            let s: i16 = ((to >> 1) & 31).to_i16()
+            let x: u64 = n
+            let from: u64 = (32 + (to >> 6)).to_u64()
+            while x < w { std.simd.i16x16.store_slice(between(a, from + x, s, deep), mut out, o + x); x += 16 }
+        }
+        for x in 0..n {
+            let b: i32 = (y.to_i32() << 6) - (x.to_i32() + 1) * dy
+            out[o + x] = if fine_left { between_one(l, b >> 5, b & 31) } else { between_one(l, b >> 6, (b >> 1) & 31) }
+        }
+    }
+}
+
+/// Puts what brightness does into a colour that has been guessed as even: `by` eighths of how far it's from its mean.
+/// `from` is where the same place starts in brightness, of which there are `seen` columns and rows.
+@overflow(wrap)
+priv fn follow_light(mut out: [i16], at: u64, stride: u64, light: [i16], from: u64, wide: u64, seen: [u64; 2], half: [u64; 2], w: u64, h: u64, by: i32, deep: i32) {
+    let v: [i32; 1024] = [0; 1024]
+    let sum: i32 = 0
+    let (sx, sy) = (half[0], half[1])
+    let up: i32 = 3 - sx.to_i32() - sy.to_i32()
+    let (cols, rows) = (std.num.min(w, seen[0] >> sx), std.num.min(h, seen[1] >> sy))
+    for y in 0..rows {
+        let o: u64 = from + (y << sy) * wide
+        for x in 0..cols {
+            let k: u64 = o + (x << sx)
+            let n: i32 = light[k].to_i32()
+            if sx == 1 { n += light[k + 1].to_i32() }
+            if sy == 1 { n += light[k + wide].to_i32(); if sx == 1 { n += light[k + wide + 1].to_i32() } }
+            v[y * 32 + x & 1023] = n << up
+        }
+        let last: i32 = v[y * 32 + cols - 1 & 1023]
+        for x in cols..w { v[y * 32 + x & 1023] = last }
+    }
+    for y in rows..h { for x in 0..w { v[y * 32 + x & 1023] = v[(rows - 1) * 32 + x & 1023] } }
+    for y in 0..h { for x in 0..w { sum += v[y * 32 + x & 1023] } }
+    let n: i32 = (w * h).trailing_zeros().to_i32()
+    let mean: i32 = (sum + (1i32 << n >> 1)) >> n
+    let most: i32 = (1i32 << deep) - 1
+    let dc: i32 = out[at].to_i32()
+    for y in 0..h {
+        for x in 0..w {
+            let d: i32 = by * (v[y * 32 + x & 1023] - mean)
+            out[at + y * stride + x] = std.num.clamp(dc + (if d < 0 { -(-d + 32 >> 6) } else { d + 32 >> 6 }), 0, most).to_i16()
+        }
+    }
+}

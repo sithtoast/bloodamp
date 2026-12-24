@@ -1,0 +1,124 @@
+/// Reads answers out of a tile's data: the likelier one was, the less room it takes.
+namespace bloodamp.av1
+
+/// How far a tile has been read. `held` has the next bits at its top, turned over, `span` is what the odds divide up,
+/// and `left` how many bits there are to spare.
+@derive(Copy)
+pub struct Reader { held: u64 = 0, span: u32 = 0x8000, left: i32 = 0, at: u64 = 0, end: u64 = 0, learns: bool = true }
+
+@overflow(wrap)
+priv fn reader(d: [u8], from: u64, to: u64, learns: bool) -> Reader {
+    let r: Reader = Reader { held: 0x7fff_ffff_ffff_ffff, left: -15, at: from, end: to, learns }
+    r.fill(d)
+    r
+}
+
+/// Gets more bits.
+@inline(never) @overflow(wrap)
+pub fn Reader.fill(mut r: Reader, d: [u8]) {
+    let c: i32 = 40 - r.left
+    if r.at + 8 <= r.end {
+        let n: u64 = (c.to_u64() >> 3) + 1
+        r.held ^= std.bytes.load_u64_be(d, r.at) >> (64 - 8 * n) << (c.to_u64() & 7)
+        r.at += n
+        r.left = r.left + (8 * n).to_i32()
+        return
+    }
+    while c >= 0 && r.at < r.end {
+        r.held ^= d[r.at].to_u64() << c.to_u64()
+        r.at += 1
+        r.left += 8
+        c -= 8
+    }
+}
+
+@inline(always) @overflow(wrap)
+pub fn Reader.settle(mut r: Reader, d: [u8], held: u64, span: u32) {
+    let n: u32 = span.leading_zeros() - 16
+    r.held = ((held + 1) << n.to_u64()) - 1
+    r.span = span << n
+    r.left -= n.to_i32()
+    if r.left < 0 { r.fill(d) }
+}
+
+/// The next of `n` answers. Their odds are at `at`, with how often they've been used after the last: how likely it is
+/// that it's a later one, of 32768. They change towards what comes.
+@overflow(wrap)
+pub fn Reader.pick(mut r: Reader, d: [u8], mut odds: Vec<u16>, at: u64, n: u64) -> u64 {
+    let c: u32 = (r.held >> 48).to_u32()
+    let wide: u32 = r.span >> 8
+    let above: u32 = r.span
+    let v: u32 = 0
+    let i: u64 = 0
+    let least: u32 = 4 * n.to_u32() - 4
+    loop {
+        v = (wide * (odds[at + i] >> 6).to_u32() >> 1) + least
+        if c >= v { break }
+        above = v
+        least -= 4
+        i += 1
+    }
+    r.settle(d, r.held - (v.to_u64() << 48), above - v)
+    if r.learns {
+        let used: u16 = odds[at + n]
+        let by: u16 = (if n > 3 { 5u16 } else { 4 }) + (used >> 4)
+        for k in 0..n - 1 {
+            let f: u16 = odds[at + k]
+            odds[at + k] = if k < i { f + (32768 - f >> by) } else { f - (f >> by) }
+        }
+        odds[at + n] = used + (if used < 32 { 1 } else { 0 })
+    }
+    i
+}
+
+/// The same for yes or no.
+@overflow(wrap)
+pub fn Reader.ask(mut r: Reader, d: [u8], mut odds: Vec<u16>, at: u64) -> bool {
+    let f: u16 = odds[at]
+    let yes: bool = r.chance(d, f.to_u32())
+    if r.learns {
+        let used: u16 = odds[at + 2]
+        let by: u16 = 4 + (used >> 4)
+        odds[at] = if yes { f + (32768 - f >> by) } else { f - (f >> by) }
+        odds[at + 2] = used + (if used < 32 { 1 } else { 0 })
+    }
+    yes
+}
+/// Yes or no with odds that stay.
+@inline(always) @overflow(wrap)
+pub fn Reader.chance(mut r: Reader, d: [u8], f: u32) -> bool {
+    let v: u32 = ((r.span >> 8) * (f >> 6) >> 1) + 4
+    if (r.held >> 48).to_u32() >= v { r.settle(d, r.held - (v.to_u64() << 48), r.span - v); false } else { r.settle(d, r.held, v); true }
+}
+/// A number of `n` bits.
+@overflow(wrap)
+pub fn Reader.bits(mut r: Reader, d: [u8], n: u64) -> u32 { let x: u32 = 0; for _ in 0..n { x = x << 1 | as_one(r.chance(d, 16384)).to_u32() }; x }
+/// One of `n` numbers, where the first few take a bit less.
+@overflow(wrap)
+pub fn Reader.under(mut r: Reader, d: [u8], n: u32) -> u32 {
+    let w: u32 = 32 - n.leading_zeros()
+    let m: u32 = (1u32 << w) - n
+    let v: u32 = r.bits(d, (w - 1).to_u64())
+    if v < m { v } else { (v << 1) - m + r.bits(d, 1) }
+}
+/// A number from `low` up to `high`, that's shorter the nearer it is to `r`.
+@overflow(wrap)
+pub fn Reader.near(mut r: Reader, d: [u8], low: i32, high: i32, k: i32, to: i32) -> i32 {
+    let n: i32 = high - low + 1
+    let i: i32 = 0
+    let from: i32 = 0
+    let v: i32 = 0
+    loop {
+        let bits: i32 = if i > 0 { k + i - 1 } else { k }
+        let a: i32 = 1i32 << bits
+        if n <= from + 3 * a { v = r.under(d, (n - from).to_u32()).to_i32() + from; break }
+        if !r.chance(d, 16384) { v = r.bits(d, bits.to_u64()).to_i32() + from; break }
+        i += 1
+        from += a
+    }
+    let to: i32 = to - low
+    low + (if to << 1 <= n { around(to, v) } else { n - 1 - around(n - 1 - to, v) })
+}
+
+@inline(always)
+priv fn as_one(x: bool) -> u64 { if x { 1 } else { 0 } }

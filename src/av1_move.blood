@@ -1,0 +1,384 @@
+/// Puts together blocks from other pictures: moved, bent, and mixed with others.
+namespace bloodamp.av1
+
+/// How much what's put together from two pictures is lowered in between, so that it fits.
+priv const LOWER: i32 = 8192
+/// How wide rows are where there's room for a block, and for one with what's around it.
+priv const ROW: u64 = 128
+priv const ROOM: u64 = 160
+/// How much a block counts near those that overlap with it, for 2, 4, 8, 16 and 32 dots.
+priv const OVERLAPS: [i16; 62] = [45, 64, 39, 50, 59, 64, 36, 42, 48, 53, 57, 61, 64, 64, 34, 37, 40, 43, 46, 49, 52, 54, 56, 58, 60, 61, 64, 64, 64, 64,
+    33, 35, 36, 38, 40, 41, 43, 44, 45, 47, 48, 50, 51, 52, 53, 55, 56, 57, 58, 59, 60, 60, 61, 62, 64, 64, 64, 64, 64, 64, 64, 64]
+
+/// Something that's to be fetched from a picture.
+@derive(Copy)
+priv struct Fetch {
+    /// Where the plane starts, how far it is from one row to the next, and its size.
+    from: u64 = 0,
+    stride: u64 = 0,
+    wide: i64 = 0,
+    high: i64 = 0,
+    /// Where it would be if nothing moved, how large it is, and how it moved in 16ths of a dot.
+    x: u64 = 0,
+    y: u64 = 0,
+    w: u64 = 0,
+    h: u64 = 0,
+    dx: i64 = 0,
+    dy: i64 = 0,
+    /// Where in `BETWEEN` the ways start that dots in between are made, across and down.
+    across: u64 = 0,
+    down: u64 = 0,
+    /// How much larger the picture is, as 16384ths.
+    scaled: bool = false,
+    by: [i64; 2] = [16384; 2],
+    deep: i32 = 8,
+    /// It's to be mixed with another, so that it stays finer than dots are.
+    raw: bool = false,
+}
+
+/// Which way dots in between are made, for a block's size in that direction.
+@inline(always)
+priv fn filter_of(f: u8, size: u64) -> u64 { (if size <= 4 && f < 3 { if f == 1 { 5 } else { 4 } } else { (f & 3).to_u64() }) * 128 }
+
+/// Copies a box with what's around it. Outside the picture its edges go on.
+@overflow(wrap)
+priv fn box_of(mut room: [i16], p: [i16], q: Fetch, ax: i64, ay: i64, wide: u64, high: u64) {
+    let n: i64 = wide.to_i64()
+    let before: u64 = std.num.clamp(-ax, 0, n).to_u64()
+    let until: u64 = std.num.max(std.num.clamp(q.wide - ax, 0, n).to_u64(), before)
+    for r in 0..high {
+        let o: u64 = q.from + std.num.clamp(ay + r.to_i64(), 0, q.high - 1).to_u64() * q.stride
+        let line: [i16] = p[o..o + q.wide.to_u64()]
+        let k: u64 = r * ROOM
+        for c in 0..before { room[k + c] = line[0] }
+        if until > before { let s: u64 = (ax + before.to_i64()).to_u64(); let _ = std.slice.copy_from(mut room[k + before..k + until], line[s..s + until - before]) }
+        let last: i16 = line[line.len() - 1]
+        for c in until..wide { room[k + c] = last }
+    }
+}
+
+/// Fetches a box, moved by some 16ths of a dot.
+@overflow(wrap)
+priv fn fetch(mut out: [i16], at: u64, stride: u64, mut room: [i16], mut half: [i16], p: [i16], q: Fetch) {
+    if q.scaled { stretch(mut out, at, stride, mut half, p, q); return }
+    let (ax, ay) = (q.x.to_i64() * 16 + q.dx, q.y.to_i64() * 16 + q.dy)
+    let (fx, fy) = ((ax & 15).to_u64(), (ay & 15).to_u64())
+    let (ax, ay) = (ax >> 4, ay >> 4)
+    if ax < 3 || ay < 3 || ax + q.w.to_i64() + 4 > q.wide || ay + q.h.to_i64() + 4 > q.high {
+        box_of(mut room, p, q, ax - 3, ay - 3, q.w + 7, q.h + 7)
+        shift(mut out, at, stride, room, 3 * ROOM + 3, ROOM, mut half, q, fx, fy)
+        return
+    }
+    shift(mut out, at, stride, p, q.from + ay.to_u64() * q.stride + ax.to_u64(), q.stride, mut half, q, fx, fy)
+}
+
+/// How numbers are brought down: what's added first, then by how many bits, and the largest dot, if it's to be kept
+/// within bounds.
+@derive(Copy)
+priv struct Down { add: simd<i32, 8>, by: simd<i32, 8>, most: i16 }
+@overflow(wrap)
+priv fn down_by(by: i32, deep: i32, raw: bool) -> Down { Down { add: all((1i32 << by >> 1) - (if raw { LOWER << by } else { 0 })), by: all(by), most: if raw { 0 } else { (1i32 << deep).to_i16() - 1 } } }
+@inline(always) @overflow(wrap)
+priv fn settle(e: simd<i32, 8>, o: simd<i32, 8>, d: Down) -> simd<i16, 16> {
+    let v: simd<i16, 16> = bloodamp.h265.unweave((e + d.add) >> d.by, (o + d.add) >> d.by)
+    if d.most == 0 { v } else { within(v, d.most) }
+}
+
+@inline(always) @overflow(wrap)
+priv fn sum_across(p: [i16], at: u64, c: [simd<i16, 16>; 4], many: u64, d: Down) -> simd<i16, 16> {
+    let e: simd<i32, 8> = std.simd.i16x16.madd(load(p, at), c[0]) + std.simd.i16x16.madd(load(p, at + 2), c[1]) + std.simd.i16x16.madd(load(p, at + 4), c[2])
+    let o: simd<i32, 8> = std.simd.i16x16.madd(load(p, at + 1), c[0]) + std.simd.i16x16.madd(load(p, at + 3), c[1]) + std.simd.i16x16.madd(load(p, at + 5), c[2])
+    if many == 3 { return settle(e, o, d) }
+    settle(e + std.simd.i16x16.madd(load(p, at + 6), c[3]), o + std.simd.i16x16.madd(load(p, at + 7), c[3]), d)
+}
+@inline(always) @overflow(wrap)
+priv fn sum_down(p: [i16], at: u64, step: u64, c: [simd<i16, 16>; 4], many: u64, d: Down) -> simd<i16, 16> {
+    let x: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(p, at), load(p, at + step))
+    let y: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(p, at + 2 * step), load(p, at + 3 * step))
+    let z: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(p, at + 4 * step), load(p, at + 5 * step))
+    let e: simd<i32, 8> = std.simd.i16x16.madd(x[0], c[0]) + std.simd.i16x16.madd(y[0], c[1]) + std.simd.i16x16.madd(z[0], c[2])
+    let o: simd<i32, 8> = std.simd.i16x16.madd(x[1], c[0]) + std.simd.i16x16.madd(y[1], c[1]) + std.simd.i16x16.madd(z[1], c[2])
+    if many == 3 { return settle(e, o, d) }
+    let w: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(p, at + 6 * step), load(p, at + 7 * step))
+    settle(e + std.simd.i16x16.madd(w[0], c[3]), o + std.simd.i16x16.madd(w[1], c[3]), d)
+}
+
+/// Moves a box with everything it takes from in place. Where it's in between, six or eight dots each way have their
+/// part.
+@overflow(wrap)
+priv fn shift(mut out: [i16], at: u64, stride: u64, p: [i16], from: u64, step: u64, mut half: [i16], q: Fetch, fx: u64, fy: u64) {
+    let (w, h) = (q.w, q.h)
+    let first: i32 = if q.deep == 12 { 5 } else { 3 }
+    if fx == 0 && fy == 0 {
+        if !q.raw { for y in 0..h { lay(mut out, at + y * stride, p, from + y * step, w) }; return }
+        let (up, low) = (dots(7 - first.to_i16()), dots(LOWER.to_i16()))
+        for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice((load(p, from + y * step + x) << up) - low, mut out, at + y * stride + x); x += 16 } }
+        return
+    }
+    let cx: [simd<i16, 16>; 4] = [dots(0); 4]
+    let cy: [simd<i16, 16>; 4] = [dots(0); 4]
+    let (a, b) = (q.across + fx * 8, q.down + fy * 8)
+    let six: u64 = as_one(BETWEEN[a] == 0 && BETWEEN[a + 7] == 0)
+    let six_down: u64 = as_one(BETWEEN[b] == 0 && BETWEEN[b + 7] == 0)
+    for k in 0..4 - six { cx[k & 3] = bloodamp.h265.both(BETWEEN[a + six + k * 2], BETWEEN[a + six + k * 2 + 1]) }
+    for k in 0..4 - six_down { cy[k & 3] = bloodamp.h265.both(BETWEEN[b + six_down + k * 2], BETWEEN[b + six_down + k * 2 + 1]) }
+    let from: u64 = from - (if fx == 0 { 0 } else { 3 - six }) - (if fy == 0 { 0 } else { (3 - six_down) * step })
+    if fy == 0 {
+        if q.raw {
+            let d: Down = down_by(first, q.deep, true)
+            for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(sum_across(p, from + y * step + x, cx, 4 - six, d), mut out, at + y * stride + x); x += 16 } }
+            return
+        }
+        // This is rounded twice.
+        let d: Down = down_by(first, q.deep, false)
+        d.most = 0
+        let (more, by) = (dots(1i16 << (7 - first.to_i16()) >> 1), dots(7 - first.to_i16()))
+        let most: i16 = (1i32 << q.deep).to_i16() - 1
+        for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(within((sum_across(p, from + y * step + x, cx, 4 - six, d) + more) >> by, most), mut out, at + y * stride + x); x += 16 } }
+        return
+    }
+    if fx == 0 {
+        let d: Down = down_by(if q.raw { first } else { 7 }, q.deep, q.raw)
+        let x: u64 = 0
+        while x < w { for y in 0..h { std.simd.i16x16.store_slice(sum_down(p, from + y * step + x, step, cy, 4 - six_down, d), mut out, at + y * stride + x) }; x += 16 }
+        return
+    }
+    let one: Down = down_by(first, q.deep, false)
+    one.most = 0
+    let two: Down = down_by(if q.raw { 7 } else { 14 - first }, q.deep, q.raw)
+    let x: u64 = 0
+    while x < w {
+        for y in 0..h + 7 - 2 * six_down { std.simd.i16x16.store_slice(sum_across(p, from + y * step + x, cx, 4 - six, one), mut half, y * 16) }
+        for y in 0..h { std.simd.i16x16.store_slice(sum_down(half, y * 16, 16, cy, 4 - six_down, two), mut out, at + y * stride + x) }
+        x += 16
+    }
+}
+
+/// Brings one number down like `Down` does.
+@inline(always) @overflow(wrap)
+priv fn finish(v: i32, by: i32, deep: i32, raw: bool) -> i16 {
+    let x: i32 = (v + (1i32 << by >> 1)) >> by
+    (if raw { x - LOWER } else { std.num.clamp(x, 0, (1i32 << deep) - 1) }).to_i16()
+}
+
+/// Fetches a box from a picture of another size. Places are in 1024ths of a dot here.
+@overflow(wrap)
+priv fn stretch(mut out: [i16], at: u64, stride: u64, mut rows: [i16], p: [i16], q: Fetch) {
+    let ax: i64 = halved((q.x.to_i64() * 16 + q.dx + 8) * q.by[0] - (8i64 << 14), 8) + 32
+    let ay: i64 = halved((q.y.to_i64() * 16 + q.dy + 8) * q.by[1] - (8i64 << 14), 8) + 32
+    let (sx, sy) = (halved(q.by[0], 4), halved(q.by[1], 4))
+    let first: i32 = if q.deep == 12 { 5 } else { 3 }
+    let last: i32 = if q.raw { 7 } else { 14 - first }
+    // Eight rows are there at a time, the first of which makes room for the next.
+    let have: i64 = -1_000_000_000
+    for y in 0..q.h {
+        let v: i64 = (ay & 1023) + sy * y.to_i64()
+        let top: i64 = (ay >> 10) + (v >> 10) - 3
+        for r in std.num.max(top, have)..top + 8 {
+            let line: u64 = q.from + std.num.clamp(r, 0, q.high - 1).to_u64() * q.stride
+            for x in 0..q.w {
+                let u: i64 = ax + sx * x.to_i64()
+                let c: u64 = q.across + (u >> 6 & 15).to_u64() * 8
+                let sum: i32 = 0
+                for k in 0..8u64 { sum += p[line + std.num.clamp((u >> 10) + k.to_i64() - 3, 0, q.wide - 1).to_u64()].to_i32() * BETWEEN[c + k].to_i32() }
+                rows[(r & 7).to_u64() * ROW + x] = ((sum + (1i32 << first >> 1)) >> first).to_i16()
+            }
+        }
+        have = top + 8
+        let c: u64 = q.down + (v >> 6 & 15).to_u64() * 8
+        for x in 0..q.w {
+            let sum: i32 = 0
+            for k in 0..8u64 { sum += rows[(top + k.to_i64() & 7).to_u64() * ROW + x].to_i32() * BETWEEN[c + k].to_i32() }
+            out[at + y * stride + x] = finish(sum, last, q.deep, q.raw)
+        }
+    }
+}
+
+/// Fetches a box that's bent, in squares of 8 by 8. `half` says whether there are half as many dots each way.
+@overflow(wrap)
+priv fn fetch_bent(mut out: [i16], at: u64, stride: u64, mut room: [i16], p: [i16], q: Fetch, b: Bend, half: [u64; 2]) {
+    let (hx, hy) = (half[0].to_i64(), half[1].to_i64())
+    let first: i32 = if q.deep == 12 { 5 } else { 3 }
+    let last: i32 = if q.raw { 7 } else { 14 - first }
+    let m: [i64; 6] = [0; 6]
+    for i in 0..6u64 { m[i] = b.by[i].to_i64() }
+    let round: i32 = 1i32 << first >> 1
+    let mid: [i16; 136] = [0; 136]
+    let y: u64 = 0
+    while y < q.h {
+        let x: u64 = 0
+        while x < q.w {
+            let (px, py) = ((q.x + x + 4).to_i64() << hx, (q.y + y + 4).to_i64() << hy)
+            let (tx, ty) = (m[2] * px + m[3] * py + m[0] >> hx, m[4] * px + m[5] * py + m[1] >> hy)
+            let (ix, iy) = (tx >> 16, ty >> 16)
+            let (fx, fy) = ((tx & 65535).to_i32(), (ty & 65535).to_i32())
+            let inside: bool = ix >= 7 && iy >= 7 && ix + 9 <= q.wide && iy + 8 <= q.high
+            if !inside { box_of(mut room, p, q, ix - 7, iy - 7, 16, 15) }
+            for r in 0..15u64 {
+                let sx: i32 = fx + b.slant[1] * (r.to_i32() - 7) - 4 * b.slant[0] + 512
+                for c in 0..8u64 {
+                    let f: simd<i16, 8> = std.simd.i16x8.load_slice(BENDING, ((sx >> 10) + 64).to_u64() * 8)
+                    let v: simd<i16, 8> = if inside { std.simd.i16x8.load_slice(p, q.from + (iy.to_u64() - 7 + r) * q.stride + ix.to_u64() - 7 + c) } else { std.simd.i16x8.load_slice(room, r * ROOM + c) }
+                    mid[c * 16 + r] = ((std.simd.i32x4.reduce_add(std.simd.i16x8.madd(v, f)) + round) >> first).to_i16()
+                    sx += b.slant[0]
+                }
+            }
+            for r in 0..8u64 {
+                let sy: i32 = fy + b.slant[3] * (r.to_i32() - 4) - 4 * b.slant[2] + 512
+                for c in 0..8u64 {
+                    let f: simd<i16, 8> = std.simd.i16x8.load_slice(BENDING, ((sy >> 10) + 64).to_u64() * 8)
+                    out[at + (y + r) * stride + x + c] = finish(std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(mid, c * 16 + r), f)), last, q.deep, q.raw)
+                    sy += b.slant[2]
+                }
+            }
+            x += 8
+        }
+        y += 8
+    }
+}
+
+/// Mixes two boxes by how much each counts.
+@overflow(wrap)
+priv fn mix_even(mut out: [i16], at: u64, stride: u64, a: [i16], b: [i16], w: u64, h: u64, by: [i32; 2], log: i32, deep: i32) {
+    let c: simd<i16, 16> = bloodamp.h265.both(by[0].to_i16(), by[1].to_i16())
+    let down: i32 = log + (if deep == 12 { 2 } else { 4 })
+    let d: Down = Down { add: all((1i32 << down >> 1) + (LOWER << log)), by: all(down), most: (1i32 << deep).to_i16() - 1 }
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let v: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(a, y * ROW + x), load(b, y * ROW + x))
+            std.simd.i16x16.store_slice(settle(std.simd.i16x16.madd(v[0], c), std.simd.i16x16.madd(v[1], c), d), mut out, at + y * stride + x)
+            x += 16
+        }
+    }
+}
+/// The same where each dot has its own weight, out of 64.
+@overflow(wrap)
+priv fn mix_masked(mut out: [i16], at: u64, stride: u64, a: [i16], b: [i16], mask: [i16], w: u64, h: u64, deep: i32) {
+    let down: i32 = if deep == 12 { 8 } else { 10 }
+    let d: Down = Down { add: all((1i32 << down >> 1) + (LOWER << 6)), by: all(down), most: (1i32 << deep).to_i16() - 1 }
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let v: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(a, y * ROW + x), load(b, y * ROW + x))
+            let m: simd<i16, 16> = load(mask, y * ROW + x)
+            let c: [simd<i16, 16>; 2] = bloodamp.h265.weave(m, dots(64) - m)
+            std.simd.i16x16.store_slice(settle(std.simd.i16x16.madd(v[0], c[0]), std.simd.i16x16.madd(v[1], c[1]), d), mut out, at + y * stride + x)
+            x += 16
+        }
+    }
+}
+/// Mixes something moved into what was guessed from the surroundings.
+@overflow(wrap)
+priv fn mix_still(mut out: [i16], at: u64, stride: u64, b: [i16], mask: [i16], w: u64, h: u64) {
+    let d: Down = Down { add: all(32), by: all(6), most: 0 }
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let v: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(out, at + y * stride + x), load(b, y * ROW + x))
+            let m: simd<i16, 16> = load(mask, y * ROW + x)
+            let c: [simd<i16, 16>; 2] = bloodamp.h265.weave(m, dots(64) - m)
+            std.simd.i16x16.store_slice(settle(std.simd.i16x16.madd(v[0], c[0]), std.simd.i16x16.madd(v[1], c[1]), d), mut out, at + y * stride + x)
+            x += 16
+        }
+    }
+}
+
+/// Lets a block overlap with what the one above or to the left would have there.
+@overflow(wrap)
+priv fn overlap(mut out: [i16], at: u64, stride: u64, b: [i16], w: u64, h: u64, above: bool) {
+    let from: u64 = if above { h - 2 } else { w - 2 }
+    for y in 0..h {
+        let o: u64 = at + y * stride
+        let x: u64 = 0
+        while above && x + 16 <= w {
+            let m: simd<i16, 16> = bloodamp.h265.both(OVERLAPS[from + y], 64 - OVERLAPS[from + y])
+            let v: [simd<i16, 16>; 2] = bloodamp.h265.weave(load(out, o + x), load(b, y * ROW + x))
+            std.simd.i16x16.store_slice(bloodamp.h265.unweave((std.simd.i16x16.madd(v[0], m) + all(32)) >> all(6), (std.simd.i16x16.madd(v[1], m) + all(32)) >> all(6)), mut out, o + x)
+            x += 16
+        }
+        while x < w {
+            let m: i32 = OVERLAPS[from + (if above { y } else { x })].to_i32()
+            out[o + x] = ((out[o + x].to_i32() * m + b[y * ROW + x].to_i32() * (64 - m) + 32) >> 6).to_i16()
+            x += 1
+        }
+    }
+}
+
+/// How much each of two boxes counts by how different they are: more for the first where they are.
+@overflow(wrap)
+priv fn mask_apart(mut mask: [i16], a: [i16], b: [i16], w: u64, h: u64, other: bool, deep: i32) {
+    let by: i16 = (deep - 8 + (if deep == 12 { 2 } else { 4 })).to_i16()
+    let (half, down) = (dots(1i16 << (by - 1)), dots(by))
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let (p, q) = (load(a, y * ROW + x), load(b, y * ROW + x))
+            let d: simd<i16, 16> = std.simd.i16x16.max(std.simd.i16x16.sat_sub(p, q), std.simd.i16x16.sat_sub(q, p))
+            let m: simd<i16, 16> = std.simd.i16x16.min((std.simd.i16x16.sat_add(d, half) >> down >> dots(4)) + dots(38), dots(64))
+            std.simd.i16x16.store_slice(if other { dots(64) - m } else { m }, mut mask, y * ROW + x)
+            x += 16
+        }
+    }
+}
+/// The same for colours, of which there are half as many.
+@overflow(wrap)
+priv fn thin_out(mut to: [i16], mask: [i16], w: u64, h: u64, half: [u64; 2]) {
+    for y in 0..h { for x in 0..w {
+        let o: u64 = (y << half[1]) * ROW + (x << half[0])
+        to[y * ROW + x] = if half[0] == 0 { mask[o] } else if half[1] == 0 { (mask[o] + mask[o + 1] + 1) >> 1 } else { (mask[o] + mask[o + 1] + mask[o + ROW] + mask[o + ROW + 1] + 2) >> 2 }
+    } }
+}
+/// How much a guess from the surroundings counts, by how far it is from them.
+@overflow(wrap)
+priv fn mask_fading(mut to: [i16], w: u64, h: u64, way: u8) {
+    let by: u64 = 128 / std.num.max(w, h)
+    for y in 0..h { for x in 0..w {
+        to[y * ROW + x] = (match way { 1 => 32, 2 => FADE[y * by], 3 => FADE[x * by], _ => FADE[std.num.min(x, y) * by] }).to_i16()
+    } }
+}
+
+/// Which sizes have wedges.
+@inline(always)
+priv fn wedge_of(size: u8) -> u64 { if size > 17 { (size - 11).to_u64() & 15 } else { (size - 3).to_u64() & 15 } }
+
+/// Makes all wedges: 1024 for each size, both sides, and each of 16.
+@overflow(wrap)
+priv fn make_wedges() -> Vec<u8> {
+    let m: Vec<u8> = std.Vec.filled(6 * 4096, 0u8)
+    // Those that go straight across and down, and at four angles.
+    for y in 0..64u64 { for x in 0..64u64 {
+        let far: i64 = x.to_i64() - 16 + (y >> 1).to_i64()
+        let at: u64 = std.num.clamp(if y & 1 == 0 { far } else { far + 1 }, 0, 63).to_u64()
+        let v: u8 = if y & 1 == 0 { WEDGE_EVEN[at] } else { WEDGE_ODD[at] }
+        m[3 * 4096 + y * 64 + x] = v
+        m[2 * 4096 + x * 64 + y] = v
+        m[4 * 4096 + y * 64 + 63 - x] = 64 - v
+        m[5 * 4096 + (63 - x) * 64 + y] = 64 - v
+        m[4096 + y * 64 + x] = WEDGE_UPRIGHT[x]
+        m[x * 64 + y] = WEDGE_UPRIGHT[x]
+    } }
+    let out: Vec<u8> = std.Vec.filled(9 * 32 * 1024 + 16, 0u8)
+    for size in [3u8, 4, 5, 6, 7, 8, 9, 18, 19] {
+        let (w, h) = (WIDE[size.to_u64()].to_u64() * 4, HIGH[size.to_u64()].to_u64() * 4)
+        for k in 0..16u64 {
+            let c: u64 = ((if h > w { 0u64 } else if h < w { 16 } else { 32 }) + k) * 3
+            let from: u64 = WEDGES[c].to_u64() * 4096 + (32 - (WEDGES[c + 2].to_u64() * h >> 3)) * 64 + 32 - (WEDGES[c + 1].to_u64() * w >> 3)
+            let sum: u64 = 0
+            for x in 0..w { sum += m[from + x].to_u64() }
+            for y in 1..h { sum += m[from + y * 64].to_u64() }
+            let turned: u64 = as_one((sum + (w + h - 1) / 2) / (w + h - 1) < 32)
+            for y in 0..h { for x in 0..w {
+                let v: u8 = m[from + y * 64 + x]
+                out[((wedge_of(size) * 2 + turned) * 16 + k) * 1024 + y * w + x] = v
+                out[((wedge_of(size) * 2 + 1 - turned) * 16 + k) * 1024 + y * w + x] = 64 - v
+            } }
+        }
+    }
+    out
+}
+@overflow(wrap)
+priv fn mask_wedge(mut mask: [i16], wedges: [u8], b: Block, w: u64, h: u64) {
+    let from: u64 = ((wedge_of(b.size) * 2 + (b.sign & 1).to_u64()) * 16 + (b.wedge & 15).to_u64()) * 1024
+    for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(wedges, from + y * w + x)), mut mask, y * ROW + x); x += 16 } }
+}

@@ -1,0 +1,737 @@
+/// Turns waves back into dots, by which guessed squares are corrected.
+///
+/// Eight rows are done next to each other, then eight columns. Each step turns two numbers around by some angle, with
+/// the numbers here being 4096 times its cosine. They're rounded after every step, so the steps have to be just these,
+/// which `7.13.2` of the standard lists. Large numbers are also kept within bounds after each step, and may need more
+/// than 32 bits in between: that's only done if they're `far` from 0, which
+/// then says how far they may be.
+namespace bloodamp.av1
+
+@inline(always)
+priv fn all(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+
+/// `a * c`, brought down again.
+@inline(always) @overflow(wrap)
+priv fn one(a: simd<i32, 8>, c: i32, far: i32) -> simd<i32, 8> {
+    if far == 0 { return (a * all(c) + all(2048)) >> all(12) }
+    ((a >> all(8)) * all(c) + (((a & all(255)) * all(c) + all(2048)) >> all(8))) >> all(4)
+}
+/// `a * c + b * d`, brought down again.
+@inline(always) @overflow(wrap)
+priv fn two(a: simd<i32, 8>, c: i32, b: simd<i32, 8>, d: i32, far: i32) -> simd<i32, 8> {
+    if far == 0 { return (a * all(c) + b * all(d) + all(2048)) >> all(12) }
+    ((a >> all(8)) * all(c) + (b >> all(8)) * all(d) + (((a & all(255)) * all(c) + (b & all(255)) * all(d) + all(2048)) >> all(8))) >> all(4)
+}
+@inline(always) @overflow(wrap)
+priv fn plus(a: simd<i32, 8>, b: simd<i32, 8>, far: i32) -> simd<i32, 8> { if far == 0 { a + b } else { bound(a + b, far) } }
+@inline(always) @overflow(wrap)
+priv fn less(a: simd<i32, 8>, b: simd<i32, 8>, far: i32) -> simd<i32, 8> { if far == 0 { a - b } else { bound(a - b, far) } }
+@inline(always) @overflow(wrap)
+priv fn bound(a: simd<i32, 8>, far: i32) -> simd<i32, 8> { std.simd.i32x8.max(std.simd.i32x8.min(a, all(far - 1)), all(-far)) }
+
+@inline(always) @overflow(wrap)
+priv fn waves_4(x: [simd<i32, 8>; 4], far: i32) -> [simd<i32, 8>; 4] {
+    let v1: simd<i32, 8> = one(x[0] - x[2], 2896, far)
+    let v2: simd<i32, 8> = one(x[0] + x[2], 2896, far)
+    let v3: simd<i32, 8> = two(x[1], 1567, x[3], -3784, far)
+    let v4: simd<i32, 8> = two(x[1], 3784, x[3], 1567, far)
+    let v5: simd<i32, 8> = plus(v2, v4, far)
+    let v6: simd<i32, 8> = less(v2, v4, far)
+    let v7: simd<i32, 8> = plus(v1, v3, far)
+    let v8: simd<i32, 8> = less(v1, v3, far)
+    [v5, v7, v8, v6]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_8(x: [simd<i32, 8>; 8], far: i32) -> [simd<i32, 8>; 8] {
+    let e: [simd<i32, 8>; 4] = waves_4([x[0], x[2], x[4], x[6]], far)
+    let v1: simd<i32, 8> = two(x[1], 799, x[7], -4017, far)
+    let v2: simd<i32, 8> = two(x[1], 4017, x[7], 799, far)
+    let v3: simd<i32, 8> = two(x[5], 3406, x[3], -2276, far)
+    let v4: simd<i32, 8> = two(x[5], 2276, x[3], 3406, far)
+    let v5: simd<i32, 8> = plus(v1, v3, far)
+    let v6: simd<i32, 8> = less(v1, v3, far)
+    let v7: simd<i32, 8> = plus(v2, v4, far)
+    let v8: simd<i32, 8> = less(v2, v4, far)
+    let v9: simd<i32, 8> = one(v8 - v6, 2896, far)
+    let v10: simd<i32, 8> = one(v8 + v6, 2896, far)
+    [plus(e[0], v7, far), plus(e[1], v10, far), plus(e[2], v9, far), plus(e[3], v5, far), less(e[3], v5, far), less(e[2], v9, far), less(e[1], v10, far), less(e[0], v7, far)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_16(x: [simd<i32, 8>; 16], far: i32) -> [simd<i32, 8>; 16] {
+    let e: [simd<i32, 8>; 8] = waves_8([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14]], far)
+    let v1: simd<i32, 8> = two(x[1], 401, x[15], -4076, far)
+    let v2: simd<i32, 8> = two(x[1], 4076, x[15], 401, far)
+    let v3: simd<i32, 8> = two(x[9], 3166, x[7], -2598, far)
+    let v4: simd<i32, 8> = two(x[9], 2598, x[7], 3166, far)
+    let v5: simd<i32, 8> = two(x[5], 1931, x[11], -3612, far)
+    let v6: simd<i32, 8> = two(x[5], 3612, x[11], 1931, far)
+    let v7: simd<i32, 8> = two(x[13], 3920, x[3], -1189, far)
+    let v8: simd<i32, 8> = two(x[13], 1189, x[3], 3920, far)
+    let v9: simd<i32, 8> = plus(v1, v3, far)
+    let v10: simd<i32, 8> = less(v1, v3, far)
+    let v11: simd<i32, 8> = plus(v7, v5, far)
+    let v12: simd<i32, 8> = less(v7, v5, far)
+    let v13: simd<i32, 8> = plus(v8, v6, far)
+    let v14: simd<i32, 8> = less(v8, v6, far)
+    let v15: simd<i32, 8> = plus(v2, v4, far)
+    let v16: simd<i32, 8> = less(v2, v4, far)
+    let v17: simd<i32, 8> = two(v16, 1567, v10, -3784, far)
+    let v18: simd<i32, 8> = two(v16, 3784, v10, 1567, far)
+    let v19: simd<i32, 8> = two(v14, -3784, v12, -1567, far)
+    let v20: simd<i32, 8> = two(v14, 1567, v12, -3784, far)
+    let v21: simd<i32, 8> = plus(v9, v11, far)
+    let v22: simd<i32, 8> = less(v9, v11, far)
+    let v23: simd<i32, 8> = plus(v17, v19, far)
+    let v24: simd<i32, 8> = less(v17, v19, far)
+    let v25: simd<i32, 8> = plus(v15, v13, far)
+    let v26: simd<i32, 8> = less(v15, v13, far)
+    let v27: simd<i32, 8> = plus(v18, v20, far)
+    let v28: simd<i32, 8> = less(v18, v20, far)
+    let v29: simd<i32, 8> = one(v28 - v24, 2896, far)
+    let v30: simd<i32, 8> = one(v28 + v24, 2896, far)
+    let v31: simd<i32, 8> = one(v26 - v22, 2896, far)
+    let v32: simd<i32, 8> = one(v26 + v22, 2896, far)
+    [plus(e[0], v25, far), plus(e[1], v27, far), plus(e[2], v30, far), plus(e[3], v32, far), plus(e[4], v31, far), plus(e[5], v29, far), plus(e[6], v23, far), plus(e[7], v21, far), less(e[7], v21, far), less(e[6], v23, far), less(e[5], v29, far), less(e[4], v31, far), less(e[3], v32, far), less(e[2], v30, far), less(e[1], v27, far), less(e[0], v25, far)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_32(x: [simd<i32, 8>; 32], far: i32) -> [simd<i32, 8>; 32] {
+    let e: [simd<i32, 8>; 16] = waves_16([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30]], far)
+    let v1: simd<i32, 8> = two(x[1], 201, x[31], -4091, far)
+    let v2: simd<i32, 8> = two(x[1], 4091, x[31], 201, far)
+    let v3: simd<i32, 8> = two(x[17], 3035, x[15], -2751, far)
+    let v4: simd<i32, 8> = two(x[17], 2751, x[15], 3035, far)
+    let v5: simd<i32, 8> = two(x[9], 1751, x[23], -3703, far)
+    let v6: simd<i32, 8> = two(x[9], 3703, x[23], 1751, far)
+    let v7: simd<i32, 8> = two(x[25], 3857, x[7], -1380, far)
+    let v8: simd<i32, 8> = two(x[25], 1380, x[7], 3857, far)
+    let v9: simd<i32, 8> = two(x[5], 995, x[27], -3973, far)
+    let v10: simd<i32, 8> = two(x[5], 3973, x[27], 995, far)
+    let v11: simd<i32, 8> = two(x[21], 3513, x[11], -2106, far)
+    let v12: simd<i32, 8> = two(x[21], 2106, x[11], 3513, far)
+    let v13: simd<i32, 8> = two(x[13], 2440, x[19], -3290, far)
+    let v14: simd<i32, 8> = two(x[13], 3290, x[19], 2440, far)
+    let v15: simd<i32, 8> = two(x[29], 4052, x[3], -601, far)
+    let v16: simd<i32, 8> = two(x[29], 601, x[3], 4052, far)
+    let v17: simd<i32, 8> = plus(v1, v3, far)
+    let v18: simd<i32, 8> = less(v1, v3, far)
+    let v19: simd<i32, 8> = plus(v7, v5, far)
+    let v20: simd<i32, 8> = less(v7, v5, far)
+    let v21: simd<i32, 8> = plus(v9, v11, far)
+    let v22: simd<i32, 8> = less(v9, v11, far)
+    let v23: simd<i32, 8> = plus(v15, v13, far)
+    let v24: simd<i32, 8> = less(v15, v13, far)
+    let v25: simd<i32, 8> = plus(v16, v14, far)
+    let v26: simd<i32, 8> = less(v16, v14, far)
+    let v27: simd<i32, 8> = plus(v10, v12, far)
+    let v28: simd<i32, 8> = less(v10, v12, far)
+    let v29: simd<i32, 8> = plus(v8, v6, far)
+    let v30: simd<i32, 8> = less(v8, v6, far)
+    let v31: simd<i32, 8> = plus(v2, v4, far)
+    let v32: simd<i32, 8> = less(v2, v4, far)
+    let v33: simd<i32, 8> = two(v32, 799, v18, -4017, far)
+    let v34: simd<i32, 8> = two(v32, 4017, v18, 799, far)
+    let v35: simd<i32, 8> = two(v30, -4017, v20, -799, far)
+    let v36: simd<i32, 8> = two(v30, 799, v20, -4017, far)
+    let v37: simd<i32, 8> = two(v28, 3406, v22, -2276, far)
+    let v38: simd<i32, 8> = two(v28, 2276, v22, 3406, far)
+    let v39: simd<i32, 8> = two(v26, -2276, v24, -3406, far)
+    let v40: simd<i32, 8> = two(v26, 3406, v24, -2276, far)
+    let v41: simd<i32, 8> = plus(v17, v19, far)
+    let v42: simd<i32, 8> = less(v17, v19, far)
+    let v43: simd<i32, 8> = plus(v33, v35, far)
+    let v44: simd<i32, 8> = less(v33, v35, far)
+    let v45: simd<i32, 8> = plus(v23, v21, far)
+    let v46: simd<i32, 8> = less(v23, v21, far)
+    let v47: simd<i32, 8> = plus(v39, v37, far)
+    let v48: simd<i32, 8> = less(v39, v37, far)
+    let v49: simd<i32, 8> = plus(v25, v27, far)
+    let v50: simd<i32, 8> = less(v25, v27, far)
+    let v51: simd<i32, 8> = plus(v40, v38, far)
+    let v52: simd<i32, 8> = less(v40, v38, far)
+    let v53: simd<i32, 8> = plus(v31, v29, far)
+    let v54: simd<i32, 8> = less(v31, v29, far)
+    let v55: simd<i32, 8> = plus(v34, v36, far)
+    let v56: simd<i32, 8> = less(v34, v36, far)
+    let v57: simd<i32, 8> = two(v56, 1567, v44, -3784, far)
+    let v58: simd<i32, 8> = two(v56, 3784, v44, 1567, far)
+    let v59: simd<i32, 8> = two(v54, 1567, v42, -3784, far)
+    let v60: simd<i32, 8> = two(v54, 3784, v42, 1567, far)
+    let v61: simd<i32, 8> = two(v50, -3784, v46, -1567, far)
+    let v62: simd<i32, 8> = two(v50, 1567, v46, -3784, far)
+    let v63: simd<i32, 8> = two(v52, -3784, v48, -1567, far)
+    let v64: simd<i32, 8> = two(v52, 1567, v48, -3784, far)
+    let v65: simd<i32, 8> = plus(v41, v45, far)
+    let v66: simd<i32, 8> = less(v41, v45, far)
+    let v67: simd<i32, 8> = plus(v43, v47, far)
+    let v68: simd<i32, 8> = less(v43, v47, far)
+    let v69: simd<i32, 8> = plus(v57, v63, far)
+    let v70: simd<i32, 8> = less(v57, v63, far)
+    let v71: simd<i32, 8> = plus(v59, v61, far)
+    let v72: simd<i32, 8> = less(v59, v61, far)
+    let v73: simd<i32, 8> = plus(v53, v49, far)
+    let v74: simd<i32, 8> = less(v53, v49, far)
+    let v75: simd<i32, 8> = plus(v55, v51, far)
+    let v76: simd<i32, 8> = less(v55, v51, far)
+    let v77: simd<i32, 8> = plus(v58, v64, far)
+    let v78: simd<i32, 8> = less(v58, v64, far)
+    let v79: simd<i32, 8> = plus(v60, v62, far)
+    let v80: simd<i32, 8> = less(v60, v62, far)
+    let v81: simd<i32, 8> = one(v80 - v72, 2896, far)
+    let v82: simd<i32, 8> = one(v80 + v72, 2896, far)
+    let v83: simd<i32, 8> = one(v78 - v70, 2896, far)
+    let v84: simd<i32, 8> = one(v78 + v70, 2896, far)
+    let v85: simd<i32, 8> = one(v76 - v68, 2896, far)
+    let v86: simd<i32, 8> = one(v76 + v68, 2896, far)
+    let v87: simd<i32, 8> = one(v74 - v66, 2896, far)
+    let v88: simd<i32, 8> = one(v74 + v66, 2896, far)
+    [plus(e[0], v73, far), plus(e[1], v75, far), plus(e[2], v77, far), plus(e[3], v79, far), plus(e[4], v82, far), plus(e[5], v84, far), plus(e[6], v86, far), plus(e[7], v88, far), plus(e[8], v87, far), plus(e[9], v85, far), plus(e[10], v83, far), plus(e[11], v81, far), plus(e[12], v71, far), plus(e[13], v69, far), plus(e[14], v67, far), plus(e[15], v65, far), less(e[15], v65, far), less(e[14], v67, far), less(e[13], v69, far), less(e[12], v71, far), less(e[11], v81, far), less(e[10], v83, far), less(e[9], v85, far), less(e[8], v87, far), less(e[7], v88, far), less(e[6], v86, far), less(e[5], v84, far), less(e[4], v82, far), less(e[3], v79, far), less(e[2], v77, far), less(e[1], v75, far), less(e[0], v73, far)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_64(x: [simd<i32, 8>; 32], far: i32) -> [simd<i32, 8>; 64] {
+    let none: simd<i32, 8> = all(0)
+    let e: [simd<i32, 8>; 32] = waves_32([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30], none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none], far)
+    let v1: simd<i32, 8> = one(x[1], 101, far)
+    let v2: simd<i32, 8> = one(x[1], 4095, far)
+    let v3: simd<i32, 8> = one(x[31], -2824, far)
+    let v4: simd<i32, 8> = one(x[31], 2967, far)
+    let v5: simd<i32, 8> = one(x[17], 1660, far)
+    let v6: simd<i32, 8> = one(x[17], 3745, far)
+    let v7: simd<i32, 8> = one(x[15], -1474, far)
+    let v8: simd<i32, 8> = one(x[15], 3822, far)
+    let v9: simd<i32, 8> = one(x[9], 897, far)
+    let v10: simd<i32, 8> = one(x[9], 3996, far)
+    let v11: simd<i32, 8> = one(x[23], -2191, far)
+    let v12: simd<i32, 8> = one(x[23], 3461, far)
+    let v13: simd<i32, 8> = one(x[25], 2359, far)
+    let v14: simd<i32, 8> = one(x[25], 3349, far)
+    let v15: simd<i32, 8> = one(x[7], -700, far)
+    let v16: simd<i32, 8> = one(x[7], 4036, far)
+    let v17: simd<i32, 8> = one(x[5], 501, far)
+    let v18: simd<i32, 8> = one(x[5], 4065, far)
+    let v19: simd<i32, 8> = one(x[27], -2520, far)
+    let v20: simd<i32, 8> = one(x[27], 3229, far)
+    let v21: simd<i32, 8> = one(x[21], 2019, far)
+    let v22: simd<i32, 8> = one(x[21], 3564, far)
+    let v23: simd<i32, 8> = one(x[11], -1092, far)
+    let v24: simd<i32, 8> = one(x[11], 3948, far)
+    let v25: simd<i32, 8> = one(x[13], 1285, far)
+    let v26: simd<i32, 8> = one(x[13], 3889, far)
+    let v27: simd<i32, 8> = one(x[19], -1842, far)
+    let v28: simd<i32, 8> = one(x[19], 3659, far)
+    let v29: simd<i32, 8> = one(x[29], 2675, far)
+    let v30: simd<i32, 8> = one(x[29], 3102, far)
+    let v31: simd<i32, 8> = one(x[3], -301, far)
+    let v32: simd<i32, 8> = one(x[3], 4085, far)
+    let v33: simd<i32, 8> = plus(v1, v3, far)
+    let v34: simd<i32, 8> = less(v1, v3, far)
+    let v35: simd<i32, 8> = plus(v7, v5, far)
+    let v36: simd<i32, 8> = less(v7, v5, far)
+    let v37: simd<i32, 8> = plus(v9, v11, far)
+    let v38: simd<i32, 8> = less(v9, v11, far)
+    let v39: simd<i32, 8> = plus(v15, v13, far)
+    let v40: simd<i32, 8> = less(v15, v13, far)
+    let v41: simd<i32, 8> = plus(v17, v19, far)
+    let v42: simd<i32, 8> = less(v17, v19, far)
+    let v43: simd<i32, 8> = plus(v23, v21, far)
+    let v44: simd<i32, 8> = less(v23, v21, far)
+    let v45: simd<i32, 8> = plus(v25, v27, far)
+    let v46: simd<i32, 8> = less(v25, v27, far)
+    let v47: simd<i32, 8> = plus(v31, v29, far)
+    let v48: simd<i32, 8> = less(v31, v29, far)
+    let v49: simd<i32, 8> = plus(v32, v30, far)
+    let v50: simd<i32, 8> = less(v32, v30, far)
+    let v51: simd<i32, 8> = plus(v26, v28, far)
+    let v52: simd<i32, 8> = less(v26, v28, far)
+    let v53: simd<i32, 8> = plus(v24, v22, far)
+    let v54: simd<i32, 8> = less(v24, v22, far)
+    let v55: simd<i32, 8> = plus(v18, v20, far)
+    let v56: simd<i32, 8> = less(v18, v20, far)
+    let v57: simd<i32, 8> = plus(v16, v14, far)
+    let v58: simd<i32, 8> = less(v16, v14, far)
+    let v59: simd<i32, 8> = plus(v10, v12, far)
+    let v60: simd<i32, 8> = less(v10, v12, far)
+    let v61: simd<i32, 8> = plus(v8, v6, far)
+    let v62: simd<i32, 8> = less(v8, v6, far)
+    let v63: simd<i32, 8> = plus(v2, v4, far)
+    let v64: simd<i32, 8> = less(v2, v4, far)
+    let v65: simd<i32, 8> = two(v64, 401, v34, -4076, far)
+    let v66: simd<i32, 8> = two(v64, 4076, v34, 401, far)
+    let v67: simd<i32, 8> = two(v62, -4076, v36, -401, far)
+    let v68: simd<i32, 8> = two(v62, 401, v36, -4076, far)
+    let v69: simd<i32, 8> = two(v60, 3166, v38, -2598, far)
+    let v70: simd<i32, 8> = two(v60, 2598, v38, 3166, far)
+    let v71: simd<i32, 8> = two(v58, -2598, v40, -3166, far)
+    let v72: simd<i32, 8> = two(v58, 3166, v40, -2598, far)
+    let v73: simd<i32, 8> = two(v56, 1931, v42, -3612, far)
+    let v74: simd<i32, 8> = two(v56, 3612, v42, 1931, far)
+    let v75: simd<i32, 8> = two(v54, -3612, v44, -1931, far)
+    let v76: simd<i32, 8> = two(v54, 1931, v44, -3612, far)
+    let v77: simd<i32, 8> = two(v52, 3920, v46, -1189, far)
+    let v78: simd<i32, 8> = two(v52, 1189, v46, 3920, far)
+    let v79: simd<i32, 8> = two(v50, -1189, v48, -3920, far)
+    let v80: simd<i32, 8> = two(v50, 3920, v48, -1189, far)
+    let v81: simd<i32, 8> = plus(v33, v35, far)
+    let v82: simd<i32, 8> = less(v33, v35, far)
+    let v83: simd<i32, 8> = plus(v65, v67, far)
+    let v84: simd<i32, 8> = less(v65, v67, far)
+    let v85: simd<i32, 8> = plus(v39, v37, far)
+    let v86: simd<i32, 8> = less(v39, v37, far)
+    let v87: simd<i32, 8> = plus(v71, v69, far)
+    let v88: simd<i32, 8> = less(v71, v69, far)
+    let v89: simd<i32, 8> = plus(v41, v43, far)
+    let v90: simd<i32, 8> = less(v41, v43, far)
+    let v91: simd<i32, 8> = plus(v73, v75, far)
+    let v92: simd<i32, 8> = less(v73, v75, far)
+    let v93: simd<i32, 8> = plus(v47, v45, far)
+    let v94: simd<i32, 8> = less(v47, v45, far)
+    let v95: simd<i32, 8> = plus(v79, v77, far)
+    let v96: simd<i32, 8> = less(v79, v77, far)
+    let v97: simd<i32, 8> = plus(v49, v51, far)
+    let v98: simd<i32, 8> = less(v49, v51, far)
+    let v99: simd<i32, 8> = plus(v80, v78, far)
+    let v100: simd<i32, 8> = less(v80, v78, far)
+    let v101: simd<i32, 8> = plus(v55, v53, far)
+    let v102: simd<i32, 8> = less(v55, v53, far)
+    let v103: simd<i32, 8> = plus(v74, v76, far)
+    let v104: simd<i32, 8> = less(v74, v76, far)
+    let v105: simd<i32, 8> = plus(v57, v59, far)
+    let v106: simd<i32, 8> = less(v57, v59, far)
+    let v107: simd<i32, 8> = plus(v72, v70, far)
+    let v108: simd<i32, 8> = less(v72, v70, far)
+    let v109: simd<i32, 8> = plus(v63, v61, far)
+    let v110: simd<i32, 8> = less(v63, v61, far)
+    let v111: simd<i32, 8> = plus(v66, v68, far)
+    let v112: simd<i32, 8> = less(v66, v68, far)
+    let v113: simd<i32, 8> = two(v112, 799, v84, -4017, far)
+    let v114: simd<i32, 8> = two(v112, 4017, v84, 799, far)
+    let v115: simd<i32, 8> = two(v110, 799, v82, -4017, far)
+    let v116: simd<i32, 8> = two(v110, 4017, v82, 799, far)
+    let v117: simd<i32, 8> = two(v106, -4017, v86, -799, far)
+    let v118: simd<i32, 8> = two(v106, 799, v86, -4017, far)
+    let v119: simd<i32, 8> = two(v108, -4017, v88, -799, far)
+    let v120: simd<i32, 8> = two(v108, 799, v88, -4017, far)
+    let v121: simd<i32, 8> = two(v104, 3406, v92, -2276, far)
+    let v122: simd<i32, 8> = two(v104, 2276, v92, 3406, far)
+    let v123: simd<i32, 8> = two(v102, 3406, v90, -2276, far)
+    let v124: simd<i32, 8> = two(v102, 2276, v90, 3406, far)
+    let v125: simd<i32, 8> = two(v98, -2276, v94, -3406, far)
+    let v126: simd<i32, 8> = two(v98, 3406, v94, -2276, far)
+    let v127: simd<i32, 8> = two(v100, -2276, v96, -3406, far)
+    let v128: simd<i32, 8> = two(v100, 3406, v96, -2276, far)
+    let v129: simd<i32, 8> = plus(v81, v85, far)
+    let v130: simd<i32, 8> = less(v81, v85, far)
+    let v131: simd<i32, 8> = plus(v83, v87, far)
+    let v132: simd<i32, 8> = less(v83, v87, far)
+    let v133: simd<i32, 8> = plus(v113, v119, far)
+    let v134: simd<i32, 8> = less(v113, v119, far)
+    let v135: simd<i32, 8> = plus(v115, v117, far)
+    let v136: simd<i32, 8> = less(v115, v117, far)
+    let v137: simd<i32, 8> = plus(v93, v89, far)
+    let v138: simd<i32, 8> = less(v93, v89, far)
+    let v139: simd<i32, 8> = plus(v95, v91, far)
+    let v140: simd<i32, 8> = less(v95, v91, far)
+    let v141: simd<i32, 8> = plus(v127, v121, far)
+    let v142: simd<i32, 8> = less(v127, v121, far)
+    let v143: simd<i32, 8> = plus(v125, v123, far)
+    let v144: simd<i32, 8> = less(v125, v123, far)
+    let v145: simd<i32, 8> = plus(v97, v101, far)
+    let v146: simd<i32, 8> = less(v97, v101, far)
+    let v147: simd<i32, 8> = plus(v99, v103, far)
+    let v148: simd<i32, 8> = less(v99, v103, far)
+    let v149: simd<i32, 8> = plus(v128, v122, far)
+    let v150: simd<i32, 8> = less(v128, v122, far)
+    let v151: simd<i32, 8> = plus(v126, v124, far)
+    let v152: simd<i32, 8> = less(v126, v124, far)
+    let v153: simd<i32, 8> = plus(v109, v105, far)
+    let v154: simd<i32, 8> = less(v109, v105, far)
+    let v155: simd<i32, 8> = plus(v111, v107, far)
+    let v156: simd<i32, 8> = less(v111, v107, far)
+    let v157: simd<i32, 8> = plus(v114, v120, far)
+    let v158: simd<i32, 8> = less(v114, v120, far)
+    let v159: simd<i32, 8> = plus(v116, v118, far)
+    let v160: simd<i32, 8> = less(v116, v118, far)
+    let v161: simd<i32, 8> = two(v160, 1567, v136, -3784, far)
+    let v162: simd<i32, 8> = two(v160, 3784, v136, 1567, far)
+    let v163: simd<i32, 8> = two(v158, 1567, v134, -3784, far)
+    let v164: simd<i32, 8> = two(v158, 3784, v134, 1567, far)
+    let v165: simd<i32, 8> = two(v156, 1567, v132, -3784, far)
+    let v166: simd<i32, 8> = two(v156, 3784, v132, 1567, far)
+    let v167: simd<i32, 8> = two(v154, 1567, v130, -3784, far)
+    let v168: simd<i32, 8> = two(v154, 3784, v130, 1567, far)
+    let v169: simd<i32, 8> = two(v146, -3784, v138, -1567, far)
+    let v170: simd<i32, 8> = two(v146, 1567, v138, -3784, far)
+    let v171: simd<i32, 8> = two(v148, -3784, v140, -1567, far)
+    let v172: simd<i32, 8> = two(v148, 1567, v140, -3784, far)
+    let v173: simd<i32, 8> = two(v150, -3784, v142, -1567, far)
+    let v174: simd<i32, 8> = two(v150, 1567, v142, -3784, far)
+    let v175: simd<i32, 8> = two(v152, -3784, v144, -1567, far)
+    let v176: simd<i32, 8> = two(v152, 1567, v144, -3784, far)
+    let v177: simd<i32, 8> = plus(v129, v137, far)
+    let v178: simd<i32, 8> = less(v129, v137, far)
+    let v179: simd<i32, 8> = plus(v153, v145, far)
+    let v180: simd<i32, 8> = less(v153, v145, far)
+    let v181: simd<i32, 8> = plus(v131, v139, far)
+    let v182: simd<i32, 8> = less(v131, v139, far)
+    let v183: simd<i32, 8> = plus(v155, v147, far)
+    let v184: simd<i32, 8> = less(v155, v147, far)
+    let v185: simd<i32, 8> = plus(v133, v141, far)
+    let v186: simd<i32, 8> = less(v133, v141, far)
+    let v187: simd<i32, 8> = plus(v157, v149, far)
+    let v188: simd<i32, 8> = less(v157, v149, far)
+    let v189: simd<i32, 8> = plus(v135, v143, far)
+    let v190: simd<i32, 8> = less(v135, v143, far)
+    let v191: simd<i32, 8> = plus(v159, v151, far)
+    let v192: simd<i32, 8> = less(v159, v151, far)
+    let v193: simd<i32, 8> = plus(v161, v175, far)
+    let v194: simd<i32, 8> = less(v161, v175, far)
+    let v195: simd<i32, 8> = plus(v162, v176, far)
+    let v196: simd<i32, 8> = less(v162, v176, far)
+    let v197: simd<i32, 8> = plus(v163, v173, far)
+    let v198: simd<i32, 8> = less(v163, v173, far)
+    let v199: simd<i32, 8> = plus(v164, v174, far)
+    let v200: simd<i32, 8> = less(v164, v174, far)
+    let v201: simd<i32, 8> = plus(v165, v171, far)
+    let v202: simd<i32, 8> = less(v165, v171, far)
+    let v203: simd<i32, 8> = plus(v166, v172, far)
+    let v204: simd<i32, 8> = less(v166, v172, far)
+    let v205: simd<i32, 8> = plus(v167, v169, far)
+    let v206: simd<i32, 8> = less(v167, v169, far)
+    let v207: simd<i32, 8> = plus(v168, v170, far)
+    let v208: simd<i32, 8> = less(v168, v170, far)
+    let v209: simd<i32, 8> = one(v208 - v206, 2896, far)
+    let v210: simd<i32, 8> = one(v208 + v206, 2896, far)
+    let v211: simd<i32, 8> = one(v204 - v202, 2896, far)
+    let v212: simd<i32, 8> = one(v204 + v202, 2896, far)
+    let v213: simd<i32, 8> = one(v200 - v198, 2896, far)
+    let v214: simd<i32, 8> = one(v200 + v198, 2896, far)
+    let v215: simd<i32, 8> = one(v196 - v194, 2896, far)
+    let v216: simd<i32, 8> = one(v196 + v194, 2896, far)
+    let v217: simd<i32, 8> = one(v192 - v190, 2896, far)
+    let v218: simd<i32, 8> = one(v192 + v190, 2896, far)
+    let v219: simd<i32, 8> = one(v188 - v186, 2896, far)
+    let v220: simd<i32, 8> = one(v188 + v186, 2896, far)
+    let v221: simd<i32, 8> = one(v184 - v182, 2896, far)
+    let v222: simd<i32, 8> = one(v184 + v182, 2896, far)
+    let v223: simd<i32, 8> = one(v180 - v178, 2896, far)
+    let v224: simd<i32, 8> = one(v180 + v178, 2896, far)
+    [plus(e[0], v179, far), plus(e[1], v183, far), plus(e[2], v187, far), plus(e[3], v191, far), plus(e[4], v195, far), plus(e[5], v199, far), plus(e[6], v203, far), plus(e[7], v207, far), plus(e[8], v210, far), plus(e[9], v212, far), plus(e[10], v214, far), plus(e[11], v216, far), plus(e[12], v218, far), plus(e[13], v220, far), plus(e[14], v222, far), plus(e[15], v224, far), plus(e[16], v223, far), plus(e[17], v221, far), plus(e[18], v219, far), plus(e[19], v217, far), plus(e[20], v215, far), plus(e[21], v213, far), plus(e[22], v211, far), plus(e[23], v209, far), plus(e[24], v205, far), plus(e[25], v201, far), plus(e[26], v197, far), plus(e[27], v193, far), plus(e[28], v189, far), plus(e[29], v185, far), plus(e[30], v181, far), plus(e[31], v177, far), less(e[31], v177, far), less(e[30], v181, far), less(e[29], v185, far), less(e[28], v189, far), less(e[27], v193, far), less(e[26], v197, far), less(e[25], v201, far), less(e[24], v205, far), less(e[23], v209, far), less(e[22], v211, far), less(e[21], v213, far), less(e[20], v215, far), less(e[19], v217, far), less(e[18], v219, far), less(e[17], v221, far), less(e[16], v223, far), less(e[15], v224, far), less(e[14], v222, far), less(e[13], v220, far), less(e[12], v218, far), less(e[11], v216, far), less(e[10], v214, far), less(e[9], v212, far), less(e[8], v210, far), less(e[7], v207, far), less(e[6], v203, far), less(e[5], v199, far), less(e[4], v195, far), less(e[3], v191, far), less(e[2], v187, far), less(e[1], v183, far), less(e[0], v179, far)]
+}
+
+/// What rises from one side instead of being the same on both.
+@inline(always) @overflow(wrap)
+priv fn rises_8(x: [simd<i32, 8>; 8], far: i32) -> [simd<i32, 8>; 8] {
+    let none: simd<i32, 8> = all(0)
+    let v1: simd<i32, 8> = two(x[7], 401, x[0], -4076, far)
+    let v2: simd<i32, 8> = two(x[7], 4076, x[0], 401, far)
+    let v3: simd<i32, 8> = two(x[5], 1931, x[2], -3612, far)
+    let v4: simd<i32, 8> = two(x[5], 3612, x[2], 1931, far)
+    let v5: simd<i32, 8> = two(x[3], 3166, x[4], -2598, far)
+    let v6: simd<i32, 8> = two(x[3], 2598, x[4], 3166, far)
+    let v7: simd<i32, 8> = two(x[1], 3920, x[6], -1189, far)
+    let v8: simd<i32, 8> = two(x[1], 1189, x[6], 3920, far)
+    let v9: simd<i32, 8> = plus(v2, v6, far)
+    let v10: simd<i32, 8> = less(v2, v6, far)
+    let v11: simd<i32, 8> = plus(v1, v5, far)
+    let v12: simd<i32, 8> = less(v1, v5, far)
+    let v13: simd<i32, 8> = plus(v4, v8, far)
+    let v14: simd<i32, 8> = less(v4, v8, far)
+    let v15: simd<i32, 8> = plus(v3, v7, far)
+    let v16: simd<i32, 8> = less(v3, v7, far)
+    let v17: simd<i32, 8> = two(v10, 1567, v12, -3784, far)
+    let v18: simd<i32, 8> = two(v10, 3784, v12, 1567, far)
+    let v19: simd<i32, 8> = two(v16, 3784, v14, -1567, far)
+    let v20: simd<i32, 8> = two(v16, 1567, v14, 3784, far)
+    let v21: simd<i32, 8> = plus(v9, v13, far)
+    let v22: simd<i32, 8> = less(v9, v13, far)
+    let v23: simd<i32, 8> = plus(v18, v19, far)
+    let v24: simd<i32, 8> = less(v18, v19, far)
+    let v25: simd<i32, 8> = plus(v11, v15, far)
+    let v26: simd<i32, 8> = less(v11, v15, far)
+    let v27: simd<i32, 8> = plus(v17, v20, far)
+    let v28: simd<i32, 8> = less(v17, v20, far)
+    let v29: simd<i32, 8> = one(v22 - v26, 2896, far)
+    let v30: simd<i32, 8> = one(v22 + v26, 2896, far)
+    let v31: simd<i32, 8> = one(v24 - v28, 2896, far)
+    let v32: simd<i32, 8> = one(v24 + v28, 2896, far)
+    [v21, none - v23, v32, none - v30, v29, none - v31, v27, none - v25]
+}
+
+@inline(always) @overflow(wrap)
+priv fn rises_16(x: [simd<i32, 8>; 16], far: i32) -> [simd<i32, 8>; 16] {
+    let none: simd<i32, 8> = all(0)
+    let v1: simd<i32, 8> = two(x[15], 201, x[0], -4091, far)
+    let v2: simd<i32, 8> = two(x[15], 4091, x[0], 201, far)
+    let v3: simd<i32, 8> = two(x[13], 995, x[2], -3973, far)
+    let v4: simd<i32, 8> = two(x[13], 3973, x[2], 995, far)
+    let v5: simd<i32, 8> = two(x[11], 1751, x[4], -3703, far)
+    let v6: simd<i32, 8> = two(x[11], 3703, x[4], 1751, far)
+    let v7: simd<i32, 8> = two(x[9], 2440, x[6], -3290, far)
+    let v8: simd<i32, 8> = two(x[9], 3290, x[6], 2440, far)
+    let v9: simd<i32, 8> = two(x[7], 3035, x[8], -2751, far)
+    let v10: simd<i32, 8> = two(x[7], 2751, x[8], 3035, far)
+    let v11: simd<i32, 8> = two(x[5], 3513, x[10], -2106, far)
+    let v12: simd<i32, 8> = two(x[5], 2106, x[10], 3513, far)
+    let v13: simd<i32, 8> = two(x[3], 3857, x[12], -1380, far)
+    let v14: simd<i32, 8> = two(x[3], 1380, x[12], 3857, far)
+    let v15: simd<i32, 8> = two(x[1], 4052, x[14], -601, far)
+    let v16: simd<i32, 8> = two(x[1], 601, x[14], 4052, far)
+    let v17: simd<i32, 8> = plus(v2, v10, far)
+    let v18: simd<i32, 8> = less(v2, v10, far)
+    let v19: simd<i32, 8> = plus(v1, v9, far)
+    let v20: simd<i32, 8> = less(v1, v9, far)
+    let v21: simd<i32, 8> = plus(v4, v12, far)
+    let v22: simd<i32, 8> = less(v4, v12, far)
+    let v23: simd<i32, 8> = plus(v3, v11, far)
+    let v24: simd<i32, 8> = less(v3, v11, far)
+    let v25: simd<i32, 8> = plus(v6, v14, far)
+    let v26: simd<i32, 8> = less(v6, v14, far)
+    let v27: simd<i32, 8> = plus(v5, v13, far)
+    let v28: simd<i32, 8> = less(v5, v13, far)
+    let v29: simd<i32, 8> = plus(v8, v16, far)
+    let v30: simd<i32, 8> = less(v8, v16, far)
+    let v31: simd<i32, 8> = plus(v7, v15, far)
+    let v32: simd<i32, 8> = less(v7, v15, far)
+    let v33: simd<i32, 8> = two(v18, 799, v20, -4017, far)
+    let v34: simd<i32, 8> = two(v18, 4017, v20, 799, far)
+    let v35: simd<i32, 8> = two(v28, 4017, v26, -799, far)
+    let v36: simd<i32, 8> = two(v28, 799, v26, 4017, far)
+    let v37: simd<i32, 8> = two(v22, 3406, v24, -2276, far)
+    let v38: simd<i32, 8> = two(v22, 2276, v24, 3406, far)
+    let v39: simd<i32, 8> = two(v32, 2276, v30, -3406, far)
+    let v40: simd<i32, 8> = two(v32, 3406, v30, 2276, far)
+    let v41: simd<i32, 8> = plus(v17, v25, far)
+    let v42: simd<i32, 8> = less(v17, v25, far)
+    let v43: simd<i32, 8> = plus(v34, v35, far)
+    let v44: simd<i32, 8> = less(v34, v35, far)
+    let v45: simd<i32, 8> = plus(v19, v27, far)
+    let v46: simd<i32, 8> = less(v19, v27, far)
+    let v47: simd<i32, 8> = plus(v33, v36, far)
+    let v48: simd<i32, 8> = less(v33, v36, far)
+    let v49: simd<i32, 8> = plus(v21, v29, far)
+    let v50: simd<i32, 8> = less(v21, v29, far)
+    let v51: simd<i32, 8> = plus(v38, v39, far)
+    let v52: simd<i32, 8> = less(v38, v39, far)
+    let v53: simd<i32, 8> = plus(v23, v31, far)
+    let v54: simd<i32, 8> = less(v23, v31, far)
+    let v55: simd<i32, 8> = plus(v37, v40, far)
+    let v56: simd<i32, 8> = less(v37, v40, far)
+    let v57: simd<i32, 8> = two(v42, 1567, v46, -3784, far)
+    let v58: simd<i32, 8> = two(v42, 3784, v46, 1567, far)
+    let v59: simd<i32, 8> = two(v44, 1567, v48, -3784, far)
+    let v60: simd<i32, 8> = two(v44, 3784, v48, 1567, far)
+    let v61: simd<i32, 8> = two(v54, 3784, v50, -1567, far)
+    let v62: simd<i32, 8> = two(v54, 1567, v50, 3784, far)
+    let v63: simd<i32, 8> = two(v56, 3784, v52, -1567, far)
+    let v64: simd<i32, 8> = two(v56, 1567, v52, 3784, far)
+    let v65: simd<i32, 8> = plus(v41, v49, far)
+    let v66: simd<i32, 8> = less(v41, v49, far)
+    let v67: simd<i32, 8> = plus(v58, v61, far)
+    let v68: simd<i32, 8> = less(v58, v61, far)
+    let v69: simd<i32, 8> = plus(v43, v51, far)
+    let v70: simd<i32, 8> = less(v43, v51, far)
+    let v71: simd<i32, 8> = plus(v60, v63, far)
+    let v72: simd<i32, 8> = less(v60, v63, far)
+    let v73: simd<i32, 8> = plus(v45, v53, far)
+    let v74: simd<i32, 8> = less(v45, v53, far)
+    let v75: simd<i32, 8> = plus(v57, v62, far)
+    let v76: simd<i32, 8> = less(v57, v62, far)
+    let v77: simd<i32, 8> = plus(v47, v55, far)
+    let v78: simd<i32, 8> = less(v47, v55, far)
+    let v79: simd<i32, 8> = plus(v59, v64, far)
+    let v80: simd<i32, 8> = less(v59, v64, far)
+    let v81: simd<i32, 8> = one(v66 - v74, 2896, far)
+    let v82: simd<i32, 8> = one(v66 + v74, 2896, far)
+    let v83: simd<i32, 8> = one(v68 - v76, 2896, far)
+    let v84: simd<i32, 8> = one(v68 + v76, 2896, far)
+    let v85: simd<i32, 8> = one(v70 - v78, 2896, far)
+    let v86: simd<i32, 8> = one(v70 + v78, 2896, far)
+    let v87: simd<i32, 8> = one(v72 - v80, 2896, far)
+    let v88: simd<i32, 8> = one(v72 + v80, 2896, far)
+    [v65, none - v69, v71, none - v67, v84, none - v88, v86, none - v82, v81, none - v85, v87, none - v83, v75, none - v79, v77, none - v73]
+}
+
+@inline(always) @overflow(wrap)
+priv fn rises_4(x: [simd<i32, 8>; 4], far: i32) -> [simd<i32, 8>; 4] {
+    if far == 0 {
+        let a: simd<i32, 8> = x[0] * all(1321) + x[2] * all(3803) + x[3] * all(2482)
+        let b: simd<i32, 8> = x[0] * all(2482) - x[2] * all(1321) - x[3] * all(3803)
+        let c: simd<i32, 8> = x[1] * all(3344)
+        return [(a + c + all(2048)) >> all(12), (b + c + all(2048)) >> all(12), ((x[0] - x[2] + x[3]) * all(3344) + all(2048)) >> all(12), (a + b - c + all(2048)) >> all(12)]
+    }
+    // In two parts, the first of which counts 256 times.
+    let y: [[simd<i32, 8>; 4]; 2] = [[all(0); 4]; 2]
+    for i in 0..2u64 {
+        let p: [simd<i32, 8>; 4] = if i == 0 { [x[0] >> all(8), x[1] >> all(8), x[2] >> all(8), x[3] >> all(8)] } else { [x[0] & all(255), x[1] & all(255), x[2] & all(255), x[3] & all(255)] }
+        let a: simd<i32, 8> = p[0] * all(1321) + p[2] * all(3803) + p[3] * all(2482)
+        let b: simd<i32, 8> = p[0] * all(2482) - p[2] * all(1321) - p[3] * all(3803)
+        let c: simd<i32, 8> = p[1] * all(3344)
+        y[i] = [a + c, b + c, (p[0] - p[2] + p[3]) * all(3344), a + b - c]
+    }
+    let z: [simd<i32, 8>; 4] = [all(0); 4]
+    for k in 0..4u64 { z[k] = (y[0][k] + ((y[1][k] + all(2048)) >> all(8))) >> all(4) }
+    z
+}
+
+/// One of the kinds of waves for eight rows or columns next to each other: `x` has the first `most` of each, and gets
+/// all `4 << log`. Of `kind`, 0 is for those that are the same on both sides, 1 for those that rise, 2 for those that
+/// fall, and 3 for dots as they are.
+@inline(always) @overflow(wrap)
+priv fn wave(mut x: [simd<i32, 8>; 64], log: u64, kind: u8, most: u64, far: i32) {
+    let n: u64 = 4u64 << log
+    if kind == 3 {
+        for i in 0..std.num.min(most, n) { x[i] = if log == 0 { one(x[i], 5793, far) } else if log == 1 { x[i] + x[i] } else if log == 2 { one(x[i], 11586, far) } else { x[i] << all(2) } }
+        return
+    }
+    if kind > 0 {
+        if log == 0 { let y: [simd<i32, 8>; 4] = rises_4([x[0], x[1], x[2], x[3]], far); for i in 0..4u64 { x[i] = y[i] } }
+        else if log == 1 { let y: [simd<i32, 8>; 8] = rises_8([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]], far); for i in 0..8u64 { x[i] = y[i] } }
+        else { let y: [simd<i32, 8>; 16] = rises_16([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]], far); for i in 0..16u64 { x[i] = y[i] } }
+        if kind == 2 { for i in 0..n / 2 { let v: simd<i32, 8> = x[i]; x[i] = x[n - 1 - i]; x[n - 1 - i] = v } }
+        return
+    }
+    match log {
+        0 => { let y: [simd<i32, 8>; 4] = waves_4([x[0], x[1], x[2], x[3]], far); for i in 0..4u64 { x[i] = y[i] } },
+        1 => { let y: [simd<i32, 8>; 8] = waves_8([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]], far); for i in 0..8u64 { x[i] = y[i] } },
+        2 => {
+            let y: [simd<i32, 8>; 16] = [all(0); 16]
+            if most <= 8 { for i in 0..8u64 { y[i] = x[i] }; y = waves_16(y, far) } else { for i in 0..16u64 { y[i] = x[i] }; y = waves_16(y, far) }
+            for i in 0..16u64 { x[i] = y[i] }
+        },
+        3 => {
+            let y: [simd<i32, 8>; 32] = [all(0); 32]
+            if most <= 8 { for i in 0..8u64 { y[i] = x[i] }; y = waves_32(y, far) }
+            else if most <= 16 { for i in 0..16u64 { y[i] = x[i] }; y = waves_32(y, far) }
+            else { for i in 0..32u64 { y[i] = x[i] }; y = waves_32(y, far) }
+            for i in 0..32u64 { x[i] = y[i] }
+        },
+        _ => {
+            let y: [simd<i32, 8>; 32] = [all(0); 32]
+            if most <= 8 { for i in 0..8u64 { y[i] = x[i] }; x = waves_64(y, far) }
+            else if most <= 16 { for i in 0..16u64 { y[i] = x[i] }; x = waves_64(y, far) }
+            else { for i in 0..32u64 { y[i] = x[i] }; x = waves_64(y, far) }
+        },
+    }
+}
+@inline(never)
+priv fn wave_near(mut x: [simd<i32, 8>; 64], log: u64, kind: u8, most: u64) { wave(mut x, log, kind, most, 0) }
+@inline(never)
+priv fn wave_far(mut x: [simd<i32, 8>; 64], log: u64, kind: u8, most: u64, far: i32) { wave(mut x, log, kind, most, std.num.max(far, 32768)) }
+
+/// Which waves each kind has across, and which down.
+priv const WAVES_ACROSS: [u8; 16] = [0, 0, 1, 1, 0, 2, 2, 2, 1, 3, 3, 0, 3, 1, 3, 2]
+priv const WAVES_DOWN: [u8; 16] = [0, 1, 0, 1, 2, 0, 2, 1, 2, 3, 0, 3, 1, 3, 2, 3]
+/// How far numbers are brought down after the rows, for each size.
+priv const ROWS_DOWN: [u8; 19] = [0, 1, 2, 2, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2]
+
+/// Room to work in.
+priv struct Bench { c: [i32; 1024] = [0; 1024], t: [i32; 2048] = [0; 2048], x: [simd<i32, 8>; 64] = [std.simd.i32x8.splat(0); 64] }
+
+/// Corrects a square by the numbers stored for it.
+@overflow(wrap)
+priv fn correct(mut out: [i16], at: u64, stride: u64, size: u8, how: u8, numbers: [i32], mut b: Bench, deep: i32) {
+    if numbers.is_empty() || size > 18 { return }
+    let (lw, lh) = (TURN_ACROSS[size.to_u64()].to_u64(), TURN_DOWN[size.to_u64()].to_u64())
+    let (w, h) = (4u64 << lw, 4u64 << lh)
+    let most: i16 = (1i32 << deep).to_i16() - 1
+    let down: i32 = ROWS_DOWN[size.to_u64()].to_i32()
+    let slim: bool = lw + 1 == lh || lh + 1 == lw
+    let (across, along) = (WAVES_ACROSS[(how & 15).to_u64()], WAVES_DOWN[(how & 15).to_u64()])
+    let far: i32 = 1i32 << std.num.max(deep + 6, 16) - 1
+    if how == 0 && numbers.len() == 1 && numbers[0] & 1023 == 0 {
+        // All dots change by the same.
+        let v: i64 = (numbers[0] >> 10).to_i64()
+        if slim { v = (v * 2896 + 2048) >> 12 }
+        v = (v * 2896 + 2048) >> 12
+        v = std.num.clamp((v + (1i64 << down.to_i64() >> 1)) >> down.to_i64(), -far.to_i64(), far.to_i64() - 1)
+        v = (v * 2896 + 2048) >> 12
+        let by: simd<i16, 16> = dots(((v + 8) >> 4).to_i16())
+        for y in 0..h {
+            let o: u64 = at + y * stride
+            if w == 4 { for x in 0..4u64 { out[o + x] = std.num.clamp(out[o + x].to_i32() + (v + 8 >> 4).to_i32(), 0, most.to_i32()).to_i16() } }
+            else if w == 8 { std.simd.i16x8.store_slice(within_8(std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(out, o), std.simd.i16x8.splat(((v + 8) >> 4).to_i16())), most), mut out, o) }
+            else { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(within(std.simd.i16x16.sat_add(load(out, o + x), by), most), mut out, o + x); x += 16 } }
+        }
+        return
+    }
+    // Each row is next to the others here, so that eight can be done at once.
+    let shift: u64 = 2 + std.num.min(lw, 3)
+    let low: u64 = std.num.min(w, 32) - 1
+    let (rows, cols, sum) = (0u64, 0u64, 0i32)
+    for n in numbers {
+        let p: u64 = (n & 1023).to_u64()
+        let (row, col) = (p >> shift, p & low)
+        rows |= row
+        cols |= col
+        let v: i32 = n >> 10
+        sum += std.num.min(v.abs(), 100_000)
+        b.c[col * 32 + row & 1023] = v
+    }
+    // As these were put together from bits, they're at least as much as the largest.
+    rows = std.num.min(rows + 1, std.num.min(h, 32))
+    cols = std.num.min(cols + 1, low + 1)
+    let large: bool = sum > 8000
+    let half: simd<i32, 8> = all(1i32 << down >> 1)
+    let g: u64 = 0
+    while g < rows {
+        for k in 0..cols {
+            let v: simd<i32, 8> = std.simd.i32x8.load_slice(b.c, k * 32 + g)
+            std.simd.i32x8.store_slice(all(0), mut b.c, k * 32 + g)
+            b.x[k & 63] = if !slim { v } else if large { one(v, 2896, 1) } else { one(v, 2896, 0) }
+        }
+        for k in cols..std.num.max(low + 1, 8) { b.x[k & 63] = all(0) }
+        if large { wave_far(mut b.x, lw, across, cols, 1i32 << deep + 7) } else { wave_near(mut b.x, lw, across, cols) }
+        if w == 4 { for k in 4..8u64 { b.x[k] = all(0) } }
+        if down > 0 || large { for k in 0..w { b.x[k & 63] = bound((b.x[k & 63] + half) >> all(down), far) } }
+        let k: u64 = 0
+        while k < w {
+            let y: [simd<i32, 8>; 8] = bloodamp.vp9.over([b.x[k & 63], b.x[k + 1 & 63], b.x[k + 2 & 63], b.x[k + 3 & 63], b.x[k + 4 & 63], b.x[k + 5 & 63], b.x[k + 6 & 63], b.x[k + 7 & 63]])
+            for r in 0..8u64 { std.simd.i32x8.store_slice(y[r], mut b.t, (g + r) * 64 + k & 2040) }
+            k += 8
+        }
+        g += 8
+    }
+    g = 0
+    while g < w {
+        for k in 0..rows { b.x[k & 63] = std.simd.i32x8.load_slice(b.t, k * 64 + g & 2040) }
+        for k in rows..std.num.min(h, 32) { b.x[k & 63] = all(0) }
+        if large { wave_far(mut b.x, lh, along, rows, far) } else { wave_near(mut b.x, lh, along, rows) }
+        for r in 0..h {
+            let o: u64 = at + r * stride + g
+            // Those next to a square that's only 4 wide don't change.
+            std.simd.i16x8.store_slice(within_8(std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(out, o), bloodamp.vp9.short((b.x[r & 63] + all(8)) >> all(4))), most), mut out, o)
+        }
+        g += 8
+    }
+}
+
+/// Corrects a square of 4 by 4 where nothing may be lost.
+@overflow(wrap)
+priv fn correct_exactly(mut out: [i16], at: u64, stride: u64, numbers: [i32], deep: i32) {
+    let c: [i32; 16] = [0; 16]
+    for n in numbers { c[(n & 15).to_u64()] = n >> 10 }
+    for i in 0..4u64 { exact_4(mut c, i * 4, 1, 2) }
+    for i in 0..4u64 { exact_4(mut c, i, 4, 0) }
+    for y in 0..4u64 { for x in 0..4u64 { let o: u64 = at + y * stride + x; out[o] = std.num.clamp(out[o].to_i32() + c[y * 4 + x], 0, (1i32 << deep) - 1).to_i16() } }
+}
+@overflow(wrap)
+priv fn exact_4(mut x: [i32; 16], at: u64, step: u64, down: i32) {
+    let a: i32 = x[at] >> down
+    let c: i32 = x[at + step] >> down
+    let d: i32 = x[at + 2 * step] >> down
+    let b: i32 = x[at + 3 * step] >> down
+    a += c
+    d -= b
+    let e: i32 = (a - d) >> 1
+    b = e - b
+    c = e - c
+    a -= b
+    d += c
+    x[at] = a
+    x[at + step] = b
+    x[at + 2 * step] = c
+    x[at + 3 * step] = d
+}

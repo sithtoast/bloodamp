@@ -1,0 +1,541 @@
+/// AV1 video, as the AV1 Bitstream & Decoding Process Specification describes it: packets in, pictures out.
+///
+/// A picture is made of large squares of 64 or 128 dots each way, which are cut up as finely as needed. Each piece is
+/// guessed from its surroundings or from earlier pictures, in many more ways than in older kinds of films, and then
+/// corrected. When all are done, seams are smoothed, then what rings around edges, and then what's lost is restored.
+///
+/// What's stored for a picture can only be read once the one before it has been, as each teaches the next how likely
+/// everything is. But some are divided into tiles, which are read next to each other (`av1_read.blood`). Then the
+/// picture is made from the lists that come of that, in rows that follow each other closely (`av1_make.blood`), while
+/// the next one is already being read. All dots have 16 bits here, as many films have more than 8.
+namespace bloodamp.av1
+
+/// A movement in eighths of a dot.
+@derive(Copy, Eq)
+priv struct Vector { y: i16 = 0, x: i16 = 0 }
+priv const STILL: Vector = Vector { y: 0, x: 0 }
+
+/// The size and kind of a picture's dots.
+@derive(Copy, Eq)
+priv struct Kind {
+    w: u64 = 0,
+    h: u64 = 0,
+    /// How wide it's stored, which can be less, and its size in squares of 4 by 4.
+    across: u64 = 0,
+    cols: u64 = 0,
+    rows: u64 = 0,
+    /// Whether there's only half as much colour across, and down: 1 or 0.
+    half: [u64; 2] = [1; 2],
+    deep: i32 = 8,
+    gray: bool = false,
+}
+
+/// What's said once for many pictures.
+@derive(Copy)
+priv struct Series {
+    there: bool = false,
+    small: bool = false,
+    even: bool = false,
+    timed: bool = false,
+    delay_bits: u64 = 0,
+    removal_bits: u64 = 0,
+    time_bits: u64 = 0,
+    /// Which layers there are to choose from, and whether each has times.
+    points: u64 = 1,
+    layers: [u32; 32] = [0; 32],
+    has_times: [bool; 32] = [false; 32],
+    size_bits: [u64; 2] = [1; 2],
+    size: [u64; 2] = [0; 2],
+    ids: bool = false,
+    id_less: u64 = 0,
+    id_bits: u64 = 0,
+    large: bool = false,
+    spreads: bool = false,
+    edges: bool = false,
+    mixes: bool = false,
+    masks: bool = false,
+    bends: bool = false,
+    twofold: bool = false,
+    distances: bool = false,
+    fields: bool = false,
+    /// 0 for never, 1 for always, 2 if each picture says it.
+    screen: u32 = 2,
+    whole: u32 = 2,
+    order_bits: u32 = 0,
+    widens: bool = false,
+    clears: bool = false,
+    restores: bool = false,
+    kind: Kind = Kind {},
+    tone: [u32; 3] = [2; 3],
+    full: bool = false,
+    apart: bool = false,
+    grain: bool = false,
+}
+
+/// Noise that's to be laid over a picture when it's shown.
+@derive(Copy)
+priv struct Grain {
+    on: bool = false,
+    seed: u32 = 0,
+    /// How strong it is for how bright: a line through these points, for each plane.
+    many: [u64; 3] = [0; 3],
+    points: [[[i32; 2]; 16]; 3] = [[[0; 2]; 16]; 3],
+    follows: bool = false,
+    shift: i32 = 8,
+    lag: i64 = 0,
+    weights: [[i32; 25]; 3] = [[0; 25]; 3],
+    weights_shift: i32 = 6,
+    noise_shift: i32 = 0,
+    by: [i32; 2] = [0; 2],
+    by_light: [i32; 2] = [0; 2],
+    plus: [i32; 2] = [0; 2],
+    overlaps: bool = false,
+    narrow: bool = false,
+}
+
+/// How seams are smoothed around different things, and what's different in parts of a picture. This stays for later
+/// pictures.
+@derive(Copy)
+priv struct Kept {
+    by_ref: [i32; 8] = [1, 0, 0, 0, -1, 0, -1, -1],
+    by_way: [i32; 2] = [0; 2],
+    /// For each of eight sorts of places: what's told of coarseness, smoothing (four), the picture to use, skipping,
+    /// and moving with everything.
+    told: [[bool; 8]; 8] = [[false; 8]; 8],
+    value: [[i32; 8]; 8] = [[0; 8]; 8],
+    global: [[i32; 6]; 8] = [[0, 0, 65536, 0, 0, 65536]; 8],
+}
+
+/// What a packet says of its picture before anything else.
+@derive(Copy)
+priv struct Head {
+    kind: Kind = Kind {},
+    s: Series = Series {},
+    /// How many squares of 4 by 4 a large one has each way.
+    side: u64 = 16,
+    key: bool = false,
+    /// It needs no others, but isn't always a key.
+    alone: bool = false,
+    shown: bool = true,
+    showable: bool = false,
+    sturdy: bool = false,
+    order: u32 = 0,
+    /// Where the seven pictures are that it can be made from, their orders, and which come later. Those start at 1.
+    refs: [u64; 8] = [0; 8],
+    orders: [u32; 8] = [0; 8],
+    later: [bool; 8] = [false; 8],
+    /// Which come earlier, and which have another size.
+    before: [bool; 8] = [false; 8],
+    scaled: [bool; 8] = [false; 8],
+    renews: u32 = 0,
+    screen: bool = false,
+    whole: bool = false,
+    copies: bool = false,
+    fine: bool = false,
+    /// Which way dots in between are made, or 4 if each says it.
+    filter: u8 = 0,
+    blends: bool = false,
+    field: bool = false,
+    fixed: bool = false,
+    learns: bool = false,
+    /// The picture whose odds and so on it goes on from.
+    after: Option<u64> = .None,
+    /// Where tiles start, how many there are across and down, and how many as powers of 2.
+    col_at: [u64; 65] = [0; 65],
+    row_at: [u64; 65] = [0; 65],
+    tiles: [u64; 2] = [1; 2],
+    split: [u64; 2] = [0; 2],
+    teacher: u64 = 0,
+    size_bytes: u64 = 0,
+    base: i32 = 0,
+    /// How much finer the first number and the others are for each plane.
+    finer: [[i32; 2]; 3] = [[0; 2]; 3],
+    weights: Option<[u64; 3]> = .None,
+    kept: Kept = Kept {},
+    sorts: bool = false,
+    sorts_told: bool = false,
+    sorts_guessed: bool = false,
+    sort_first: bool = false,
+    sort_last: i32 = 0,
+    delta_q: bool = false,
+    delta_q_up: u32 = 0,
+    delta_level: bool = false,
+    delta_level_up: u32 = 0,
+    delta_levels: bool = false,
+    exact: [bool; 8] = [false; 8],
+    all_exact: bool = false,
+    level: [i32; 4] = [0; 4],
+    sharp: i32 = 0,
+    adjust: bool = false,
+    damping: i32 = 3,
+    clear_bits: u64 = 0,
+    clears: [[i32; 4]; 8] = [[0; 4]; 8],
+    restores: [u8; 3] = [0; 3],
+    restore_size: [u64; 3] = [64; 3],
+    picks: bool = false,
+    pairs: bool = false,
+    /// The two pictures that are used where everything else is left out.
+    skip_pair: [i8; 2] = [1; 2],
+    skips_all: bool = false,
+    bends: bool = false,
+    fewer: bool = false,
+    global: [u8; 8] = [0; 8],
+    /// Eighths by which it's made wider at the end.
+    wider: u64 = 8,
+    grain: Grain = Grain {},
+}
+
+/// Something that's guessed in one way.
+@derive(Copy)
+priv struct Block {
+    row: u16 = 0,
+    col: u16 = 0,
+    size: u8 = 0,
+    sort: u8 = 0,
+    /// There's nothing to correct.
+    skip: bool = false,
+    skip_all: bool = false,
+    inter: bool = false,
+    /// It's from an earlier place in the same picture.
+    copies: bool = false,
+    exact: bool = false,
+    /// It has colours, and there's something above and to the left, for brightness and colours.
+    colours: bool = false,
+    up: [bool; 2] = [false; 2],
+    left: [bool; 2] = [false; 2],
+    /// Which way it's guessed, and by how much another angle.
+    way: u8 = 0,
+    colour: u8 = 0,
+    angle: [i8; 2] = [0; 2],
+    /// 1 and more if dots spread from their neighbours.
+    spread: u8 = 0,
+    by_light: [i8; 2] = [0; 2],
+    /// How many colours its palettes have, and where those are.
+    palette: [u8; 2] = [0; 2],
+    palettes: u32 = 0,
+    picked: u32 = 0,
+    refs: [i8; 2] = [0, -1],
+    moves: [Vector; 2] = [STILL; 2],
+    filters: [u8; 2] = [0; 2],
+    /// 1 if it overlaps with those around it, 2 if it's bent.
+    motion: u8 = 0,
+    bend: u32 = 0,
+    /// 1 and more if a guess from the surroundings is mixed in.
+    mixed: u8 = 0,
+    /// How two guesses are put together: 0 by a wedge, 1 by how different they are, 2 half and half, 3 fading, 4 by
+    /// how far they're away.
+    mix: u8 = 2,
+    wedge: u8 = 0,
+    sign: u8 = 0,
+    /// How much its seams are smoothed: those that go down and across, and for both colours.
+    levels: [u8; 4] = [0; 4],
+    /// Where its corrections are, and how many.
+    turns: u32 = 0,
+    many: u32 = 0,
+}
+
+/// A square that's corrected at once, or guessed.
+@derive(Copy)
+priv struct Turn {
+    /// Where its numbers are, and how many.
+    at: u32 = 0,
+    many: u16 = 0,
+    plane: u8 = 0,
+    size: u8 = 0,
+    /// Which kinds of waves it's made of.
+    how: u8 = 0,
+    /// Where it is in the block, in squares of 4 by 4.
+    x: u8 = 0,
+    y: u8 = 0,
+}
+
+/// How something moved, for later pictures.
+@derive(Copy)
+priv struct Cell { by: Vector = STILL, ref: i8 = 0 }
+
+/// How a part of the picture is restored: not at all, by these weights, or guided by its surroundings.
+@derive(Copy)
+priv struct Restore { how: u8 = 0, set: u8 = 0, by: [[i8; 3]; 2] = [[0; 3]; 2] }
+
+/// One of the parts that a picture is divided into: how far reading it is, and what came of it.
+priv struct Tile {
+    /// Where it is, in squares of 4 by 4.
+    rows: [u64; 2] = [0; 2],
+    cols: [u64; 2] = [0; 2],
+    /// Where its data is.
+    data: [u64; 2] = [0; 2],
+
+    blocks: Vec<Block> = [],
+    turns: Vec<Turn> = [],
+    /// Those that aren't 0: 1024 times what each is, plus where it goes.
+    numbers: Vec<i32> = [],
+    /// Colours of palettes, eight for each plane, and which of them each dot has.
+    palettes: Vec<i16> = [],
+    picked: Vec<u8> = [],
+    bends: Vec<Bend> = [],
+    /// Where each large square starts in the blocks.
+    starts: Vec<u32> = [],
+    /// Which block each square of 4 by 4 belongs to, and how large the squares there are that are corrected at once.
+    grid: Vec<u32> = [],
+    sizes: Vec<u8> = [],
+    /// Which strength what rings is cleared with, for each square of 64 by 64, or -1.
+    clears: Vec<i8> = [],
+    /// How parts are restored: which plane, row and column, and how.
+    restores: Vec<(u64, u64, u64, Restore)> = [],
+    cells: Vec<Cell> = [],
+
+    // From here on it's only what's needed while reading.
+    r: Reader = Reader {},
+    odds: Vec<u16> = [],
+    /// How much there was to correct above and to the left, for each plane.
+    lit: [Vec<u8>; 3] = [[], [], []],
+    lit_left: [[u8; 64]; 3] = [[0; 64]; 3],
+    /// Whether sorts of places were guessed there.
+    guessed: Vec<bool> = [],
+    guessed_left: [bool; 64] = [false; 64],
+    kinds: [u8; 1024] = [0; 1024],
+    near: [u8; 1600] = [0; 1600],
+    /// Whether changes to coarseness may come, how coarse it is, and how much more or less seams are smoothed.
+    may_delta: bool = false,
+    step: i32 = 0,
+    more: [i32; 4] = [0; 4],
+    steps: [[i32; 2]; 3] = [[0; 2]; 3],
+    /// The last ways that something was restored.
+    wiener: [[[i32; 3]; 2]; 3] = [[[3, -7, 15]; 2]; 3],
+    guided: [[i32; 2]; 3] = [[-32, 31]; 3],
+    /// It held something that can't be.
+    broken: bool = false,
+}
+
+/// A picture on its way.
+priv struct Job {
+    head: Head = Head {},
+    data: Vec<u8> = [],
+    tiles: Vec<Tile> = [],
+    /// Only shows one that's there already, and whether everything starts anew from it.
+    again: Option<u64> = .None,
+    anew: bool = false,
+    time: u64 = 0,
+}
+
+/// What's remembered with one of the eight pictures that later ones can be made from.
+@derive(Copy)
+priv struct Slot {
+    there: bool = false,
+    kind: Kind = Kind {},
+    alone: bool = false,
+    key: bool = false,
+    order: u32 = 0,
+    orders: [u32; 8] = [0; 8],
+    kept: Kept = Kept {},
+    grain: Grain = Grain {},
+}
+/// The larger things that are remembered: odds, how it moved, and sorts of places. `slots` has a bit for each picture
+/// they belong to.
+priv struct Past { slots: u32 = 0, odds: Vec<u16> = [], cells: Vec<Cell> = [], sorts: Vec<u8> = [] }
+
+/// What reading a picture needs to know from those before it.
+priv struct Reading {
+    s: Series = Series {},
+    slots: [Slot; 8] = [Slot {}; 8],
+    past: Vec<Past> = [],
+    head: Head = Head {},
+    /// Whether a picture has been started, its odds, how things around are known to move, and the last sorts of places.
+    open: bool = false,
+    odds: Vec<u16> = [],
+    field: Vec<Cell> = [],
+    sorts: Vec<u8> = [],
+    /// Where the data of each tile is.
+    parts: Vec<[u64; 2]> = [],
+}
+
+/// A picture that has been made. Both colours are one after the other.
+priv struct Frame {
+    y: Vec<i16> = [],
+    c: Vec<i16> = [],
+    kind: Kind = Kind {},
+    /// How far it is from one row to the next and how many rows there are, of brightness.
+    stride: u64 = 0,
+    rows: u64 = 0,
+    tone: [u32; 3] = [2; 3],
+    full: bool = false,
+    /// The places it's kept in, a bit for each, and how often it's still to be shown.
+    slots: u32 = 0,
+    waits: u64 = 0,
+}
+
+/// A picture to be shown: which, when, and what noise goes over it.
+@derive(Copy)
+priv struct Shown { at: u64 = 0, time: u64 = 0, grain: Grain = Grain {} }
+
+/// What making pictures needs to keep.
+priv struct Making {
+    frames: Vec<Frame> = [],
+    workers: Vec<Worker> = [],
+    windows: Vec<Window> = [],
+    /// Room for pictures between two steps of smoothing.
+    rooms: Vec<Vec<i16>> = [],
+    ready: Vec<Shown> = [],
+    wedges: Vec<u8> = [],
+}
+
+pub struct Decoder {
+    priv reads: Reading = Reading {},
+    priv makes: Making = Making {},
+    /// Packets that have come, pictures that have been read but not made, and used ones with room for more.
+    priv packets: Vec<(Vec<u8>, u64)> = [],
+    priv list: Vec<Job> = [],
+    priv spare: Vec<Job> = [],
+    priv over: bool = false,
+    /// What the file says of how bright its numbers are.
+    priv curve: u32 = 2,
+    priv mix: u32 = 2,
+    priv shades: bloodamp.h265.Shades = bloodamp.h265.shades(),
+}
+
+/// How many packets are waited for, so that some can be read while others are made.
+priv const AHEAD: u64 = 3
+/// The most dots a picture can have.
+priv const MOST: u64 = 40_000_000
+/// How much there is after the last dot, so that whole vectors can be read there.
+priv const SPARE: u64 = 160
+
+/// `curve` and `mix` are what the file says of how bright the numbers are and how colours are mixed, as H.273 has them,
+/// or 2 if it doesn't.
+pub fn decoder(curve: u32, mix: u32) -> Decoder { Decoder { curve, mix } }
+
+/// Whether pictures from this packet on need none before it: it says what's true for many pictures, and its first one
+/// is a key that's shown.
+pub fn is_key(p: [u8]) -> bool {
+    let s: Series = Series {}
+    let at: u64 = 0
+    while part(p, at) is .Some(o) {
+        if o.what == 1 { s = series(p[o.from..o.to]) ?? Series {} }
+        else if o.what == 3 || o.what == 6 {
+            let b: u8 = if o.to > o.from { p[o.from] } else { 255 }
+            // Not only shown again, a key, and shown.
+            return s.there && (s.small || b & 0xf0 == 0x10)
+        }
+        at = o.to
+    }
+    false
+}
+
+/// What a packet or what comes before all of them says of the pictures, if they can be decoded: their width and height,
+/// how bright the numbers are and how colours are mixed, as H.273 has those, and whether they use the full range.
+pub fn look(p: [u8]) -> Option<(u64, u64, u64, u64, bool)> {
+    let at: u64 = 0
+    while part(p, at) is .Some(o) {
+        if o.what == 1 {
+            let .Some(s) = series(p[o.from..o.to]) else { return .None }
+            // Green, blue and red come out mixed.
+            let mixed: bool = s.tone[2] != 0
+            return .Some((s.size[0], s.size[1], s.tone[1].to_u64(), if mixed { s.tone[2].to_u64() } else { 1 }, s.full || !mixed))
+        }
+        at = o.to
+    }
+    .None
+}
+
+/// Takes in a packet, whose picture is to be shown at `time`. What comes of it may only be there after a few more.
+pub fn Decoder.decode(mut v: Decoder, p: [u8], time: u64) { v.packets.push((p.to_vec(), time)); v.over = false }
+
+/// There's nothing more to come, so everything can be shown.
+pub fn Decoder.end(mut v: Decoder) { v.over = true }
+
+/// Forgets all pictures, to go on somewhere else.
+pub fn Decoder.reset(mut v: Decoder) {
+    v.packets.clear()
+    while v.list.try_pop() is .Some(j) { v.spare.push(j) }
+    let s: Series = v.reads.s
+    v.reads = Reading { s }
+    v.makes.ready.clear()
+    for f in mut v.makes.frames { f.slots = 0; f.waits = 0 }
+    v.over = false
+}
+
+/// Makes pictures until there's one to show, and answers which that is and when. Nothing if more has to come first.
+priv fn Decoder.next(mut v: Decoder) -> Option<Shown> needs { std.tasks.Tasks } {
+    while v.makes.ready.is_empty() {
+        if v.packets.is_empty() && v.list.is_empty() || !v.over && v.packets.len() < AHEAD { return .None }
+        let first: Option<Job> = try { .Some(v.list.remove(0)?) } catch { std.NotFound {} => .None }
+        let packet: Option<(Vec<u8>, u64)> = if v.list.len() < AHEAD { try { .Some(v.packets.remove(0)?) } catch { std.NotFound {} => .None } } else { .None }
+        // Reading and making don't need anything of each other.
+        let both: [Half; 2] = [Half { makes: .Some(std.mem.replace(mut v.makes, Making {})), job: first }, Half { reads: .Some(std.mem.replace(mut v.reads, Reading {})), packet, spare: std.mem.replace(mut v.spare, []) }]
+        std.tasks.par_for_chunks_mut(mut both[..], 1, |_, mut one| { one[0].run() })
+        match move std.mem.replace(mut both[0].makes, .None) { .Some(m) => v.makes = m, .None => () }
+        match move std.mem.replace(mut both[1].reads, .None) { .Some(r) => v.reads = r, .None => () }
+        v.spare = std.mem.replace(mut both[1].spare, [])
+        match move std.mem.replace(mut both[0].job, .None) { .Some(j) => v.spare.push(j), .None => () }
+        let jobs: Vec<Job> = std.mem.replace(mut both[1].jobs, [])
+        while !jobs.is_empty() { try { v.list.push(jobs.remove(0)?) } catch { std.NotFound {} => () } }
+    }
+    try { .Some(v.makes.ready.remove(0)?) } catch { std.NotFound {} => .None }
+}
+
+/// Half of what goes on at the same time: making a picture, or reading a packet.
+priv struct Half {
+    makes: Option<Making> = .None,
+    job: Option<Job> = .None,
+    reads: Option<Reading> = .None,
+    packet: Option<(Vec<u8>, u64)> = .None,
+    jobs: Vec<Job> = [],
+    spare: Vec<Job> = [],
+}
+
+priv fn Half.run(mut t: Half) needs { std.tasks.Tasks } {
+    match move std.mem.replace(mut t.makes, .None) {
+        .Some(m) => {
+            match move std.mem.replace(mut t.job, .None) { .Some(j) => { make(mut m, mut j); t.job = .Some(j) }, .None => () }
+            t.makes = .Some(m)
+        },
+        .None => (),
+    }
+    match move std.mem.replace(mut t.reads, .None) {
+        .Some(g) => {
+            match move std.mem.replace(mut t.packet, .None) { .Some(p) => read_packet(mut g, p.0, p.1, mut t.jobs, mut t.spare), .None => () }
+            t.reads = .Some(g)
+        },
+        .None => (),
+    }
+}
+
+/// The next picture and its time, if there's one by now.
+pub fn Decoder.picture(mut v: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> needs { std.tasks.Tasks } {
+    let .Some(which) = v.next() else { return .None }
+    let f: Frame = std.mem.replace(mut v.makes.frames[which.at], Frame {})
+    if which.grain.on {
+        let g: Frame = grainy(f, which.grain)
+        show(mut g, v.curve, v.mix, mut v.shades, mut p)
+    } else { show(mut f, v.curve, v.mix, mut v.shades, mut p) }
+    f.waits -= 1
+    std.mem.replace(mut v.makes.frames[which.at], f)
+    .Some(which.time)
+}
+
+/// The next picture just as it was stored, to compare: its size, and 1 byte for each dot, or 2 if there are more than
+/// 8 bits. Pictures without colours only have brightness.
+pub fn Decoder.exactly(mut v: Decoder, mut out: Vec<u8>) -> Option<(u64, u64, i32)> needs { std.tasks.Tasks } {
+    let .Some(which) = v.next() else { return .None }
+    let f: Frame = std.mem.replace(mut v.makes.frames[which.at], Frame {})
+    f.waits -= 1
+    if which.grain.on { let g: Frame = grainy(f, which.grain); write_out(g, mut out) } else { write_out(f, mut out) }
+    let k: Kind = f.kind
+    std.mem.replace(mut v.makes.frames[which.at], f)
+    .Some((k.w, k.h, k.deep))
+}
+priv fn write_out(f: Frame, mut out: Vec<u8>) {
+    let k: Kind = f.kind
+    for plane in 0..(if k.gray { 1u64 } else { 3 }) {
+        let (a, b): (u64, u64) = if plane == 0 { (0, 0) } else { (k.half[0], k.half[1]) }
+        let stride: u64 = f.stride >> a
+        let from: u64 = if plane == 2 { stride * (f.rows >> b) } else { 0 }
+        for y in 0..(k.h + b) >> b {
+            for x in 0..(k.w + a) >> a {
+                let n: u16 = (if plane == 0 { f.y[y * stride + x] } else { f.c[from + y * stride + x] }).to_u16()
+                out.push((n & 255).to_u8())
+                if k.deep > 8 { out.push((n >> 8).to_u8()) }
+            }
+        }
+    }
+}

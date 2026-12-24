@@ -1,0 +1,505 @@
+/// Finds out how something may move: like what's around it, like what was in that place before, or like everything.
+namespace bloodamp.av1
+
+/// 16384 divided by up to 31.
+priv const PART: [i32; 32] = [0, 16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048, 1820, 1638, 1489, 1365, 1260, 1170, 1092, 1024, 963, 910, 862, 819, 780, 744, 712, 682, 655, 630, 606, 585, 564, 546, 528]
+
+@inline(always) @overflow(wrap)
+priv fn halved(x: i64, by: i64) -> i64 { if by == 0 { x } else if x < 0 { -(-x + (1i64 << (by - 1)) >> by) } else { x + (1i64 << (by - 1)) >> by } }
+
+/// How far something goes in `to` pictures if it goes `v` in `from`.
+@inline(always) @overflow(wrap)
+priv fn longer(v: Vector, to: i32, from: i32) -> Vector {
+    let by: i32 = std.num.clamp(to, -31, 31) * PART[std.num.min(from, 31).to_u64()]
+    Vector { y: longer_one(v.y, by), x: longer_one(v.x, by) }
+}
+@inline(always) @overflow(wrap)
+priv fn longer_one(v: i16, by: i32) -> i16 {
+    let x: i32 = v.to_i32() * by
+    std.num.clamp(if x < 0 { -(-x + 8192 >> 14) } else { x + 8192 >> 14 }, -16383, 16383).to_i16()
+}
+
+/// Works out where things come from in this picture, by how they moved in others.
+@overflow(wrap)
+priv fn find_field(mut g: Reading, h: Head) {
+    let (w, high) = (h.kind.cols >> 1, h.kind.rows >> 1)
+    if g.field.len() == w * high { let _ = std.slice.fill(mut g.field[..], Cell {}) } else { g.field = std.Vec.filled(w * high, Cell {}) }
+    let left: i32 = 1
+    if g.slots[h.refs[1]].orders[7] != h.orders[4] { let _ = project(mut g, h, 1, -1) }
+    if h.later[5] && project(mut g, h, 5, 1) { left -= 1 }
+    if h.later[6] && project(mut g, h, 6, 1) { left -= 1 }
+    if h.later[7] && left >= 0 && project(mut g, h, 7, 1) { left -= 1 }
+    if left >= 0 { let _ = project(mut g, h, 2, -1) }
+}
+
+/// Follows the movements of one other picture. False if it has none that can be used.
+@overflow(wrap)
+priv fn project(mut g: Reading, h: Head, src: u64, way: i32) -> bool {
+    let from: Slot = g.slots[h.refs[src]]
+    if from.kind.rows != h.kind.rows || from.kind.cols != h.kind.cols || from.alone { return false }
+    let which: u64 = 0
+    while which < g.past.len() && g.past[which].slots >> h.refs[src].to_u32() & 1 == 0 { which += 1 }
+    if which == g.past.len() { return false }
+    let (w, high) = (h.kind.cols >> 1, h.kind.rows >> 1)
+    let away: i32 = later(h.s, h.orders[src], h.order)
+    if away.abs() > 31 { return true }
+    let far: [i32; 8] = [0; 8]
+    for i in 1..8u64 { far[i] = later(h.s, h.orders[src], from.orders[i]) }
+    for y in 0..high {
+        for x in 0..w {
+            let c: Cell = g.past[which].cells[y * w + x]
+            if c.ref <= 0 { continue }
+            let n: i32 = far[c.ref.to_u64() & 7]
+            if n <= 0 || n > 31 { continue }
+            let v: Vector = longer(c.by, away * way, n)
+            let dy: i64 = (if v.y < 0 { -(-v.y.to_i32() >> 6) } else { v.y.to_i32() >> 6 }).to_i64() * way.to_i64()
+            let dx: i64 = (if v.x < 0 { -(-v.x.to_i32() >> 6) } else { v.x.to_i32() >> 6 }).to_i64() * way.to_i64()
+            let (r, q) = (y.to_i64() + dy, x.to_i64() + dx)
+            let (up, left) = ((y & ~7).to_i64(), (x & ~7).to_i64())
+            if r < up || r >= up + 8 || r >= high.to_i64() || q < 0 || q < left - 8 || q >= left + 16 || q >= w.to_i64() { continue }
+            g.field[r.to_u64() * w + q.to_u64()] = Cell { by: c.by, ref: n.to_i8() }
+        }
+    }
+    true
+}
+
+/// What's known of how a block may move: pairs of movements, how much each counts, and which odds go with that.
+@derive(Copy)
+priv struct Found {
+    many: u64 = 0,
+    moves: [[Vector; 2]; 9] = [[STILL; 2]; 9],
+    counts: [u32; 9] = [0; 9],
+    /// How everything moves there.
+    global: [Vector; 2] = [STILL; 2],
+    hit: bool = false,
+    news: bool = false,
+    new_place: u64 = 0,
+    near_place: u64 = 0,
+    still_place: u64 = 0,
+}
+
+/// Leaves out what's finer than the picture allows.
+@inline(always) @overflow(wrap)
+priv fn calm(h: Head, v: Vector) -> Vector { if h.fine { v } else { Vector { y: calm_one(h.whole, v.y), x: calm_one(h.whole, v.x) } } }
+@inline(always) @overflow(wrap)
+priv fn calm_one(whole: bool, v: i16) -> i16 {
+    if whole { let a: i16 = v.abs() + 3 >> 3 << 3; if v > 0 { a } else { -a } }
+    else if v & 1 == 0 { v } else if v > 0 { v - 1 } else { v + 1 }
+}
+
+/// How the middle of a block moves if everything moves the same way.
+@overflow(wrap)
+priv fn global_move(h: Head, b: Block, ref: i8) -> Vector {
+    if ref <= 0 { return STILL }
+    let kind: u8 = h.global[ref.to_u64()]
+    if kind == 0 { return STILL }
+    let g: [i32; 6] = h.kept.global[ref.to_u64()]
+    if kind == 1 { return calm(h, Vector { y: (g[0] >> 13).to_i16(), x: (g[1] >> 13).to_i16() }) }
+    let x: i64 = b.col.to_i64() * 4 + WIDE[b.size.to_u64()].to_i64() * 2 - 1
+    let y: i64 = b.row.to_i64() * 4 + HIGH[b.size.to_u64()].to_i64() * 2 - 1
+    let across: i64 = (g[2] - 65536).to_i64() * x + g[3].to_i64() * y + g[0].to_i64()
+    let down: i64 = g[4].to_i64() * x + (g[5] - 65536).to_i64() * y + g[1].to_i64()
+    calm(h, if h.fine { Vector { y: halved(down, 13).to_i16(), x: halved(across, 13).to_i16() } } else { Vector { y: (halved(down, 14) * 2).to_i16(), x: (halved(across, 14) * 2).to_i16() } })
+}
+
+@inline(always)
+priv fn is_new(way: u8) -> bool { way == NEW || way >= 19 && way != 23 }
+
+/// Adds a movement, or counts it if it's there already.
+@inline(always) @overflow(wrap)
+priv fn add_move(mut f: Found, v: [Vector; 2], count: u32) {
+    let i: u64 = 0
+    while i < f.many { if f.moves[i] == v { f.counts[i] += count; return }; i += 1 }
+    if f.many < 8 { f.moves[f.many] = v; f.counts[f.many] = count; f.many += 1 }
+}
+
+/// Takes in how the block at a place moved, if it's made from the same pictures.
+@overflow(wrap)
+priv fn add_near(t: Tile, h: Head, mut f: Found, b: Block, at: u64, count: u32) {
+    let n: u64 = t.grid[at].to_u64()
+    if !t.blocks[n].inter { return }
+    let refs: [i8; 2] = t.blocks[n].refs
+    let way: u8 = t.blocks[n].way
+    if b.refs[1] > 0 {
+        if refs != b.refs { return }
+        let v: [Vector; 2] = t.blocks[n].moves
+        for i in 0..2u64 { v[i] = if way == 23 && h.global[b.refs[i].to_u64()] > 1 { f.global[i] } else { calm(h, v[i]) } }
+        f.hit = true
+        add_move(mut f, v, count)
+        if is_new(way) { f.news = true }
+        return
+    }
+    for i in 0..2u64 {
+        if refs[i] != b.refs[0] { continue }
+        let size: u64 = t.blocks[n].size.to_u64()
+        let v: Vector = if (way == GLOBAL || way == 23) && h.global[(b.refs[0] & 7).to_u64()] > 1 && std.num.min(WIDE[size], HIGH[size]) > 1 { f.global[0] } else { calm(h, t.blocks[n].moves[i]) }
+        if is_new(way) { f.news = true }
+        f.hit = true
+        add_move(mut f, [v, STILL], count)
+    }
+}
+
+/// Looks along a row above. Places here are those in the tile.
+@overflow(wrap)
+priv fn look_up(t: Tile, h: Head, mut f: Found, b: Block, row: u64, col: u64, up: u64) {
+    let w: u64 = t.cols[1] - t.cols[0]
+    let wide: u64 = WIDE[b.size.to_u64()].to_u64()
+    let end: u64 = std.num.min(std.num.min(wide, h.kind.cols - t.cols[0] - col), 16)
+    let c: u64 = col
+    let far: bool = up > 1
+    let up: u64 = up
+    if far { up -= b.row.to_u64() & 1; c += 1 - (b.col.to_u64() & 1) }
+    if up > row { return }
+    let least: u64 = if wide >= 16 { 4 } else if far { 2 } else { 1 }
+    let i: u64 = 0
+    while i < end {
+        if c + i >= w { break }
+        let at: u64 = (row - up) * w + c + i
+        let n: u64 = std.num.max(std.num.min(wide, WIDE[t.blocks[t.grid[at].to_u64()].size.to_u64()].to_u64()), least)
+        add_near(t, h, mut f, b, at, n.to_u32() * 2)
+        i += n
+    }
+}
+/// The same along a column to the left.
+@overflow(wrap)
+priv fn look_left(t: Tile, h: Head, mut f: Found, b: Block, row: u64, col: u64, left: u64) {
+    let w: u64 = t.cols[1] - t.cols[0]
+    let rows: u64 = t.rows[1] - t.rows[0]
+    let high: u64 = HIGH[b.size.to_u64()].to_u64()
+    let end: u64 = std.num.min(std.num.min(high, h.kind.rows - b.row.to_u64()), 16)
+    let r: u64 = row
+    let far: bool = left > 1
+    let left: u64 = left
+    if far { left -= b.col.to_u64() & 1; r += 1 - (b.row.to_u64() & 1) }
+    if left > col { return }
+    let least: u64 = if high >= 16 { 4 } else if far { 2 } else { 1 }
+    let i: u64 = 0
+    while i < end {
+        if r + i >= rows { break }
+        let at: u64 = (r + i) * w + col - left
+        let n: u64 = std.num.max(std.num.min(high, HIGH[t.blocks[t.grid[at].to_u64()].size.to_u64()].to_u64()), least)
+        add_near(t, h, mut f, b, at, n.to_u32() * 2)
+        i += n
+    }
+}
+
+/// Takes in how something moved there in other pictures.
+@overflow(wrap)
+priv fn add_before(t: Tile, h: Head, g: Reading, mut f: Found, b: Block, dy: u64, dx: u64) {
+    let (r, c) = (b.row.to_u64() + dy | 1, b.col.to_u64() + dx | 1)
+    if c >= t.cols[1] || r >= t.rows[1] || c < t.cols[0] { return }
+    let here: bool = dy == 0 && dx == 0
+    if here { f.still_place = 1 }
+    let q: Cell = g.field[(r >> 1) * (h.kind.cols >> 1) + (c >> 1)]
+    if q.ref == 0 { return }
+    let v: [Vector; 2] = [STILL; 2]
+    let far: bool = false
+    for i in 0..(if b.refs[1] > 0 { 2u64 } else { 1 }) {
+        v[i] = calm(h, longer(q.by, later(h.s, h.order, h.orders[b.refs[i].to_u64()]), q.ref.to_i32()))
+        if (v[i].y.to_i32() - f.global[i].y.to_i32()).abs() >= 16 || (v[i].x.to_i32() - f.global[i].x.to_i32()).abs() >= 16 { far = true }
+    }
+    if here { f.still_place = as_one(far) }
+    add_move(mut f, v, 2)
+}
+
+/// Finds everything that's known of how a block may move.
+@overflow(wrap)
+priv fn look_around(t: Tile, h: Head, g: Reading, b: Block) -> Found {
+    let f: Found = Found {}
+    let two: bool = b.refs[1] > 0
+    f.global[0] = global_move(h, b, b.refs[0])
+    if two { f.global[1] = global_move(h, b, b.refs[1]) }
+    let (row, col) = (b.row.to_u64() - t.rows[0], b.col.to_u64() - t.cols[0])
+    let w: u64 = t.cols[1] - t.cols[0]
+    let (wide, high) = (WIDE[b.size.to_u64()].to_u64(), HIGH[b.size.to_u64()].to_u64())
+
+    look_up(t, h, mut f, b, row, col, 1)
+    let above: bool = f.hit
+    f.hit = false
+    look_left(t, h, mut f, b, row, col, 1)
+    let left: bool = f.hit
+    f.hit = false
+    if std.num.max(wide, high) <= 16 && row > 0 && col + wide < w {
+        let at: u64 = (row - 1) * w + col + wide
+        if t.grid[at] != NOTHING { add_near(t, h, mut f, b, at, 4) }
+    }
+    if f.hit { above = true }
+    f.hit = false
+    let close: u64 = as_one(above) + as_one(left)
+    let nearest: u64 = f.many
+    let new: u64 = as_one(f.news)
+    for i in 0..nearest { f.counts[i] += 640 }
+    if h.field {
+        let (dy, dx) = (if high >= 16 { 4u64 } else { 2 }, if wide >= 16 { 4u64 } else { 2 })
+        let y: u64 = 0
+        while y < std.num.min(high, 16) {
+            let x: u64 = 0
+            while x < std.num.min(wide, 16) { add_before(t, h, g, mut f, b, y, x); x += dx }
+            y += dy
+        }
+        if high >= 2 && high < 16 && wide >= 2 && wide < 16 {
+            let (r, c) = (b.row.to_u64() & 15, b.col.to_u64() & 15)
+            if r + high < 16 && c >= 2 { add_before(t, h, g, mut f, b, high, -2i64.to_u64()) }
+            if r + high < 16 && c + wide < 16 { add_before(t, h, g, mut f, b, high, wide) }
+            if r + high - 2 < 16 && c + wide < 16 { add_before(t, h, g, mut f, b, high - 2, wide) }
+        }
+    }
+    if row > 0 && col > 0 { let at: u64 = (row - 1) * w + col - 1; if t.grid[at] != NOTHING { add_near(t, h, mut f, b, at, 4) } }
+    if f.hit { above = true }
+    f.hit = false
+    look_up(t, h, mut f, b, row, col, 3)
+    if f.hit { above = true }
+    f.hit = false
+    look_left(t, h, mut f, b, row, col, 3)
+    if f.hit { left = true }
+    f.hit = false
+    if high > 1 { look_up(t, h, mut f, b, row, col, 5) }
+    if f.hit { above = true }
+    f.hit = false
+    if wide > 1 { look_left(t, h, mut f, b, row, col, 5) }
+    if f.hit { left = true }
+    let all: u64 = as_one(above) + as_one(left)
+    order_moves(mut f, 0, nearest)
+    order_moves(mut f, nearest, f.many)
+    if f.many < 2 { look_further(t, h, mut f, b, row, col) }
+
+    if close == 0 { f.new_place = std.num.min(all, 1); f.near_place = all }
+    else if close == 1 { f.new_place = 3 - new; f.near_place = 2 + all }
+    else { f.new_place = 5 - new; f.near_place = 5 }
+    // Nothing goes too far out of the picture.
+    let (r, c) = (b.row.to_i32() * 32, b.col.to_i32() * 32)
+    let (up, side) = (128 + high.to_i32() * 32, 128 + wide.to_i32() * 32)
+    let (down, right) = ((h.kind.rows.to_i32() - high.to_i32()) * 32 - r, (h.kind.cols.to_i32() - wide.to_i32()) * 32 - c)
+    for i in 0..f.many { for k in 0..(if two { 2u64 } else { 1 }) {
+        let v: Vector = f.moves[i][k]
+        f.moves[i][k] = Vector { y: clip(v.y, -r - up, down + up), x: clip(v.x, -c - side, right + side) }
+    } }
+    f
+}
+@inline(always) @overflow(wrap)
+priv fn clip(v: i16, low: i32, high: i32) -> i16 { std.num.max(std.num.min(v.to_i32(), high), low).to_i16() }
+
+/// Puts those that count most first, and leaves the order otherwise.
+@overflow(wrap)
+priv fn order_moves(mut f: Found, from: u64, to: u64) {
+    let end: u64 = to
+    while end > from {
+        let last: u64 = from
+        for i in from + 1..end {
+            if f.counts[i - 1] >= f.counts[i] { continue }
+            let (c, m) = (f.counts[i], f.moves[i])
+            f.counts[i] = f.counts[i - 1]
+            f.moves[i] = f.moves[i - 1]
+            f.counts[i - 1] = c
+            f.moves[i - 1] = m
+            last = i
+        }
+        end = last
+    }
+}
+
+/// If little was found, those that are made from other pictures count too.
+@overflow(wrap)
+priv fn look_further(t: Tile, h: Head, mut f: Found, b: Block, row: u64, col: u64) {
+    let two: bool = b.refs[1] > 0
+    let w: u64 = t.cols[1] - t.cols[0]
+    let (wide, high) = (WIDE[b.size.to_u64()].to_u64(), HIGH[b.size.to_u64()].to_u64())
+    let n: u64 = std.num.min(std.num.min(std.num.min(wide, 16), h.kind.cols - b.col.to_u64()), std.num.min(std.num.min(high, 16), h.kind.rows - b.row.to_u64()))
+    let same: [[Vector; 2]; 2] = [[STILL; 2]; 2]
+    let other: [[Vector; 2]; 2] = [[STILL; 2]; 2]
+    let sames: [u64; 2] = [0; 2]
+    let others: [u64; 2] = [0; 2]
+    for pass in 0..2u64 {
+        if (if pass == 0 { row } else { col }) == 0 { continue }
+        let i: u64 = 0
+        while i < n && f.many < 2 {
+            let k: u64 = t.grid[if pass == 0 { (row - 1) * w + col + i } else { (row + i) * w + col - 1 }].to_u64()
+            let refs: [i8; 2] = t.blocks[k].refs
+            let size: u64 = t.blocks[k].size.to_u64()
+            for c in 0..2u64 {
+                if refs[c] <= 0 { continue }
+                let v: Vector = t.blocks[k].moves[c]
+                let over: bool = h.later[refs[c].to_u64()]
+                if two {
+                    for l in 0..2u64 {
+                        if refs[c] == b.refs[l] && sames[l] < 2 { same[l][sames[l]] = v; sames[l] += 1 }
+                        else if others[l] < 2 { other[l][others[l]] = turned(v, over != h.later[b.refs[l].to_u64()]); others[l] += 1 }
+                    }
+                } else {
+                    let v: Vector = turned(v, over != h.later[b.refs[0].to_u64()])
+                    let i: u64 = 0
+                    while i < f.many && f.moves[i][0] != v { i += 1 }
+                    if i == f.many { f.moves[i] = [v, STILL]; f.counts[i] = 2; f.many += 1 }
+                }
+            }
+            i += (if pass == 0 { WIDE[size] } else { HIGH[size] }).to_u64()
+        }
+    }
+    if two {
+        let both: [[Vector; 2]; 2] = [f.global; 2]
+        for l in 0..2u64 {
+            let n: u64 = 0
+            for i in 0..sames[l] { both[n][l] = same[l][i]; n += 1 }
+            for i in 0..others[l] { if n < 2 { both[n][l] = other[l][i]; n += 1 } }
+        }
+        if f.many == 1 { f.moves[1] = if both[0] == f.moves[0] { both[1] } else { both[0] }; f.counts[1] = 2 }
+        else { f.moves[0] = both[0]; f.moves[1] = both[1]; f.counts[0] = 2; f.counts[1] = 2 }
+        f.many = 2
+    } else { for i in f.many..2 { f.moves[i] = [f.global[0], STILL] } }
+}
+@inline(always) @overflow(wrap)
+priv fn turned(v: Vector, over: bool) -> Vector { if over { Vector { y: -v.y, x: -v.x } } else { v } }
+
+/// Whether something above or to the left comes from other pictures, so that a block can overlap with it.
+@overflow(wrap)
+priv fn can_overlap(t: Tile, h: Head, b: Block) -> bool {
+    let (row, col) = (b.row.to_u64() - t.rows[0], b.col.to_u64() - t.cols[0])
+    let w: u64 = t.cols[1] - t.cols[0]
+    if row > 0 {
+        let c: u64 = col
+        let end: u64 = std.num.min(h.kind.cols - t.cols[0], col + WIDE[b.size.to_u64()].to_u64())
+        while c < end { if t.blocks[t.grid[(row - 1) * w + (c | 1)].to_u64()].refs[0] > 0 { return true }; c += 2 }
+    }
+    if col > 0 {
+        let r: u64 = row
+        let end: u64 = std.num.min(h.kind.rows - t.rows[0], row + HIGH[b.size.to_u64()].to_u64())
+        while r < end { if t.blocks[t.grid[(r | 1) * w + col - 1].to_u64()].refs[0] > 0 { return true }; r += 2 }
+    }
+    false
+}
+
+/// How something is bent: where each dot comes from, and the same as two slants.
+@derive(Copy)
+priv struct Bend { by: [i32; 6] = [0, 0, 65536, 0, 0, 65536], slant: [i32; 4] = [0; 4] }
+
+/// Where the middles of blocks around this one went, to see how it's bent.
+@derive(Copy)
+priv struct Around { many: u64 = 0, seen: u64 = 0, list: [[i32; 4]; 8] = [[0; 4]; 8] }
+
+@overflow(wrap)
+priv fn add_middle(t: Tile, mut a: Around, b: Block, row: u64, col: u64) {
+    if a.seen >= 8 || row >= t.rows[1] - t.rows[0] || col >= t.cols[1] - t.cols[0] { return }
+    let n: u32 = t.grid[row * (t.cols[1] - t.cols[0]) + col]
+    if n == NOTHING { return }
+    let refs: [i8; 2] = t.blocks[n.to_u64()].refs
+    if refs[0] != b.refs[0] || refs[1] != -1 { return }
+    let v: Vector = t.blocks[n.to_u64()].moves[0]
+    let size: u64 = t.blocks[n.to_u64()].size.to_u64()
+    let y: i32 = (t.blocks[n.to_u64()].row.to_i32() * 4 + HIGH[size].to_i32() * 2 - 1) * 8
+    let x: i32 = (t.blocks[n.to_u64()].col.to_i32() * 4 + WIDE[size].to_i32() * 2 - 1) * 8
+    let most: i32 = std.num.clamp(std.num.max(WIDE[b.size.to_u64()], HIGH[b.size.to_u64()]).to_i32() * 4, 16, 112)
+    let good: bool = (v.y.to_i32() - b.moves[0].y.to_i32()).abs() + (v.x.to_i32() - b.moves[0].x.to_i32()).abs() <= most
+    a.seen += 1
+    if !good && a.seen > 1 { return }
+    a.list[a.many] = [y, x, y + v.y.to_i32(), x + v.x.to_i32()]
+    if good { a.many += 1 }
+}
+
+@overflow(wrap)
+priv fn find_middles(t: Tile, h: Head, b: Block) -> Around {
+    let a: Around = Around {}
+    let (row, col) = (b.row.to_u64() - t.rows[0], b.col.to_u64() - t.cols[0])
+    let w: u64 = t.cols[1] - t.cols[0]
+    let (wide, high) = (WIDE[b.size.to_u64()].to_u64(), HIGH[b.size.to_u64()].to_u64())
+    let (corner, right) = (true, true)
+    if row > 0 {
+        let n: u64 = WIDE[t.blocks[t.grid[(row - 1) * w + col].to_u64()].size.to_u64()].to_u64()
+        if wide <= n {
+            let off: u64 = b.col.to_u64() & (n - 1)
+            if off > 0 { corner = false }
+            if n > wide + off { right = false }
+            add_middle(t, mut a, b, row - 1, col)
+        } else {
+            let i: u64 = 0
+            while i < std.num.min(wide, h.kind.cols - b.col.to_u64()) {
+                let n: u64 = WIDE[t.blocks[t.grid[(row - 1) * w + col + i].to_u64()].size.to_u64()].to_u64()
+                add_middle(t, mut a, b, row - 1, col + i)
+                i += std.num.min(wide, n)
+            }
+        }
+    }
+    if col > 0 {
+        let n: u64 = HIGH[t.blocks[t.grid[row * w + col - 1].to_u64()].size.to_u64()].to_u64()
+        if high <= n {
+            if b.row.to_u64() & (n - 1) > 0 { corner = false }
+            add_middle(t, mut a, b, row, col - 1)
+        } else {
+            let i: u64 = 0
+            while i < std.num.min(high, h.kind.rows - b.row.to_u64()) {
+                let n: u64 = HIGH[t.blocks[t.grid[(row + i) * w + col - 1].to_u64()].size.to_u64()].to_u64()
+                add_middle(t, mut a, b, row + i, col - 1)
+                i += std.num.min(high, n)
+            }
+        }
+    }
+    if corner && row > 0 && col > 0 { add_middle(t, mut a, b, row - 1, col - 1) }
+    if right && row > 0 && std.num.max(wide, high) <= 16 { add_middle(t, mut a, b, row - 1, col + wide) }
+    if a.many == 0 && a.seen > 0 { a.many = 1 }
+    a
+}
+
+/// What to multiply with, and then how far to shift, to divide by `d`.
+@overflow(wrap)
+priv fn divider(d: i64) -> (i64, i64) {
+    let a: u64 = d.abs().to_u64()
+    let n: u64 = 63 - a.leading_zeros()
+    let e: u64 = a - (1u64 << n)
+    let f: u64 = if n > 8 { e + (1u64 << (n - 9)) >> (n - 8) } else { e << (8 - n) }
+    let x: i64 = INVERSE[f].to_i64()
+    (if d < 0 { -x } else { x }, n.to_i64() + 14)
+}
+
+/// The two slants that bending is made of, or nothing if it's too much for that.
+@overflow(wrap)
+priv fn slants(p: [i32; 6]) -> Option<[i32; 4]> {
+    if p[2] <= 0 { return .None }
+    let (by, shift) = divider(p[2].to_i64())
+    let a: i32 = small((p[2] - 65536).to_i64())
+    let b: i32 = small(p[3].to_i64())
+    let c: i32 = small(halved((p[4].to_i64() << 16) * by, shift))
+    let d: i32 = small(p[5].to_i64() - halved(p[3].to_i64() * p[4].to_i64() * by, shift) - 65536)
+    if 4 * a.abs() + 7 * b.abs() >= 65536 || 4 * c.abs() + 4 * d.abs() >= 65536 { .None } else { .Some([a, b, c, d]) }
+}
+@overflow(wrap)
+priv fn small(x: i64) -> i32 { (halved(std.num.clamp(x, -32768, 32767), 6) << 6).to_i32() }
+
+/// Works out how a block is bent from where the middles of others went.
+@overflow(wrap)
+priv fn bend_of(b: Block, a: Around) -> Option<Bend> {
+    let (xx, xy, yy): (i64, i64, i64) = (0, 0, 0)
+    let (px, py, qx, qy): (i64, i64, i64, i64) = (0, 0, 0, 0)
+    let midy: i64 = b.row.to_i64() * 4 + HIGH[b.size.to_u64()].to_i64() * 2 - 1
+    let midx: i64 = b.col.to_i64() * 4 + WIDE[b.size.to_u64()].to_i64() * 2 - 1
+    let (my, mx) = (b.moves[0].y.to_i64(), b.moves[0].x.to_i64())
+    for i in 0..a.many {
+        let sy: i64 = a.list[i][0].to_i64() - midy * 8
+        let sx: i64 = a.list[i][1].to_i64() - midx * 8
+        let dy: i64 = a.list[i][2].to_i64() - midy * 8 - my
+        let dx: i64 = a.list[i][3].to_i64() - midx * 8 - mx
+        if (sx - dx).abs() >= 256 || (sy - dy).abs() >= 256 { continue }
+        xx += times(sx, sx) + 8
+        xy += times(sx, sy) + 4
+        yy += times(sy, sy) + 8
+        px += times(sx, dx) + 8
+        py += times(sy, dx) + 4
+        qx += times(sx, dy) + 4
+        qy += times(sy, dy) + 8
+    }
+    let all: i64 = xx * yy - xy * xy
+    if all == 0 { return .None }
+    let (by, shift) = divider(all)
+    shift -= 16
+    if shift < 0 { by <<= -shift; shift = 0 }
+    let w: Bend = Bend {}
+    w.by[2] = std.num.clamp(halved((yy * px - xy * py) * by, shift), 65536 - 8191, 65536 + 8191).to_i32()
+    w.by[3] = std.num.clamp(halved((xx * py - xy * px) * by, shift), -8191, 8191).to_i32()
+    w.by[4] = std.num.clamp(halved((yy * qx - xy * qy) * by, shift), -8191, 8191).to_i32()
+    w.by[5] = std.num.clamp(halved((xx * qy - xy * qx) * by, shift), 65536 - 8191, 65536 + 8191).to_i32()
+    let vx: i64 = mx * 8192 - (midx * (w.by[2].to_i64() - 65536) + midy * w.by[3].to_i64())
+    let vy: i64 = my * 8192 - (midx * w.by[4].to_i64() + midy * (w.by[5].to_i64() - 65536))
+    w.by[0] = std.num.clamp(vx, -8388608, 8388607).to_i32()
+    w.by[1] = std.num.clamp(vy, -8388608, 8388607).to_i32()
+    match slants(w.by) { .Some(s) => { w.slant = s; .Some(w) }, .None => .None }
+}
+@inline(always) @overflow(wrap)
+priv fn times(a: i64, b: i64) -> i64 { (a * b >> 2) + a + b }
