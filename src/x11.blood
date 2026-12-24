@@ -19,7 +19,7 @@ pub enum Event {
     /// Part of the window has to be sent again.
     Expose
     Seen { on: bool }
-    /// The window has got a screen of its own, or no longer has one. Only macOS says so.
+    /// The window has got a screen of its own, or no longer has one. macOS says both, and Windows when it's taken back.
     Full { on: bool }
     Close
     /// Files are being dragged over the window, or no longer are.

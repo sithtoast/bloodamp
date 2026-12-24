@@ -190,6 +190,14 @@ test "shapes cover the pixels they should" {
     assert c.px[0] == 0x00ff00 && c.px[1] == 0x123456
 }
 
+test "a window has the whole screen when it covers all of it" {
+    let all: bloodamp.win.Rect = bloodamp.win.Rect { left: -1920, top: 0, right: 0, bottom: 1080 }
+    assert bloodamp.glass.covers(all, all)
+    assert bloodamp.glass.covers(bloodamp.win.Rect { left: -1928, top: -8, right: 8, bottom: 1088 }, all)
+    assert !bloodamp.glass.covers(bloodamp.win.Rect { left: -1920, top: 0, right: 0, bottom: 1040 }, all)
+    assert !bloodamp.glass.covers(bloodamp.win.Rect { left: 0, top: 0, right: 1920, bottom: 1080 }, all)
+}
+
 test "displays are found by name" {
     assert bloodamp.x11.number(":0")? == 0 && bloodamp.x11.number(":12.1")? == 12 && bloodamp.x11.number("unix:3")? == 3
     let refused: bool = try { let _ = bloodamp.x11.number("far.example:0")?; false } catch { bloodamp.x11.Error { .. } => true }

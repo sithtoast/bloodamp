@@ -317,8 +317,8 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Size { w: wide, h: high } => if wide != w.c.w || high != w.c.h {
                 w.c.resize(std.num.clamp(wide, 1, 16000), std.num.clamp(high, 1, 16000))
                 w.stale = true
-                // The desktop can take the screen back by itself. macOS says so, and changes the size little by little.
-                if std.os.target() is .MacOs {}
+                // The desktop can take the screen back by itself. On macOS and Windows an event says so.
+                if std.os.target() is .MacOs || std.os.target() is .Windows {}
                 else if w.full && wide >= w.full_size[0] && high >= w.full_size[1] { w.full_size = [wide, high] } else { w.full = false }
             },
             .Leave => if w.held == .Nothing { w.over = .Nothing; w.stirred = 0; w.changed = true },

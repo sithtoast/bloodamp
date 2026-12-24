@@ -192,6 +192,7 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
         match m.kind - PASSED {
             0x05 => {
                 out.push(.Seen { on: m.w != 1 })
+                if d.full && !d.fills() { d.fill_screen(false); out.push(.Full { on: false }) }
                 if m.w != 1 { out.push(.Size { w: std.num.max(m.l & 0xffff, 1).to_u64(), h: std.num.max(m.l >> 16 & 0xffff, 1).to_u64() }) }
             },
             0x0f => out.push(.Expose),
@@ -264,6 +265,21 @@ pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api } {
     if d.window == 0 || on != d.hidden { return }
     d.hidden = !on
     let _ = bloodamp.win.Api.post(d.window, POINTER, if on { 0 } else { 1 }, 0)
+}
+
+/// Whether the window has the whole screen now. The sizes that it's told may be old ones by the time they're read.
+priv fn Display.fills(d: Display) -> bool needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return false }
+    // It goes back to the whole screen from the task bar.
+    if bloodamp.win.Api.get_long(d.window, -16) & 0x2000_0000 != 0 { return true }
+    let r: bloodamp.win.Rect = bloodamp.win.Rect {}
+    let _ = bloodamp.win.Api.outer(d.window, mut r)
+    covers(r, d.monitor().all)
+}
+
+/// Whether all of `inside` is in `r`.
+pub fn covers(r: bloodamp.win.Rect, inside: bloodamp.win.Rect) -> bool {
+    r.left <= inside.left && r.top <= inside.top && r.right >= inside.right && r.bottom >= inside.bottom
 }
 
 pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api } {
