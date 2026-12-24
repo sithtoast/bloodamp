@@ -120,8 +120,16 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 The MP3 decoder follows [minimp3](https://github.com/lieff/minimp3), and its tables are converted from there. minimp3 is in the public domain (CC0 1.0).
 
-The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification, and those for AV1 the AV1 Bitstream & Decoding Process Specification by the Alliance for Open Media. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, Opus and AAC.
+The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification, and those for AV1 the AV1 Bitstream & Decoding Process Specification by the Alliance for Open Media. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, VP9, Opus, AAC and AV1.
 
-The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
+The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken, and under which licence. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
 
 The H.264 and H.265 decoders follow Recommendations ITU-T H.264 and H.265, and their tables come from there. Patents may still cover both in some countries, which matters mostly to those who sell or hand out players.
+
+## Licence
+
+Copyright (C) 2026 William Holt
+
+Bloodamp is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It comes without any warranty. [LICENSE](LICENSE) has the full text.
+
+Some parts come from others, under licences that allow this. [THIRD-PARTY.md](THIRD-PARTY.md) has their notices, and [PATENTS-AV1.txt](PATENTS-AV1.txt) the Alliance for Open Media's patent licence for AV1. Whoever hands out a built program has to pass all of these on with it, the folder `licenses` too, and offer the source code it was built from.
