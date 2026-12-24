@@ -1,0 +1,289 @@
+/// Plays sound on macOS, through its queues of sound. They take floats of any rate, follow the default output
+/// when it changes, and know which frame is being heard.
+namespace bloodamp.queue
+
+/// Blocks in a buffer. Each is a twentieth of a second.
+priv const BLOCKS: u64 = 20
+
+/// The output, with at most one stream on it. It works like `bloodamp.pulse.Server`.
+pub struct Server {
+    priv queue: u64 = 0,
+    /// Played blocks are reported through this line, by a thread that belongs to the system.
+    priv line: [i32; 2] = [-1; 2],
+    /// Queues are replaced to empty them. This tells their reports apart.
+    priv turn: u64 = 0,
+    priv blocks: Vec<u64> = [],
+    priv sizes: Vec<u64> = [],
+    /// Frames in a full block, the next one to be filled, and how many the queue has.
+    priv block: u64 = 0,
+    priv next: u64 = 0,
+    priv busy: u64 = 0,
+    priv pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv rate: u64 = 0,
+    priv frame: u64 = 0,
+    priv channels: u64 = 0,
+    /// The output has fewer loudspeakers, so the channels are mixed into two.
+    priv mixed: bool = false,
+    priv volume: u32 = 0,
+    pub wanted: u64 = 0,
+    pub given: u64 = 0,
+    /// The frame that the queue counts from.
+    priv base: u64 = 0,
+    priv heard: u64 = 0,
+    priv heard_at: u64 = 0,
+    /// The queue has been started, and its clock runs.
+    priv started: bool = false,
+    priv running: bool = false,
+    priv corked: bool = false,
+    priv draining: bool = false,
+    pub drained: bool = false,
+    pub lost: Option<str> = .None,
+}
+
+pub fn none() -> Server { Server {} }
+
+pub fn connect() -> Server needs { bloodamp.mac.Api } fails { bloodamp.pulse.Error } {
+    if !(std.os.target() is .MacOs) { return Server {} }
+    let .Some(line) = bloodamp.mac.line() else { fail bloodamp.pulse.Error { why: "macOS has no room for another program that plays sound." } }
+    Server { line }
+}
+
+pub fn Server.close(mut s: Server) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    s.end()
+    for fd in s.line { let _ = bloodamp.mac.Api.close(fd) }
+}
+
+pub fn Server.raw_fd(s: Server) -> i32 { s.line[0] }
+
+/// The system calls this on a thread of its own when a block has been played. `data` says where to send word of it.
+@target(os: "macos")
+@c_fn("bloodamp_mac_played")
+pub fn played(data: u64, queue: u64, block: u64) {
+    provide { bloodamp.mac.Api } { bloodamp.mac.pass((data & 0xffff_ffff).to_i32(), [data]) }
+}
+
+/// How many loudspeakers the default output has.
+priv fn outputs() -> u64 needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return 2 }
+    let device: [u32; 1] = [0]
+    let size: u32 = 4
+    // 'dOut' of the system, everywhere.
+    if bloodamp.mac.Api.device(1, bloodamp.mac.Trait { what: 0x644f_7574, side: 0x676c_6f62 }, 0, 0, mut size, mut device) != 0 { return 2 }
+    // 'slay' of its output side: a count, and then four numbers for each stream, starting with its channels.
+    let v: [u32; 130] = [0; 130]
+    size = 520
+    if bloodamp.mac.Api.device(device[0], bloodamp.mac.Trait { what: 0x736c_6179, side: 0x6f75_7470 }, 0, 0, mut size, mut v) != 0 { return 2 }
+    let n: u64 = 0
+    for i in 0..std.num.min(v[0].to_u64(), 32) { n += v[2 + i * 4].to_u64() }
+    n
+}
+
+pub fn Server.open(mut s: Server, rate: u32, channels: u32, volume: u32) needs { std.sys.Clock, bloodamp.mac.Api } fails { bloodamp.pulse.Error } {
+    if !(std.os.target() is .MacOs) { return }
+    s.rate = rate.to_u64()
+    s.channels = channels.to_u64()
+    s.frame = s.channels * 4
+    s.block = std.num.max(s.rate / BLOCKS, 1)
+    s.mixed = s.channels > 2 && outputs() < s.channels
+    s.volume = volume
+    s.given = 0
+    s.corked = false
+    let error: i32 = s.make()
+    if error != 0 { fail bloodamp.pulse.Error { why: "macOS can't play this kind of sound (error $error)." } }
+    s.start_over()
+}
+
+/// Makes an empty queue. Answers the system's error, or 0.
+priv fn Server.make(mut s: Server) -> i32 needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    s.turn += 1
+    let frame: u32 = s.out_frame().to_u32()
+    let f: bloodamp.mac.Format = bloodamp.mac.Format { rate: s.rate.to_f64(), packet: frame, frame, channels: frame / 4 }
+    let queue: u64 = 0
+    let error: i32 = bloodamp.mac.Api.queue(f, bloodamp.mac.Api.on_played().raw(), s.turn << 32 | s.line[1].to_u64(), 0, 0, 0, mut queue)
+    if error != 0 { return error }
+    s.queue = queue
+    if s.channels > 2 && !s.mixed {
+        // Which loudspeakers the channels are for. macOS numbers them the way Windows does.
+        let _ = bloodamp.mac.Api.queue_tell(queue, 0x6171_636c, [0x10000u32, bloodamp.wave.speakers(s.channels.to_u32()), 0, 0, 0, 0, 0, 0], 32)
+    }
+    s.blocks.clear()
+    for _ in 0..BLOCKS {
+        let block: u64 = 0
+        error = bloodamp.mac.Api.queue_room(queue, (s.block * s.out_frame()).to_u32(), mut block)
+        if error != 0 { s.unmake(); return error }
+        s.blocks.push(block)
+    }
+    s.set_volume(s.volume)
+    0
+}
+
+/// Takes the queue away, with all that's in it. Nothing more is heard of it.
+priv fn Server.unmake(mut s: Server) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    if s.queue != 0 { let _ = bloodamp.mac.Api.queue_end(s.queue, 1) }
+    s.queue = 0
+}
+
+priv fn Server.out_frame(s: Server) -> u64 { if s.mixed { 8 } else { s.frame } }
+
+/// Nothing is with the queue: it counts from here.
+priv fn Server.start_over(mut s: Server) needs { std.sys.Clock } {
+    s.sizes = std.Vec.filled(BLOCKS, 0u64)
+    s.next = 0
+    s.busy = 0
+    s.pending.clear()
+    s.wanted = s.block * BLOCKS * s.frame
+    s.base = s.given
+    s.heard = s.given
+    s.heard_at = std.sys.Clock.now()
+    s.started = false
+    s.running = false
+    s.draining = false
+    s.drained = false
+}
+
+pub fn Server.is_open(s: Server) -> bool { s.queue != 0 }
+
+/// Takes interleaved samples, and hands them on by the block.
+pub fn Server.play(mut s: Server, samples: [f32]) needs { bloodamp.mac.Api } {
+    if s.mixed {
+        loop (at: u64 = 0) {
+            if at + s.channels > samples.len() { break }
+            let (l, r) = bloodamp.wave.mix(samples[at..at + s.channels])
+            s.pending.push_u32_le(l.to_bits())
+            s.pending.push_u32_le(r.to_bits())
+            continue(at + s.channels)
+        }
+    }
+    else { for x in samples { s.pending.push_u32_le(x.to_bits()) } }
+    s.wanted -= std.num.min(s.wanted, samples.len() * 4)
+    s.given += samples.len() / s.channels
+    while s.pending.len() >= s.block * s.out_frame() && s.busy < BLOCKS && s.lost.is_none() { s.write(s.block) }
+}
+
+/// Gives the queue a block of `frames`.
+priv fn Server.write(mut s: Server, frames: u64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    if s.busy == BLOCKS || s.queue == 0 { return }
+    let size: u64 = frames * s.out_frame()
+    // A block starts with how much it can hold, where that is, and how much it does hold.
+    let block: u64 = s.blocks[s.next]
+    let at: u64 = 0
+    let _ = bloodamp.mac.Api.copy_u64(mut at, block + 8, 8)
+    let _ = bloodamp.mac.Api.copy_in(at, s.pending.view_range(0, size))
+    s.pending.consume(size)
+    let len: std.bytes.Bytes = std.bytes.Bytes.new()
+    len.push_u32_le(size.to_u32())
+    let _ = bloodamp.mac.Api.copy_in(block + 16, len)
+    let error: i32 = bloodamp.mac.Api.queue_give(s.queue, block, 0, 0)
+    if error != 0 { s.lost = .Some("The sound output is gone (error $error)."); return }
+    s.sizes[s.next] = frames
+    s.next = (s.next + 1) % BLOCKS
+    s.busy += 1
+    if !s.started && !s.corked { s.start() }
+}
+
+/// Starts the queue's clock, once there's something in it to play.
+priv fn Server.start(mut s: Server) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let error: i32 = bloodamp.mac.Api.queue_start(s.queue, 0)
+    if error != 0 { s.lost = .Some("There's nothing to play sound on (error $error)."); return }
+    s.started = true
+}
+
+/// Sees which blocks have been played, and where the queue is. Call it often.
+pub fn Server.look(mut s: Server) needs { std.sys.Clock, bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let news: Vec<u64> = []
+    bloodamp.mac.hear(s.line[0], mut news)
+    if s.queue == 0 { return }
+    for n in news {
+        if n >> 32 != s.turn || s.busy == 0 { continue }
+        s.wanted += s.sizes[(s.next + BLOCKS - s.busy) % BLOCKS] * s.frame
+        s.busy -= 1
+    }
+    // The end can be shorter than a block, and there has to be room for it.
+    if s.draining && !s.pending.is_empty() && s.busy < BLOCKS {
+        s.write(s.pending.len() / s.out_frame())
+        let _ = bloodamp.mac.Api.queue_flush(s.queue)
+    }
+
+    let now: u64 = std.sys.Clock.now()
+    if s.busy == 0 && s.pending.is_empty() && (s.started || s.draining) {
+        // The last block comes back a little before all of it is heard.
+        if s.draining {
+            if s.heard_now() < s.given && now < s.heard_at + 500_000_000 { return }
+            s.draining = false
+            s.drained = true
+            s.heard = s.given
+            s.running = false
+            return
+        }
+        // It ran dry, but its clock goes on. The next sound gets a new one.
+        if !s.drained { s.empty() }
+        return
+    }
+    if !s.started || now < s.heard_at + 10_000_000 { return }
+    let p: bloodamp.mac.Place = bloodamp.mac.Place {}
+    if bloodamp.mac.Api.queue_place(s.queue, 0, mut p, 0) != 0 { return }
+    let told: i64 = s.base.to_i64() + p.at.to_i64()
+    let guess: i64 = s.heard_now().to_i64()
+    let off: i64 = told - guess
+    // The system's clock can jump a little. Ours runs smoothly after it.
+    let at: i64 = if !s.running || off.abs() > (s.rate / 12).to_i64() { told } else { guess + off / 8 }
+    s.heard = std.num.clamp(at, s.base.to_i64(), s.given.to_i64()).to_u64()
+    s.heard_at = now
+    s.running = !s.corked && told > s.base.to_i64()
+}
+
+pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
+    if !s.running { return s.heard }
+    std.num.min(s.heard + (std.sys.Clock.now() - s.heard_at) / 1000 * s.rate / 1_000_000, s.given)
+}
+
+pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock, bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    if s.queue == 0 || s.corked == on { return }
+    s.heard = s.heard_now()
+    s.heard_at = std.sys.Clock.now()
+    s.running = false
+    s.corked = on
+    if on { if s.started { let _ = bloodamp.mac.Api.queue_pause(s.queue) } }
+    else if s.started || s.busy > 0 { s.start() }
+}
+
+/// Throws away all that's in the queue.
+pub fn Server.flush(mut s: Server) needs { std.sys.Clock, bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    if s.queue != 0 { s.empty() }
+}
+
+/// Replaces the queue with an empty one, which takes about a hundredth of a second.
+priv fn Server.empty(mut s: Server) needs { std.sys.Clock, bloodamp.mac.Api } {
+    if s.started || s.busy > 0 {
+        s.unmake()
+        let error: i32 = s.make()
+        if error != 0 { s.lost = .Some("The sound output is gone (error $error).") }
+    }
+    s.start_over()
+}
+
+/// Takes PulseAudio's kind of volume, which is on a curve. The queue's own is not.
+pub fn Server.set_volume(mut s: Server, v: u32) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    s.volume = v
+    let x: f32 = v.to_f32() / bloodamp.pulse.FULL_VOLUME.to_f32()
+    if s.queue != 0 { let _ = bloodamp.mac.Api.queue_set(s.queue, 1, x * x * x) }
+}
+
+pub fn Server.drain(mut s: Server) { if s.queue != 0 { s.draining = true } }
+
+pub fn Server.end(mut s: Server) needs { bloodamp.mac.Api } {
+    s.unmake()
+    s.busy = 0
+    s.wanted = 0
+    s.started = false
+    s.running = false
+}

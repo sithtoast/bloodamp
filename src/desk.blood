@@ -1,47 +1,52 @@
-/// A window on the desktop: X11's on Linux, and Windows' own on Windows.
+/// A window on the desktop: X11's on Linux, and the system's own on Windows and macOS.
 namespace bloodamp.desk
 
-pub linear struct Display { priv x: bloodamp.x11.Display, priv g: bloodamp.glass.Display }
+pub linear struct Display { priv x: bloodamp.x11.Display, priv g: bloodamp.glass.Display, priv m: bloodamp.cocoa.Display }
 
-pub fn none() -> Display { Display { x: bloodamp.x11.none(), g: bloodamp.glass.none() } }
+pub fn none() -> Display { Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.none() } }
 
-/// Opens a window `w` by `h`, in units that `scale` turns into dots. On Windows, `made` is the one that
-/// `bloodamp.glass.run` has made.
+/// Opens a window `w` by `h`, in units that `scale` turns into dots. On Windows and macOS, `made` is
+/// the one that `bloodamp.glass.run` or `bloodamp.cocoa.make` has made.
 pub fn open(title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32], made: u64) -> Display
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, bloodamp.win.Api } fails { bloodamp.x11.Error }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } fails { bloodamp.x11.Error }
 {
     if std.os.target() is .Windows {
         if made == 0 { fail bloodamp.x11.Error { why: "Windows didn't open a window." } }
-        return Display { x: bloodamp.x11.none(), g: bloodamp.glass.open(made, icon) }
+        return Display { x: bloodamp.x11.none(), g: bloodamp.glass.open(made, icon), m: bloodamp.cocoa.none() }
     }
-    Display { x: bloodamp.x11.open(title, w, h, least_w, least_h, icon)?, g: bloodamp.glass.none() }
+    if std.os.target() is .MacOs {
+        if made == 0 { fail bloodamp.x11.Error { why: "macOS didn't open a window." } }
+        return Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.open(made, title, icon) }
+    }
+    Display { x: bloodamp.x11.open(title, w, h, least_w, least_h, icon)?, g: bloodamp.glass.none(), m: bloodamp.cocoa.none() }
 }
 
-pub fn Display.close(move d: Display) needs { std.sys.Net } {
-    let Display { x, .. } = move d
+pub fn Display.close(move d: Display) needs { std.sys.Net, bloodamp.mac.Api } {
+    let Display { x, m, .. } = move d
     x.close()
+    m.close()
 }
 
-pub fn Display.is_open(d: Display) -> bool { d.x.is_open() || d.g.is_open() }
-pub fn Display.raw_fd(d: Display) -> i32 { d.x.raw_fd() }
+pub fn Display.is_open(d: Display) -> bool { d.x.is_open() || d.g.is_open() || d.m.is_open() }
+pub fn Display.raw_fd(d: Display) -> i32 { if std.os.target() is .MacOs { d.m.raw_fd() } else { d.x.raw_fd() } }
 pub fn Display.has_output(d: Display) -> bool { d.x.has_output() }
-pub fn Display.send(mut d: Display) needs { std.sys.Net } { d.x.send() }
+pub fn Display.send(mut d: Display) needs { std.sys.Net, bloodamp.mac.Api } { if std.os.target() is .MacOs { d.m.send() } else { d.x.send() } }
 pub fn Display.lost(d: Display) -> Option<str> { d.x.lost.clone() }
 
 /// How many dots stand for one: 1, or more on a dense screen.
-pub fn Display.scale(d: Display) -> f32 { if std.os.target() is .Windows { d.g.scale } else { d.x.scale } }
+pub fn Display.scale(d: Display) -> f32 { if std.os.target() is .Windows { d.g.scale } else if std.os.target() is .MacOs { d.m.scale } else { d.x.scale } }
 pub fn Display.dots(d: Display, x: u64) -> u64 { (x.to_f32() * d.scale() + 0.5).to_u64() }
 /// The size of the screen, in dots.
-pub fn Display.wide(d: Display) -> u64 { if std.os.target() is .Windows { d.g.wide } else { d.x.wide } }
-pub fn Display.high(d: Display) -> u64 { if std.os.target() is .Windows { d.g.high } else { d.x.high } }
+pub fn Display.wide(d: Display) -> u64 { if std.os.target() is .Windows { d.g.wide } else if std.os.target() is .MacOs { d.m.wide } else { d.x.wide } }
+pub fn Display.high(d: Display) -> u64 { if std.os.target() is .Windows { d.g.high } else if std.os.target() is .MacOs { d.m.high } else { d.x.high } }
 
-pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys.Net, bloodamp.win.Api } { if std.os.target() is .Windows { d.g.events() } else { d.x.events() } }
+pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.events() } else if std.os.target() is .MacOs { d.m.events() } else { d.x.events() } }
 /// The files that were dropped last.
-pub fn Display.dropped(mut d: Display) -> Vec<str> { if std.os.target() is .Windows { d.g.dropped() } else { bloodamp.browse.from_uris(d.x.dropped()) } }
-pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api } { if std.os.target() is .Windows { d.g.pointer(on) } else { d.x.pointer(on) } }
-pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api } { if std.os.target() is .Windows { d.g.fill_screen(on) } else { d.x.fill_screen(on) } }
-pub fn Display.resize(mut d: Display, w: u64, h: u64) needs { bloodamp.win.Api } { if std.os.target() is .Windows { d.g.resize(w, h) } else { d.x.resize(w, h) } }
-pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api } { if std.os.target() is .Windows { d.g.title(text) } else { d.x.title(text) } }
-pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api } {
-    if std.os.target() is .Windows { d.g.put(px, stride, x, y, w, h) } else { d.x.put(px, stride, x, y, w, h) }
+pub fn Display.dropped(mut d: Display) -> Vec<str> { if std.os.target() is .Windows { d.g.dropped() } else if std.os.target() is .MacOs { d.m.dropped() } else { bloodamp.browse.from_uris(d.x.dropped()) } }
+pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.pointer(on) } else if std.os.target() is .MacOs { d.m.pointer(on) } else { d.x.pointer(on) } }
+pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.fill_screen(on) } else if std.os.target() is .MacOs { d.m.fill_screen(on) } else { d.x.fill_screen(on) } }
+pub fn Display.resize(mut d: Display, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.resize(w, h) } else if std.os.target() is .MacOs { d.m.resize(w, h) } else { d.x.resize(w, h) } }
+pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.title(text) } else if std.os.target() is .MacOs { d.m.title(text) } else { d.x.title(text) } }
+pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } {
+    if std.os.target() is .Windows { d.g.put(px, stride, x, y, w, h) } else if std.os.target() is .MacOs { d.m.put(px, stride, x, y, w, h) } else { d.x.put(px, stride, x, y, w, h) }
 }

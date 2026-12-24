@@ -1,50 +1,52 @@
-/// The sound output: PulseAudio's server on Linux, and Windows' own on Windows.
+/// The sound output: PulseAudio's server on Linux, and the system's own on Windows and macOS.
 namespace bloodamp.sound
 
-pub linear struct Server { priv p: bloodamp.pulse.Server, priv w: bloodamp.wave.Server }
+pub linear struct Server { priv p: bloodamp.pulse.Server, priv w: bloodamp.wave.Server, priv q: bloodamp.queue.Server }
 
-pub fn connect() -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, bloodamp.win.Api } fails { bloodamp.pulse.Error } {
-    if std.os.target() is .Windows { return Server { p: bloodamp.pulse.none(), w: bloodamp.wave.connect()? } }
-    Server { p: bloodamp.pulse.connect()?, w: bloodamp.wave.none() }
+pub fn connect() -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } fails { bloodamp.pulse.Error } {
+    if std.os.target() is .Windows { return Server { p: bloodamp.pulse.none(), w: bloodamp.wave.connect()?, q: bloodamp.queue.none() } }
+    if std.os.target() is .MacOs { return Server { p: bloodamp.pulse.none(), w: bloodamp.wave.none(), q: bloodamp.queue.connect()? } }
+    Server { p: bloodamp.pulse.connect()?, w: bloodamp.wave.none(), q: bloodamp.queue.none() }
 }
 
-pub fn Server.close(move s: Server) needs { std.sys.Net, bloodamp.win.Api } {
-    let Server { p, w } = move s
+pub fn Server.close(move s: Server) needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api } {
+    let Server { p, w, q } = move s
     p.close()
     w.close()
+    q.close()
 }
 
-/// What to wait for: a descriptor on Linux, or an event on Windows.
-pub fn Server.raw_fd(s: Server) -> i32 { s.p.raw_fd() }
+/// What to wait for: a descriptor on Linux and macOS, or an event on Windows.
+pub fn Server.raw_fd(s: Server) -> i32 { if std.os.target() is .MacOs { s.q.raw_fd() } else { s.p.raw_fd() } }
 pub fn Server.event(s: Server) -> u64 { s.w.event }
 pub fn Server.has_output(s: Server) -> bool { s.p.has_output() }
 
 /// Bytes of sound that there's room for.
-pub fn Server.wanted(s: Server) -> u64 { if std.os.target() is .Windows { s.w.wanted } else { s.p.wanted } }
+pub fn Server.wanted(s: Server) -> u64 { if std.os.target() is .Windows { s.w.wanted } else if std.os.target() is .MacOs { s.q.wanted } else { s.p.wanted } }
 /// Frames given to the current stream.
-pub fn Server.given(s: Server) -> u64 { if std.os.target() is .Windows { s.w.given } else { s.p.given } }
+pub fn Server.given(s: Server) -> u64 { if std.os.target() is .Windows { s.w.given } else if std.os.target() is .MacOs { s.q.given } else { s.p.given } }
 /// All of a stream has been heard, since `drain` asked for word of that.
-pub fn Server.drained(s: Server) -> bool { if std.os.target() is .Windows { s.w.drained } else { s.p.drained } }
-pub fn Server.lost(s: Server) -> Option<str> { if std.os.target() is .Windows { s.w.lost.clone() } else { s.p.lost.clone() } }
+pub fn Server.drained(s: Server) -> bool { if std.os.target() is .Windows { s.w.drained } else if std.os.target() is .MacOs { s.q.drained } else { s.p.drained } }
+pub fn Server.lost(s: Server) -> Option<str> { if std.os.target() is .Windows { s.w.lost.clone() } else if std.os.target() is .MacOs { s.q.lost.clone() } else { s.p.lost.clone() } }
 
-pub fn Server.send(mut s: Server) needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api } { if std.os.target() is .Windows { s.w.look() } else { s.p.send() } }
-pub fn Server.receive(mut s: Server) needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api } { if std.os.target() is .Windows { s.w.look() } else { s.p.receive() } }
+pub fn Server.send(mut s: Server) needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.look() } else if std.os.target() is .MacOs { s.q.look() } else { s.p.send() } }
+pub fn Server.receive(mut s: Server) needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.look() } else if std.os.target() is .MacOs { s.q.look() } else { s.p.receive() } }
 
 /// Starts a stream of 32-bit floats, `buffer_ms` of which are kept ready.
 pub fn Server.open(mut s: Server, rate: u32, channels: u32, buffer_ms: u64, volume: u32, title: str)
-    needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api } fails { bloodamp.pulse.Error }
+    needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } fails { bloodamp.pulse.Error }
 {
-    if std.os.target() is .Windows { s.w.open(rate, channels, volume)? } else { s.p.open(rate, channels, buffer_ms, volume, title)? }
+    if std.os.target() is .Windows { s.w.open(rate, channels, volume)? } else if std.os.target() is .MacOs { s.q.open(rate, channels, volume)? } else { s.p.open(rate, channels, buffer_ms, volume, title)? }
 }
 
-pub fn Server.is_open(s: Server) -> bool { if std.os.target() is .Windows { s.w.is_open() } else { s.p.is_open() } }
-pub fn Server.play(mut s: Server, samples: [f32]) needs { bloodamp.win.Api } { if std.os.target() is .Windows { s.w.play(samples) } else { s.p.play(samples) } }
-pub fn Server.ask_position(mut s: Server) { if !(std.os.target() is .Windows) { s.p.ask_position() } }
+pub fn Server.is_open(s: Server) -> bool { if std.os.target() is .Windows { s.w.is_open() } else if std.os.target() is .MacOs { s.q.is_open() } else { s.p.is_open() } }
+pub fn Server.play(mut s: Server, samples: [f32]) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.play(samples) } else if std.os.target() is .MacOs { s.q.play(samples) } else { s.p.play(samples) } }
+pub fn Server.ask_position(mut s: Server) { if std.os.target() is .Linux { s.p.ask_position() } }
 /// The frame of the stream being heard.
-pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } { if std.os.target() is .Windows { s.w.heard_now() } else { s.p.heard_now() } }
-pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock, bloodamp.win.Api } { if std.os.target() is .Windows { s.w.pause(on) } else { s.p.pause(on) } }
+pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } { if std.os.target() is .Windows { s.w.heard_now() } else if std.os.target() is .MacOs { s.q.heard_now() } else { s.p.heard_now() } }
+pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.pause(on) } else if std.os.target() is .MacOs { s.q.pause(on) } else { s.p.pause(on) } }
 /// Throws away everything queued but not yet heard.
-pub fn Server.flush(mut s: Server) needs { std.sys.Clock, bloodamp.win.Api } { if std.os.target() is .Windows { s.w.flush() } else { s.p.flush() } }
-pub fn Server.set_volume(mut s: Server, v: u32) needs { bloodamp.win.Api } { if std.os.target() is .Windows { s.w.set_volume(v) } else { s.p.set_volume(v) } }
-pub fn Server.drain(mut s: Server) { if std.os.target() is .Windows { s.w.drain() } else { s.p.drain() } }
-pub fn Server.end(mut s: Server) needs { std.sys.Net, bloodamp.win.Api } { if std.os.target() is .Windows { s.w.end() } else { s.p.end() } }
+pub fn Server.flush(mut s: Server) needs { std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.flush() } else if std.os.target() is .MacOs { s.q.flush() } else { s.p.flush() } }
+pub fn Server.set_volume(mut s: Server, v: u32) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.set_volume(v) } else if std.os.target() is .MacOs { s.q.set_volume(v) } else { s.p.set_volume(v) } }
+pub fn Server.drain(mut s: Server) { if std.os.target() is .Windows { s.w.drain() } else if std.os.target() is .MacOs { s.q.drain() } else { s.p.drain() } }
+pub fn Server.end(mut s: Server) needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.end() } else if std.os.target() is .MacOs { s.q.end() } else { s.p.end() } }

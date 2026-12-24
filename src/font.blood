@@ -270,9 +270,9 @@ pub struct Type {
 pub fn empty() -> Type { Type {} }
 
 /// The families that suit a window best, in order, then those that know the most characters.
-priv const GOOD: [str; 10] = ["segoeui", "adwaitasans-regular", "inter", "notosans[wght]", "notosans-regular", "dejavusans", "ubuntu-r", "liberationsans-regular", "roboto-regular", "freesans"]
+priv const GOOD: [str; 11] = ["segoeui", "sfns", "adwaitasans-regular", "inter", "notosans[wght]", "notosans-regular", "dejavusans", "ubuntu-r", "liberationsans-regular", "roboto-regular", "freesans"]
 priv const WINDOWS: [str; 3] = ["seguisym", "msyh", "malgun"]
-priv const BROAD: [str; 5] = ["droidsansfallback", "notosanscjk", "unifont", "arialunicode", "wqy"]
+priv const BROAD: [str; 6] = ["droidsansfallback", "notosanscjk", "unifont", "arialunicode", "arial unicode", "wqy"]
 
 priv fn rank(name: str) -> u64 {
     let n: str = std.text.ascii_lower_str(name)
@@ -300,6 +300,7 @@ pub fn load() -> Option<Type> needs { std.sys.Env, std.sys.Fs } {
         let mine: str = std.sys.Env.var("LOCALAPPDATA") ?? ""
         for dir in ["$system\\Fonts", "$mine\\Microsoft\\Windows\\Fonts"] { find(dir, 6, mut found) }
     }
+    else if std.os.target() is .MacOs { for dir in ["/System/Library/Fonts", "/Library/Fonts", "$home/Library/Fonts"] { find(dir, 0, mut found) } }
     else { for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts"] { find(dir, 0, mut found) } }
     found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
     let t: Type = Type {}

@@ -56,7 +56,7 @@ pub fn Server.close(mut s: Server) needs { bloodamp.win.Api } {
 }
 
 /// Which loudspeakers the channels are for, in the order WAV and FLAC files keep them.
-priv fn speakers(channels: u32) -> u32 {
+pub fn speakers(channels: u32) -> u32 {
     match channels { 1 => 0x4, 2 => 0x3, 3 => 0x7, 4 => 0x33, 5 => 0x37, 6 => 0x3f, 7 => 0x70f, _ => 0x63f }
 }
 
@@ -133,7 +133,7 @@ pub fn Server.play(mut s: Server, samples: [f32]) needs { bloodamp.win.Api } {
 }
 
 /// Any number of channels in two, with the front left and right at half, so that it can't get too loud.
-priv fn mix(x: [f32]) -> (f32, f32) {
+pub fn mix(x: [f32]) -> (f32, f32) {
     let l: f32 = x[0]
     let r: f32 = x[1]
     // Three and more than four have one in the middle, and after that, but for five, comes the low one.

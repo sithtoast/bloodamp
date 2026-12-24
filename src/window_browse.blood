@@ -28,7 +28,7 @@ pub fn Window.shelf(w: Window) -> Shelf {
 pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
 
 /// Opens the browser where it was last, or else at what's playing, or else among the films.
-pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, std.sys.Fs } {
+pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if !w.x.is_open() { return }
     w.browser.places = bloodamp.browse.places(w.home)
     let videos: str = ""
@@ -53,7 +53,7 @@ pub fn Window.stop_browsing(mut w: Window) {
 }
 
 /// Shows what's in `dir`, with `name` picked out. False if it can't be read, and then nothing changes.
-priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { bloodamp.win.Api, std.sys.Fs } {
+priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
     let items: Vec<bloodamp.browse.Item> = try { bloodamp.browse.list(dir)? } catch { _ => return false }
     w.browser.dir = dir.clone()
@@ -69,11 +69,11 @@ priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { blood
     true
 }
 
-priv fn Window.go_to(mut w: Window, dir: str, name: str) needs { bloodamp.win.Api, std.sys.Fs } {
+priv fn Window.go_to(mut w: Window, dir: str, name: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if !w.look_in(dir, name) { w.say("${bloodamp.player.name(dir)} can't be opened") }
 }
 
-priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, std.sys.Fs } {
+priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let from: str = w.browser.dir.clone()
     if bloodamp.browse.up(from) is .Some(dir) { w.go_to(dir, bloodamp.browse.last(from)) }
 }
@@ -141,13 +141,13 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
 }
 
 /// Opens item `n`: goes into a folder, or plays a file.
-priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, std.sys.Fs } {
+priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if n >= w.browser.items.len() { return }
     let it: bloodamp.browse.Item = w.browser.items[n].clone()
     if it.folder { w.go_to(it.path, "") } else { w.wanted = [it.path]; w.stop_browsing() }
 }
 
-pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Api, std.sys.Fs } {
+pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
     match w.shelf_spot(x, y) {
         .Shut => w.stop_browsing(),
@@ -193,7 +193,7 @@ pub fn Window.shelf_wheel(mut w: Window, x: i64, y: i64, up: bool) {
 }
 
 /// A key while the browser is open. A letter goes to the next name that starts with it.
-pub fn Window.shelf_key(mut w: Window, sym: u32, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, std.sys.Fs } {
+pub fn Window.shelf_key(mut w: Window, sym: u32, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
     let count: u64 = w.browser.items.len()
     let s: Shelf = w.shelf()

@@ -1,6 +1,11 @@
 #!/bin/sh
 # Runs a command with the Clang in ~/.local/blood-ui/local layered over /usr/local, in a private
 # mount namespace, because Blood wants its compiler there. The real /usr/local is untouched.
+# On macOS it only adds ~/.blood/bin to the path, where Blood's installer puts it. That uses Xcode's Command Line Tools.
+if [ "$(uname)" = Darwin ]; then
+    export PATH="$PATH:$HOME/.blood/bin"
+    exec "$@"
+fi
 export BLOOD_UI_D="$HOME/.local/blood-ui"
 export PATH="$HOME/.local/blood:$PATH" BLOOD_CC=/usr/local/bin/clang LD_LIBRARY_PATH=/usr/local/lib64
 exec unshare --user --map-root-user --mount sh -c \

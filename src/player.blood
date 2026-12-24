@@ -79,7 +79,7 @@ priv struct Player {
 
 /// Plays `files`, in a window or the terminal. Answers how many couldn't be.
 pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     if !windowed || !(std.os.target() is .Windows) { return play_on(files, volume, start, windowed, 0)? }
@@ -103,9 +103,42 @@ pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u6
     failed
 }
 
+/// How playing went on another thread: how many files couldn't be played, or what's wrong with the sound or the window.
+priv struct Outcome { failed: u64 = 0, sound: str = "", window: str = "" }
+
+/// Plays `files` in a window on macOS. It has to be made and looked after by the program's first thread, so the
+/// rest gets another. That one can't have the system's own terminal or environment.
+pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api }
+    fails { bloodamp.pulse.Error, bloodamp.x11.Error }
+{
+    let made: u64 = bloodamp.cocoa.make(bloodamp.window.WIDTH, bloodamp.window.HEIGHT, bloodamp.window.LEAST_WIDTH, bloodamp.window.LEAST_HEIGHT)
+    let how: Outcome = Outcome {}
+    scope {
+        let t: std.tasks.Task<Outcome, std.tasks.NoError> = fork { play_in(files, volume, start, made) }
+        bloodamp.cocoa.run(made)
+        how = t.join_ok()
+    }
+    if !how.sound.is_empty() { fail bloodamp.pulse.Error { why: how.sound } }
+    if !how.window.is_empty() { fail bloodamp.x11.Error { why: how.window } }
+    how.failed
+}
+
+/// Plays in window `made`, and then takes it away.
+priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api }
+{
+    let how: Outcome = try { Outcome { failed: play_on(files, volume, start, true, made)? } } catch {
+        bloodamp.pulse.Error { why } => Outcome { sound: why },
+        bloodamp.x11.Error { why } => Outcome { window: why },
+    }
+    bloodamp.cocoa.end(made)
+    how
+}
+
 /// The same, in window `made` if there's one already.
 priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: u64) -> u64
-    needs { bloodamp.win.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let infos: Vec<Option<bloodamp.pcm.Info>> = []
@@ -132,7 +165,7 @@ priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: 
 }
 
 priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
     let watch: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Hup, .Int])?
@@ -163,7 +196,7 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
 
 /// The loop itself.
 priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: bloodamp.wait.Waiter, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64, asks: std.sync.Channel<bloodamp.reel.Ask>, news: std.sync.Channel<bloodamp.reel.News>)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
     wait.watch(out.raw_fd(), screen.raw_fd(), if win.is_open() { win.raw_fd() } else { -1 })?
@@ -256,7 +289,7 @@ priv fn Player.read_ahead(mut p: Player, time: bool) -> bool needs { std.sys.Fs 
 /// Gives the server the sound it's waiting for, and no more: some servers go on asking for what they
 /// already have too much of.
 priv fn Player.fill(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     if p.ending {
         if out.drained() { p.follow(mut out, mut screen)? }
@@ -293,7 +326,7 @@ priv fn decode_into(mut song: Option<bloodamp.song.Song>, mut block: Vec<f32>) -
 
 /// The stream has been heard to the end: opens another for the next song, or stops.
 priv fn Player.follow(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     out.end()
     // The list may have grown since.
@@ -314,7 +347,7 @@ priv fn Player.finish(mut p: Player) {
 }
 
 /// Opens a stream that suits the song being decoded, which is about to give its frame `pos`.
-priv fn Player.stream(mut p: Player, mut out: bloodamp.sound.Server, pos: u64) needs { bloodamp.win.Api, std.sys.Net, std.sys.Clock } fails { bloodamp.pulse.Error } {
+priv fn Player.stream(mut p: Player, mut out: bloodamp.sound.Server, pos: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Net, std.sys.Clock } fails { bloodamp.pulse.Error } {
     let .Some(s) = p.song else { return }
     let f: bloodamp.pcm.Format = s.info.format
     let title: str = label(s.info, p.files[p.number])
@@ -329,7 +362,7 @@ priv fn Player.stream(mut p: Player, mut out: bloodamp.sound.Server, pos: u64) n
 
 /// Plays from `ms` thousandths of a second into song `n`, or of the first one after it that can be played.
 priv fn Player.go(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, n: u64, ms: u64)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let wanted: u64 = n
     if !(p.song.is_some() && p.number == n) {
@@ -365,7 +398,7 @@ priv fn Player.go(mut p: Player, mut out: bloodamp.sound.Server, mut screen: blo
 
 /// Adds what was picked or dropped to the list, a little at a time, and plays the first of it.
 priv fn Player.find_more(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let taken: Option<bloodamp.browse.Search> = std.mem.replace(mut p.search, .None)
     let .Some(s) = taken else { return }
@@ -408,7 +441,7 @@ priv fn Player.heard(p: Player, out: bloodamp.sound.Server) -> (u64, u64) needs 
 }
 
 priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     if p.over { return }
     let (song, frame) = p.heard(out)
@@ -470,7 +503,7 @@ priv fn Player.film_time(p: Player, out: bloodamp.sound.Server) -> u64 needs { s
 }
 
 /// Keeps a film's pictures with its sound.
-priv fn Player.follow_film(mut p: Player, mut out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, std.sys.Clock } {
+priv fn Player.follow_film(mut p: Player, mut out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Clock } {
     let at: u64 = p.film_time(out)
     let (song, _) = p.heard(out)
     // One song can go straight on into the next.
@@ -498,7 +531,7 @@ priv fn Player.moving(p: Player) -> bool { !(p.paused || p.idle) || !p.spectrum.
 
 /// Does what's been asked for in the window.
 priv fn Player.click(mut p: Player, mut win: bloodamp.window.Window, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen)
-    needs { bloodamp.win.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let v: bloodamp.window.View = p.view(out)
     for k in win.commands(v) { p.press(k, mut out, mut screen)? }
@@ -523,7 +556,7 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     v
 }
 
-priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, std.sys.Clock, std.tasks.Tasks } {
+priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Clock, std.tasks.Tasks } {
     if p.over || !win.seen() || win.has_output() { return }
     let now: u64 = std.sys.Clock.now()
     if !p.trouble.is_empty() { win.say(p.trouble); p.trouble = "" }
