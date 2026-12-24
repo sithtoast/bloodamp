@@ -1,8 +1,15 @@
-/// The terminal: what's playing, and the keys. Without one, it only names each song.
+/// The terminal: what's playing, and the keys. Without one, it only names each song. The window shares its
+/// commands and clock.
 namespace bloodamp.screen
 
 @derive(Copy, Eq)
-pub enum Key { Quit, Pause, Next, Previous, Back, Forward, Louder, Softer, Start }
+pub enum Key {
+    Quit, Pause, Next, Previous, Back, Forward, Louder, Softer, Start
+    /// What only a pointer can ask for.
+    Seek { ms: u64 }
+    Volume { percent: u32 }
+    Song { n: u64 }
+}
 
 pub linear struct Screen {
     priv tty: Option<(std.os.Fd, std.sys.TtyMode)>,
@@ -18,6 +25,9 @@ pub fn open() -> Screen needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
     say("\x1b[?25l")
     Screen { tty: .Some((fd, mode)) }
 }
+
+/// Leaves the terminal alone, except to print lines on it.
+pub fn plain() -> Screen { Screen { tty: .None } }
 
 /// Puts the terminal back as it was.
 pub fn Screen.close(move s: Screen) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
@@ -83,21 +93,26 @@ pub fn decode(raw: [u8]) -> Vec<Key> {
             }
             continue(end + 1)
         }
-        match c {
-            'q' | 'Q' | 3 => keys.push(.Quit),
-            ' ' | 'p' => keys.push(.Pause),
-            'n' | '>' => keys.push(.Next),
-            'b' | '<' => keys.push(.Previous),
-            'l' => keys.push(.Forward),
-            'h' => keys.push(.Back),
-            '+' | '=' | 'k' => keys.push(.Louder),
-            '-' | 'j' => keys.push(.Softer),
-            '0' => keys.push(.Start),
-            _ => (),
-        }
+        if letter(c) is .Some(k) { keys.push(k) }
         continue(i + 1)
     }
     keys
+}
+
+/// What a letter asks for.
+pub fn letter(c: u8) -> Option<Key> {
+    match c {
+        'q' | 'Q' | 3 => .Some(.Quit),
+        ' ' | 'p' => .Some(.Pause),
+        'n' | '>' => .Some(.Next),
+        'b' | '<' => .Some(.Previous),
+        'l' => .Some(.Forward),
+        'h' => .Some(.Back),
+        '+' | '=' | 'k' => .Some(.Louder),
+        '-' | 'j' => .Some(.Softer),
+        '0' => .Some(.Start),
+        _ => .None,
+    }
 }
 
 /// 65 seconds as "1:05".

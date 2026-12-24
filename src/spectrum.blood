@@ -1,0 +1,168 @@
+/// How loud each pitch is in the sound being heard right now, as bars.
+///
+/// The sound server holds a second of sound, so what's decoded isn't what's heard. This keeps the last
+/// few seconds of it, and looks at the part around the moment being heard.
+namespace bloodamp.spectrum
+
+priv const LOWEST: f32 = 40.0
+priv const HIGHEST: f32 = 16000.0
+
+pub struct Spectrum {
+    /// Pairs of left and right, going round. As many as `mask` + 1.
+    priv ring: Vec<f32> = [],
+    priv mask: u64 = 0,
+    /// Frames of the stream given so far, and the first of them that still counts.
+    priv end: u64 = 0,
+    priv from: u64 = 0,
+    priv rate: f32 = 48000.0,
+    priv size: u64 = 0,
+    priv shape: Vec<f32> = [],
+    priv turns: Vec<f32> = [],
+    priv re: Vec<f32> = [],
+    priv im: Vec<f32> = [],
+    /// Each bar's height and the mark above it, 0 to 1.
+    pub bars: Vec<f32> = [],
+    pub marks: Vec<f32> = [],
+    priv held: Vec<f32> = [],
+}
+
+pub fn empty() -> Spectrum { Spectrum {} }
+
+/// Gets ready for a new stream.
+pub fn Spectrum.start(mut s: Spectrum, rate: u32) {
+    let room: u64 = 65536
+    while room < rate.to_u64() * 2 + 80_000 { room *= 2 }
+    s.ring = std.Vec.filled(room * 2, 0.0f32)
+    s.mask = room - 1
+    s.end = 0
+    s.from = 0
+    s.rate = rate.to_f32()
+    // About a tenth of a second: long enough to tell low notes apart, short enough to follow a beat.
+    let size: u64 = 512
+    while size * 15 < rate.to_u64() { size *= 2 }
+    if size == s.size { return }
+    s.size = size
+    s.shape = []
+    s.turns = []
+    for i in 0..size {
+        let a: f64 = i.to_f64() * 2.0 * std.f64.PI / size.to_f64()
+        s.shape.push((0.5 - 0.5 * std.f64.cos(a)).to_f32())
+        if i < size / 2 { s.turns.push(std.f64.cos(a).to_f32()); s.turns.push((- std.f64.sin(a)).to_f32()) }
+    }
+    s.re = std.Vec.filled(size, 0.0f32)
+    s.im = std.Vec.filled(size, 0.0f32)
+}
+
+/// What was given before now won't be heard.
+pub fn Spectrum.cut(mut s: Spectrum) { s.from = s.end }
+
+/// Takes in sound as it's given to the server. Of more than two channels, every other one goes left.
+@overflow(wrap)
+pub fn Spectrum.push(mut s: Spectrum, block: [f32], channels: u64) {
+    if s.mask == 0 || channels == 0 { return }
+    for i in 0..block.len() / channels {
+        let at: u64 = (s.end & s.mask) * 2
+        let left: f32 = block[i * channels]
+        let right: f32 = if channels > 1 { block[i * channels + 1] } else { left }
+        for c in 2..channels { if c & 1 == 0 { left += block[i * channels + c] } else { right += block[i * channels + c] } }
+        s.ring[at] = left
+        s.ring[at + 1] = right
+        s.end += 1
+    }
+}
+
+/// Sets the bars from the sound around frame `heard`, `past` seconds after the last time.
+/// With `quiet`, they only fall.
+pub fn Spectrum.look(mut s: Spectrum, heard: u64, bars: u64, past: f32, quiet: bool) {
+    if s.bars.len() != bars { s.bars = std.Vec.filled(bars, 0.0f32); s.marks = s.bars.clone(); s.held = s.bars.clone() }
+    if !quiet && s.size > 0 { s.transform(heard) }
+    let top: f32 = std.f32.min(HIGHEST, s.rate * 0.45)
+    let step: f32 = std.f32.pow(top / LOWEST, 1.0 / std.num.max(bars, 1).to_f32())
+    let f: f32 = LOWEST
+    for i in 0..bars {
+        let to: f32 = if quiet || s.size == 0 { 0.0 } else { height(s.power(f, f * step), f) }
+        f *= step
+        // Up at once, down at a steady pace. The mark waits a moment before it falls too.
+        let was: f32 = s.bars[i]
+        s.bars[i] = if to > was { was + (to - was) * std.f32.min(past * 40.0, 1.0) } else { std.f32.max(was - past * 1.8, to) }
+        if s.bars[i] >= s.marks[i] { s.marks[i] = s.bars[i]; s.held[i] = 0.0 }
+        else {
+            s.held[i] += past
+            if s.held[i] > 0.5 { s.marks[i] = std.f32.max(s.marks[i] - past * (s.held[i] - 0.5) * 2.0, s.bars[i]) }
+        }
+    }
+}
+
+/// Whether nothing is left to fall.
+pub fn Spectrum.still(s: Spectrum) -> bool {
+    for x in s.marks { if x > 0.0 { return false } }
+    true
+}
+
+/// A power as a height: 60 dB from bottom to top, with high pitches helped as the ear would like.
+priv fn height(power: f32, f: f32) -> f32 {
+    let db: f32 = 10.0 * std.f32.log10(power + 1.0e-12) + 3.0 * std.f32.log2(f / 1000.0)
+    std.f32.clamp((db + 66.0) / 60.0, 0.0, 1.0)
+}
+
+/// The most power any pitch from `lo` to `hi` has. 1 is as loud as a file can say.
+priv fn Spectrum.power(s: Spectrum, lo: f32, hi: f32) -> f32 {
+    let per: f32 = s.size.to_f32() / s.rate
+    let a: f32 = lo * per
+    let b: f32 = hi * per
+    let last: u64 = s.size / 2 - 1
+    let i: u64 = std.f32.ceil(a).to_u64()
+    let most: f32 = 0.0
+    for k in i..std.num.min(std.f32.ceil(b).to_u64(), last) { most = std.f32.max(most, s.bin(k)) }
+    if b - a >= 1.0 { return most }
+    // Narrower than the analysis can tell apart: in between its two neighbours.
+    let mid: f32 = (a + b) * 0.5
+    let k: u64 = std.num.min(mid.to_u64(), last - 1)
+    let t: f32 = mid - k.to_f32()
+    std.f32.max(most, s.bin(k) * (1.0 - t) + s.bin(k + 1) * t)
+}
+
+/// Left went in as the real part and right as the imaginary one, so each pitch shows up in two places.
+priv fn Spectrum.bin(s: Spectrum, k: u64) -> f32 {
+    let j: u64 = (s.size - k) % s.size
+    let full: f32 = s.size.to_f32() * 0.5
+    (s.re[k] * s.re[k] + s.im[k] * s.im[k] + s.re[j] * s.re[j] + s.im[j] * s.im[j]) / (full * full)
+}
+
+/// A Fourier transform of the sound around frame `heard`.
+@overflow(wrap)
+priv fn Spectrum.transform(mut s: Spectrum, heard: u64) {
+    let n: u64 = s.size
+    let bits: u32 = n.trailing_zeros().to_u32()
+    // The oldest frame still in the ring, and not cut off.
+    let first: u64 = std.num.max(s.from, if s.end > s.mask { s.end - s.mask } else { 0 })
+    for i in 0..n {
+        let j: u64 = i.reverse_bits() >> (64 - bits).to_u64()
+        let at: u64 = heard + i
+        let ok: bool = at >= first + n / 2 && at < s.end + n / 2
+        let r: u64 = ((at - n / 2) & s.mask) * 2
+        s.re[j] = if ok { s.ring[r] * s.shape[i] } else { 0.0 }
+        s.im[j] = if ok { s.ring[r + 1] * s.shape[i] } else { 0.0 }
+    }
+    let half: u64 = 1
+    while half < n {
+        let hop: u64 = n / (half * 2)
+        let base: u64 = 0
+        while base < n {
+            for k in 0..half {
+                let c: f32 = s.turns[k * hop * 2]
+                let d: f32 = s.turns[k * hop * 2 + 1]
+                let a: u64 = base + k
+                let b: u64 = a + half
+                let x: f32 = s.re[b] * c - s.im[b] * d
+                let y: f32 = s.re[b] * d + s.im[b] * c
+                s.re[b] = s.re[a] - x
+                s.im[b] = s.im[a] - y
+                s.re[a] += x
+                s.im[a] += y
+            }
+            base += half * 2
+        }
+        half *= 2
+    }
+}

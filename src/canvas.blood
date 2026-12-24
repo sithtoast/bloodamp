@@ -1,0 +1,194 @@
+/// A picture in memory, and the smooth shapes that go on it.
+namespace bloodamp.canvas
+
+pub struct Canvas {
+    pub w: u64 = 0,
+    pub h: u64 = 0,
+    /// 0xRRGGBB, row by row.
+    pub px: Vec<u32> = [],
+}
+
+pub fn Canvas.resize(mut c: Canvas, w: u64, h: u64) {
+    c.w = w
+    c.h = h
+    c.px = std.Vec.filled(w * h, 0u32)
+}
+
+/// `a` of 256 parts of `over`, the rest `under`.
+@overflow(wrap) @inline
+pub fn mix(under: u32, over: u32, a: u32) -> u32 {
+    let b: u32 = 256 - a
+    let rb: u32 = ((under & 0xff00ff) * b + (over & 0xff00ff) * a) >> 8
+    let g: u32 = ((under & 0x00ff00) * b + (over & 0x00ff00) * a) >> 8
+    (rb & 0xff00ff) | (g & 0x00ff00)
+}
+
+/// Fills a rectangle, or as much of it as is on the picture.
+pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    let x0: u64 = std.num.clamp(x, 0, c.w.to_i64()).to_u64()
+    let x1: u64 = std.num.clamp(x + w, 0, c.w.to_i64()).to_u64()
+    let y0: u64 = std.num.clamp(y, 0, c.h.to_i64()).to_u64()
+    let y1: u64 = std.num.clamp(y + h, 0, c.h.to_i64()).to_u64()
+    if x1 <= x0 { return }
+    for r in y0..y1 { for i in r * c.w + x0..r * c.w + x1 { c.px[i] = color } }
+}
+
+/// A shape as how much of each pixel it covers, worked out from its outline.
+///
+/// Each edge adds, to every row it crosses, the change in cover it makes there. Adding those up from
+/// the left gives the cover itself.
+pub struct Raster {
+    pub w: u64,
+    pub h: u64,
+    priv acc: Vec<f32>,
+}
+
+/// Room for a shape `w` by `h`. The most it takes is 4096 either way.
+pub fn raster(w: u64, h: u64) -> Raster {
+    let wide: u64 = std.num.min(w, 4096)
+    let high: u64 = std.num.min(h, 4096)
+    Raster { w: wide, h: high, acc: std.Vec.filled((wide + 2) * high, 0.0f32) }
+}
+
+pub fn Raster.line(mut r: Raster, ax: f32, ay: f32, bx: f32, by: f32) {
+    if !(ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite()) || ay == by { return }
+    let down: bool = ay < by
+    let x0: f32 = if down { ax } else { bx }
+    let y0: f32 = if down { ay } else { by }
+    let x1: f32 = if down { bx } else { ax }
+    let y1: f32 = if down { by } else { ay }
+    let high: f32 = r.h.to_f32()
+    if y1 <= 0.0 || y0 >= high { return }
+    let slope: f32 = (x1 - x0) / (y1 - y0)
+    let wide: f32 = r.w.to_f32()
+    let first: u64 = std.f32.max(y0, 0.0).to_u64()
+    let last: u64 = std.f32.ceil(std.f32.min(y1, high)).to_u64()
+    for row in first..last {
+        let top: f32 = std.f32.max(row.to_f32(), y0)
+        let end: f32 = std.f32.min(row.to_f32() + 1.0, y1)
+        let d: f32 = if down { end - top } else { top - end }
+        let p: f32 = std.f32.clamp(x0 + (top - y0) * slope, 0.0, wide)
+        let q: f32 = std.f32.clamp(x0 + (end - y0) * slope, 0.0, wide)
+        r.edge(row * (r.w + 2), std.f32.min(p, q), std.f32.max(p, q), d)
+    }
+}
+
+/// One edge within one row, from `a` to `b`, `d` of the row high.
+priv fn Raster.edge(mut r: Raster, row: u64, a: f32, b: f32, d: f32) {
+    let from: f32 = std.f32.floor(a)
+    let i: u64 = from.to_u64()
+    let n: u64 = std.f32.ceil(b).to_u64()
+    if n <= i + 1 {
+        let mid: f32 = (a + b) * 0.5 - from
+        r.acc[row + i] += d * (1.0 - mid)
+        r.acc[row + i + 1] += d * mid
+        return
+    }
+    // It crosses several pixels. The cover to the right of it in each grows with the area passed.
+    let per: f32 = d / (b - a)
+    let before: f32 = 0.0
+    for k in i..n {
+        let l: f32 = std.f32.max(a, k.to_f32())
+        let m: f32 = std.f32.min(b, k.to_f32() + 1.0)
+        let here: f32 = (m - l) * per
+        let mid: f32 = (l + m) * 0.5 - k.to_f32()
+        r.acc[row + k] += here * (1.0 - mid)
+        r.acc[row + k + 1] += here * mid
+        before += here
+    }
+}
+
+/// A curve with one control point, as short lines.
+pub fn Raster.curve(mut r: Raster, ax: f32, ay: f32, cx: f32, cy: f32, bx: f32, by: f32) {
+    let bend: f32 = (ax - 2.0 * cx + bx).abs() + (ay - 2.0 * cy + by).abs()
+    let n: u64 = std.f32.clamp(1.0 + std.f32.sqrt(if bend.is_finite() { bend } else { 0.0 } * 2.0), 1.0, 32.0).to_u64()
+    let x: f32 = ax
+    let y: f32 = ay
+    for i in 1..=n {
+        let t: f32 = i.to_f32() / n.to_f32()
+        let u: f32 = 1.0 - t
+        let nx: f32 = u * u * ax + 2.0 * u * t * cx + t * t * bx
+        let ny: f32 = u * u * ay + 2.0 * u * t * cy + t * t * by
+        r.line(x, y, nx, ny)
+        x = nx
+        y = ny
+    }
+}
+
+/// The cover of each pixel, 0 to 255.
+pub fn Raster.cover(r: Raster) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(r.w * r.h)
+    for row in 0..r.h {
+        let sum: f32 = 0.0
+        for i in 0..r.w {
+            sum += r.acc[row * (r.w + 2) + i]
+            out.push((std.f32.min(sum.abs(), 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    out
+}
+
+/// Paints `color` through a mask `mw` wide.
+pub fn Canvas.stamp(mut c: Canvas, mask: [u8], mw: u64, x: i64, y: i64, color: u32) {
+    if mw == 0 { return }
+    let mh: u64 = mask.len() / mw
+    for r in 0..mh {
+        let cy: i64 = y + r.to_i64()
+        if cy < 0 || cy >= c.h.to_i64() { continue }
+        for i in 0..mw {
+            let a: u32 = mask[r * mw + i].to_u32()
+            let cx: i64 = x + i.to_i64()
+            if a == 0 || cx < 0 || cx >= c.w.to_i64() { continue }
+            let at: u64 = cy.to_u64() * c.w + cx.to_u64()
+            c.px[at] = mix(c.px[at], color, a + (a >> 7))
+        }
+    }
+}
+
+/// Fills the shape whose corners are `points`, in order.
+pub fn Canvas.polygon(mut c: Canvas, points: [(f32, f32)], color: u32) {
+    if points.is_empty() { return }
+    let l: f32 = points[0].0
+    let t: f32 = points[0].1
+    let r: f32 = l
+    let b: f32 = t
+    for p in points { l = std.f32.min(l, p.0); r = std.f32.max(r, p.0); t = std.f32.min(t, p.1); b = std.f32.max(b, p.1) }
+    let x: f32 = std.f32.floor(l)
+    let y: f32 = std.f32.floor(t)
+    let s: Raster = raster((r - x).to_u64() + 1, (b - y).to_u64() + 1)
+    for i in 0..points.len() {
+        let p: (f32, f32) = points[i]
+        let q: (f32, f32) = points[(i + 1) % points.len()]
+        s.line(p.0 - x, p.1 - y, q.0 - x, q.1 - y)
+    }
+    c.stamp(s.cover(), s.w, x.to_i64(), y.to_i64(), color)
+}
+
+/// A rectangle with round corners. With a radius of half its height, a pill; if square too, a disc.
+pub fn Canvas.round(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let r: f32 = std.f32.min(radius, std.f32.min(w, h) * 0.5)
+    let left: f32 = std.f32.floor(x)
+    let top: f32 = std.f32.floor(y)
+    let s: Raster = raster((x - left + w).to_u64() + 1, (y - top + h).to_u64() + 1)
+    // Each corner is an eighth of a turn, twice.
+    let l: f32 = x - left
+    let t: f32 = y - top
+    let k: f32 = r * 0.41421357
+    let e: f32 = r * 0.29289323
+    let rr: f32 = l + w
+    let bb: f32 = t + h
+    s.line(l + r, t, rr - r, t)
+    s.curve(rr - r, t, rr - r + k, t, rr - e, t + e)
+    s.curve(rr - e, t + e, rr, t + r - k, rr, t + r)
+    s.line(rr, t + r, rr, bb - r)
+    s.curve(rr, bb - r, rr, bb - r + k, rr - e, bb - e)
+    s.curve(rr - e, bb - e, rr - r + k, bb, rr - r, bb)
+    s.line(rr - r, bb, l + r, bb)
+    s.curve(l + r, bb, l + r - k, bb, l + e, bb - e)
+    s.curve(l + e, bb - e, l, bb - r + k, l, bb - r)
+    s.line(l, bb - r, l, t + r)
+    s.curve(l, t + r, l, t + r - k, l + e, t + e)
+    s.curve(l + e, t + e, l + r - k, t, l + r, t)
+    c.stamp(s.cover(), s.w, left.to_i64(), top.to_i64(), color)
+}

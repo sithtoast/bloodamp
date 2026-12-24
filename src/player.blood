@@ -1,4 +1,5 @@
-/// Plays a list of songs, without a gap between those with the same sample rate and channels.
+/// Plays a list of songs, without a gap between those with the same sample rate and channels, and shows
+/// how it's going in the terminal or a window.
 ///
 /// One loop does everything. The sound server keeps a second of sound, decoding takes about a
 /// thousandth of the time playing does, and the next file is read in pieces while this one plays, so
@@ -11,6 +12,8 @@ priv const PIECE: u64 = 4_194_304
 priv const EARLY_SECONDS: u64 = 20
 priv const JUMP_SECONDS: u64 = 5
 priv const TICK_NS: u64 = 200_000_000
+/// How often the window moves.
+priv const FRAME_NS: u64 = 16_600_000
 
 /// From frame `at` of the stream on, song number `song` is playing from its frame `pos`.
 @derive(Copy)
@@ -34,33 +37,47 @@ priv struct Player {
     /// All of the stream's sound is given: the list is over, or the next song needs another stream.
     ending: bool = false,
     over: bool = false,
+    /// Decoded sound, and how many of its samples the server has.
     block: Vec<f32> = [],
+    used: u64 = 0,
     format: bloodamp.pcm.Format = bloodamp.pcm.Format { rate: 0, channels: 0 },
     /// How many files couldn't be played.
     failed: u64 = 0,
+    /// There's a window, which stays when the list is over: nothing plays until it's asked to.
+    windowed: bool = false,
+    idle: bool = false,
+    spectrum: bloodamp.spectrum.Spectrum = bloodamp.spectrum.empty(),
+    /// Songs whose line in the window's list is out of date.
+    learned: Vec<u64> = [],
+    drawn_at: u64 = 0,
 }
 
-/// Plays `files`. Answers how many couldn't be.
-pub fn play(move files: Vec<str>, volume: u32, start: u64) -> u64
+/// Plays `files`, in a window or the terminal. Answers how many couldn't be.
+pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u64
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals }
-    fails { bloodamp.pulse.Error }
+    fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let infos: Vec<Option<bloodamp.pcm.Info>> = []
     for _ in files { infos.push(.None) }
-    let p: Player = Player { files, infos, volume }
+    let p: Player = Player { files, infos, volume, windowed }
     let out: bloodamp.pulse.Server = bloodamp.pulse.connect()?
-    let screen: bloodamp.screen.Screen = bloodamp.screen.open()
-    let why: str = try { p.run(mut out, mut screen, start)?; "" } catch {
+    let win: bloodamp.window.Window = if windowed {
+        try { bloodamp.window.open()? } catch { bloodamp.x11.Error { why } => { out.close(); fail bloodamp.x11.Error { why } } }
+    } else { bloodamp.window.none() }
+    for f in p.files { win.rows.push(bloodamp.window.Row { name: name(f) }) }
+    let screen: bloodamp.screen.Screen = if windowed { bloodamp.screen.plain() } else { bloodamp.screen.open() }
+    let why: str = try { p.run(mut out, mut screen, mut win, start)?; "" } catch {
         bloodamp.pulse.Error { why } => why,
         std.sys.IoError { .. } => "Something went wrong while waiting for the sound server.",
     }
     screen.close()
+    win.close()
     out.close()
     if !why.is_empty() { fail bloodamp.pulse.Error { why } }
     p.failed
 }
 
-priv fn Player.run(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bloodamp.screen.Screen, start: u64)
+priv fn Player.run(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64)
     needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
@@ -70,14 +87,17 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bl
     defer std.sys.Poll.close(mut poll) ?? ()
     let sound: std.sys.Token = std.sys.Token { raw: 1 }
     let typed: std.sys.Token = std.sys.Token { raw: 2 }
+    let clicked: std.sys.Token = std.sys.Token { raw: 3 }
     let reading: std.sys.Interest = std.sys.Interest.of(.Readable)
     std.sys.Poll.register(mut poll, out.raw_fd(), sound, reading)?
     if screen.raw_fd() >= 0 { std.sys.Poll.register(mut poll, screen.raw_fd(), typed, reading)? }
+    if win.is_open() { std.sys.Poll.register(mut poll, win.raw_fd(), clicked, reading)? }
     let writing: bool = false
+    let drawing: bool = false
     let events: Vec<std.sys.PollEvent> = []
     let asked: u64 = 0
 
-    p.go(mut out, mut screen, 0, start)?
+    p.go(mut out, mut screen, 0, start * 1000)?
     while !p.over {
         p.fill(mut out, mut screen)?
         let busy: bool = p.read_ahead(out.wanted == 0)
@@ -87,16 +107,23 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bl
             writing = !writing
             std.sys.Poll.modify(mut poll, out.raw_fd(), sound, if writing { reading.with(.Writable) } else { reading })?
         }
+        win.send()
+        if win.lost() is .Some(why) { fail bloodamp.pulse.Error { why } }
+        if win.has_output() != drawing {
+            drawing = !drawing
+            std.sys.Poll.modify(mut poll, win.raw_fd(), clicked, if drawing { reading.with(.Writable) } else { reading })?
+        }
         events.clear()
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if busy { 0 } else { TICK_NS }))?
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if busy { 0 } else { p.nap(win) }))?
         for e in events {
             if e.token.raw == 1 { out.receive() }
+            else if e.token.raw == 3 { p.click(mut win, mut out, mut screen)? }
             else { for k in screen.keys() { p.press(k, mut out, mut screen)? } }
         }
         if std.sys.Signals.try_recv(watch)?.is_some() { return }
         let now: u64 = std.sys.Clock.now()
         if now - asked > TICK_NS / 2 { out.ask_position(); asked = now }
-        p.show(out, mut screen)
+        if p.windowed { p.show_window(out, mut win) } else { p.show(out, mut screen) }
     }
 }
 
@@ -111,6 +138,7 @@ priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -
         if l.failed { fail bloodamp.pcm.Error { why: "it can't be read" } }
         let song: bloodamp.song.Song = bloodamp.song.open(path, std.bytes.Bytes.into_vec(l.data))?
         p.infos[n] = .Some(song.info.clone())
+        p.learned.push(n)
         p.song = .Some(song)
         p.number = n
         true
@@ -118,6 +146,7 @@ priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -
         bloodamp.pcm.Error { why } => {
             screen.line("Skipping ${name(path)}: $why.")
             p.failed += 1
+            p.learned.push(n)
             false
         },
     }
@@ -144,7 +173,7 @@ priv fn Player.read_piece(mut p: Player) -> bool needs { std.sys.Fs } {
 
 /// Starts on the next file near the end of this one, if there's `time`. True if there's more to read.
 priv fn Player.read_ahead(mut p: Player, time: bool) -> bool needs { std.sys.Fs } {
-    if !time || p.ending || p.number + 1 >= p.files.len() { return false }
+    if !time || p.ending || p.idle || p.number + 1 >= p.files.len() { return false }
     if p.next.is_none() {
         let .Some(s) = p.song else { return false }
         let near: bool = s.info.frames == 0 || s.pos() + EARLY_SECONDS * s.info.format.rate.to_u64() >= s.info.frames
@@ -154,7 +183,8 @@ priv fn Player.read_ahead(mut p: Player, time: bool) -> bool needs { std.sys.Fs 
     p.read_piece()
 }
 
-/// Gives the server the sound it's waiting for.
+/// Gives the server the sound it's waiting for, and no more: some servers go on asking for what they
+/// already have too much of.
 priv fn Player.fill(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bloodamp.screen.Screen)
     needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
@@ -162,10 +192,18 @@ priv fn Player.fill(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: b
         if out.drained { p.follow(mut out)? }
         return
     }
-    while out.wanted > 0 && !p.ending {
+    let channels: u64 = p.format.channels.to_u64()
+    while out.wanted >= channels * 4 && !p.ending && !p.idle {
+        if p.used < p.block.len() {
+            let to: u64 = std.num.min(p.used + out.wanted / (channels * 4) * channels, p.block.len())
+            if p.windowed { p.spectrum.push(p.block[p.used..to], channels) }
+            out.play(p.block[p.used..to])
+            p.used = to
+            continue
+        }
         p.block.clear()
-        let n: u64 = if decode_into(mut p.song, mut p.block) is .Some(n) { n } else { 0 }
-        if n > 0 { out.play(p.block); continue }
+        p.used = 0
+        if (decode_into(mut p.song, mut p.block) ?? 0) > 0 { continue }
         // This song is all given. One of the same kind goes straight on after it.
         let from: u64 = p.number + 1
         p.song = .None
@@ -188,8 +226,17 @@ priv fn Player.follow(mut p: Player, mut out: bloodamp.pulse.Server)
     needs { std.sys.Net, std.sys.Clock } fails { bloodamp.pulse.Error }
 {
     out.end()
-    if p.song.is_none() { p.over = true; return }
+    if p.song.is_none() { p.finish(); return }
     p.stream(mut out, 0)?
+}
+
+/// Nothing is left to play. A window waits for what's next.
+priv fn Player.finish(mut p: Player) {
+    if !p.windowed { p.over = true; return }
+    p.idle = true
+    p.ending = false
+    p.paused = false
+    p.parts.clear()
 }
 
 /// Opens a stream that suits the song being decoded, which is about to give its frame `pos`.
@@ -201,35 +248,41 @@ priv fn Player.stream(mut p: Player, mut out: bloodamp.pulse.Server, pos: u64) n
     out.open(f.rate, f.channels, BUFFER_MS, loudness(p.volume), title)?
     if p.paused { out.pause(true) }
     p.format = f
+    if p.windowed { p.spectrum.start(f.rate) }
     p.ending = false
     p.parts = [Part { at: 0, song: p.number, pos }]
 }
 
-/// Plays from `second` of song `n`, or of the first one after it that can be played.
-priv fn Player.go(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bloodamp.screen.Screen, n: u64, second: u64)
+/// Plays from `ms` thousandths of a second into song `n`, or of the first one after it that can be played.
+priv fn Player.go(mut p: Player, mut out: bloodamp.pulse.Server, mut screen: bloodamp.screen.Screen, n: u64, ms: u64)
     needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let wanted: u64 = n
     if !(p.song.is_some() && p.number == n) {
         p.song = .None
         while p.song.is_none() && wanted < p.files.len() { let _ = p.open(wanted, mut screen); wanted += 1 }
-        if p.song.is_none() { p.over = true; return }
+        if p.song.is_none() { out.end(); p.finish(); return }
     }
+    p.idle = false
     let taken: Option<bloodamp.song.Song> = std.mem.replace(mut p.song, .None)
     let .Some(s) = taken else { return }
-    let to: u64 = second * s.info.format.rate.to_u64()
+    let to: u64 = ms * s.info.format.rate.to_u64() / 1000
     s.seek(to)
+    p.block.clear()
+    p.used = 0
     let pos: u64 = s.pos()
     let same: bool = out.is_open() && s.info.format == p.format
     p.song = .Some(s)
     if !same { p.stream(mut out, pos)?; return }
     out.flush()
+    p.spectrum.cut()
     p.ending = false
     p.parts = [Part { at: out.given, song: p.number, pos }]
 }
 
 /// The song being heard and how far into it we are, in frames.
 priv fn Player.heard(p: Player, out: bloodamp.pulse.Server) -> (u64, u64) needs { std.sys.Clock } {
+    if p.idle { return (p.number, 0) }
     let now: u64 = out.heard_now()
     let at: (u64, u64) = (p.number, 0)
     for part in p.parts { if part.at <= now { at = (part.song, part.pos + now - part.at) } }
@@ -241,13 +294,15 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.pu
 {
     if p.over { return }
     let (song, frame) = p.heard(out)
-    let second: u64 = frame / p.format.rate.to_u64()
+    let second: u64 = frame / std.num.max(p.format.rate.to_u64(), 1)
     match k {
         .Quit => p.over = true,
+        // With nothing playing, the list starts over.
+        .Pause if p.idle => p.go(mut out, mut screen, 0, 0)?,
         .Pause => { p.paused = !p.paused; out.pause(p.paused) },
         .Louder => { p.volume = std.num.min(p.volume + 5, 100); out.set_volume(loudness(p.volume)) },
         .Softer => { p.volume -= std.num.min(p.volume, 5); out.set_volume(loudness(p.volume)) },
-        .Next => if song + 1 < p.files.len() { p.go(mut out, mut screen, song + 1, 0)? } else { p.over = true },
+        .Next => if song + 1 < p.files.len() { p.go(mut out, mut screen, song + 1, 0)? } else if !p.windowed { p.over = true },
         // Like most players: first back to the start, then to the song before.
         .Previous => {
             let to: u64 = song
@@ -258,8 +313,14 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.pu
             p.go(mut out, mut screen, to, 0)?
         },
         .Start => p.go(mut out, mut screen, song, 0)?,
-        .Back => p.go(mut out, mut screen, song, second - std.num.min(second, JUMP_SECONDS))?,
-        .Forward => p.go(mut out, mut screen, song, second + JUMP_SECONDS)?,
+        .Back => p.go(mut out, mut screen, song, (second - std.num.min(second, JUMP_SECONDS)) * 1000)?,
+        .Forward => p.go(mut out, mut screen, song, (second + JUMP_SECONDS) * 1000)?,
+        .Seek { ms } => p.go(mut out, mut screen, song, ms)?,
+        .Volume { percent } => { p.volume = std.num.min(percent, 100); out.set_volume(loudness(p.volume)) },
+        .Song { n } => {
+            if p.paused { p.paused = false; out.pause(false) }
+            p.go(mut out, mut screen, n, 0)?
+        },
     }
 }
 
@@ -281,6 +342,56 @@ priv fn Player.show(mut p: Player, out: bloodamp.pulse.Server, mut screen: blood
     let wide: u64 = screen.columns()
     let line: str = if wide >= 60 { "$mark  $times  ${bloodamp.screen.bar(now, info.frames, std.num.min(wide - 34, 60))}  ${p.volume}%" } else { "$mark $times" }
     screen.status(line)
+}
+
+/// How long to wait if nothing happens. While something moves, only until the next frame.
+priv fn Player.nap(p: Player, win: bloodamp.window.Window) -> u64 needs { std.sys.Clock } {
+    if !win.is_open() || !win.seen() || win.has_output() || !(win.changed() || p.moving()) { return TICK_NS }
+    let past: u64 = std.sys.Clock.now() - p.drawn_at
+    if past >= FRAME_NS { 0 } else { FRAME_NS - past }
+}
+
+priv fn Player.moving(p: Player) -> bool { !(p.paused || p.idle) || !p.spectrum.still() }
+
+/// Does what's been asked for in the window.
+priv fn Player.click(mut p: Player, mut win: bloodamp.window.Window, mut out: bloodamp.pulse.Server, mut screen: bloodamp.screen.Screen)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+{
+    let v: bloodamp.window.View = p.view(out)
+    for k in win.commands(v) { p.press(k, mut out, mut screen)? }
+}
+
+priv fn Player.view(p: Player, out: bloodamp.pulse.Server) -> bloodamp.window.View needs { std.sys.Clock } {
+    let (song, frame) = p.heard(out)
+    let v: bloodamp.window.View = bloodamp.window.View { song, playing: !p.paused && !p.idle, volume: p.volume }
+    let .Some(info) = p.infos[song] else { return v }
+    let rate: u64 = info.format.rate.to_u64()
+    v.title = label(info, p.files[song])
+    v.detail = describe(info)
+    v.long_ms = info.frames * 1000 / rate
+    v.at_ms = if info.frames > 0 { std.num.min(frame, info.frames) } else { frame } * 1000 / rate
+    v
+}
+
+priv fn Player.show_window(mut p: Player, out: bloodamp.pulse.Server, mut win: bloodamp.window.Window) needs { std.sys.Clock } {
+    if p.over || !win.seen() || win.has_output() { return }
+    let now: u64 = std.sys.Clock.now()
+    if now - p.drawn_at < FRAME_NS || !(win.changed() || p.moving()) && p.learned.is_empty() && now - p.drawn_at < TICK_NS { return }
+    for n in p.learned {
+        if p.infos[n] is .Some(i) {
+            win.rows[n].name = label(i, p.files[n])
+            win.rows[n].long = if i.frames > 0 { bloodamp.screen.clock(i.frames / i.format.rate.to_u64()) } else { "" }
+        }
+        else { win.rows[n].bad = true }
+    }
+    p.learned.clear()
+    let heard: u64 = out.heard_now()
+    while p.parts.len() > 1 && p.parts[1].at <= heard { let _ = p.parts.remove(0) ?? Part { at: 0, song: 0, pos: 0 } }
+    let past: f32 = std.f32.min((now - p.drawn_at).to_f32() / 1.0e9, 0.1)
+    let bars: u64 = win.bar_count()
+    p.spectrum.look(heard, bars, past, p.paused || p.idle)
+    win.draw(p.view(out), p.spectrum)
+    p.drawn_at = now
 }
 
 /// PulseAudio's volumes are already on a curve that suits the ear.

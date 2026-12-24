@@ -1,0 +1,395 @@
+/// Letters from TrueType fonts: where they're found, what they look like, and lines of them.
+///
+/// Fonts come from the system, so nothing has to be shipped. Letters are set side by side without
+/// kerning, left to right.
+namespace bloodamp.font
+
+/// A font file, whole. Anything it says is checked before it's used: what's out of range reads as 0.
+pub struct Font {
+    priv d: Vec<u8>,
+    priv cmap: u64 = 0,
+    priv wide_cmap: bool = false,
+    priv glyf: u64 = 0,
+    priv loca: u64 = 0,
+    priv long_loca: bool = false,
+    priv hmtx: u64 = 0,
+    priv metrics: u64 = 0,
+    priv glyphs: u64 = 0,
+    priv units: f32 = 1000.0,
+}
+
+priv fn u16_at(d: [u8], at: u64) -> u64 { if at < d.len() && d.len() - at >= 2 { std.bytes.load_u16_be(d, at).to_u64() } else { 0 } }
+priv fn u32_at(d: [u8], at: u64) -> u64 { if at < d.len() && d.len() - at >= 4 { std.bytes.load_u32_be(d, at).to_u64() } else { 0 } }
+priv fn i16_at(d: [u8], at: u64) -> f32 { if at < d.len() && d.len() - at >= 2 { std.bytes.load_i16_be(d, at).to_f32() } else { 0.0 } }
+
+/// Opens a font, or nothing if it isn't one with TrueType outlines.
+pub fn open(move d: Vec<u8>) -> Option<Font> {
+    let start: u64 = if d.len() > 16 && d[0..4].eq(b"ttcf") { u32_at(d, 12) } else { 0 }
+    let f: Font = Font { d: [] }
+    let head: u64 = 0
+    let hhea: u64 = 0
+    let maxp: u64 = 0
+    let map: u64 = 0
+    for i in 0..u16_at(d, start + 4) {
+        let e: u64 = start + 12 + i * 16
+        if e + 16 > d.len() { return .None }
+        let at: u64 = u32_at(d, e + 8)
+        let tag: [u8] = d[e..e + 4]
+        if tag.eq(b"head") { head = at }
+        else if tag.eq(b"hhea") { hhea = at }
+        else if tag.eq(b"maxp") { maxp = at }
+        else if tag.eq(b"cmap") { map = at }
+        else if tag.eq(b"glyf") { f.glyf = at }
+        else if tag.eq(b"loca") { f.loca = at }
+        else if tag.eq(b"hmtx") { f.hmtx = at }
+    }
+    if head == 0 || hhea == 0 || maxp == 0 || map == 0 || f.glyf == 0 || f.loca == 0 || f.hmtx == 0 { return .None }
+    f.units = u16_at(d, head + 18).to_f32()
+    if f.units < 16.0 { return .None }
+    f.long_loca = u16_at(d, head + 50) != 0
+    f.metrics = u16_at(d, hhea + 34)
+    f.glyphs = u16_at(d, maxp + 4)
+    // The table of characters that knows the most.
+    for i in 0..u16_at(d, map + 2) {
+        let e: u64 = map + 4 + i * 8
+        let platform: u64 = u16_at(d, e)
+        let table: u64 = map + u32_at(d, e + 4)
+        if platform != 0 && platform != 3 { continue }
+        if u16_at(d, table) == 12 { f.cmap = table; f.wide_cmap = true }
+        else if u16_at(d, table) == 4 && !f.wide_cmap { f.cmap = table }
+    }
+    if f.cmap == 0 || f.metrics == 0 { return .None }
+    f.d = d
+    .Some(f)
+}
+
+/// The number of the picture for a character, or 0.
+pub fn Font.glyph(f: Font, c: u32) -> u64 {
+    let want: u64 = c.to_u64()
+    if f.wide_cmap {
+        let lo: u64 = 0
+        let hi: u64 = std.num.min(u32_at(f.d, f.cmap + 12), 100_000)
+        while lo < hi {
+            let mid: u64 = (lo + hi) / 2
+            let e: u64 = f.cmap + 16 + mid * 12
+            if want < u32_at(f.d, e) { hi = mid } else if want > u32_at(f.d, e + 4) { lo = mid + 1 } else { return u32_at(f.d, e + 8) + want - u32_at(f.d, e) }
+        }
+        return 0
+    }
+    if want > 0xffff { return 0 }
+    let n: u64 = u16_at(f.d, f.cmap + 6) / 2
+    let ends: u64 = f.cmap + 14
+    for i in 0..n {
+        if u16_at(f.d, ends + i * 2) < want { continue }
+        let first: u64 = u16_at(f.d, ends + 2 + (n + i) * 2)
+        if want < first { return 0 }
+        let delta: u64 = u16_at(f.d, ends + 2 + (2 * n + i) * 2)
+        let slot: u64 = ends + 2 + (3 * n + i) * 2
+        let offset: u64 = u16_at(f.d, slot)
+        if offset == 0 { return (want + delta) & 0xffff }
+        let g: u64 = u16_at(f.d, slot + offset + (want - first) * 2)
+        return if g == 0 { 0 } else { (g + delta) & 0xffff }
+    }
+    0
+}
+
+/// How far a glyph moves the next one along, for letters `size` high.
+pub fn Font.advance(f: Font, g: u64, size: f32) -> f32 { u16_at(f.d, f.hmtx + std.num.min(g, f.metrics - 1) * 4).to_f32() * size / f.units }
+
+/// Where a glyph's outline is, or 0 if it has none.
+priv fn Font.outline_at(f: Font, g: u64) -> u64 {
+    if g >= f.glyphs { return 0 }
+    let from: u64 = if f.long_loca { u32_at(f.d, f.loca + g * 4) } else { u16_at(f.d, f.loca + g * 2) * 2 }
+    let to: u64 = if f.long_loca { u32_at(f.d, f.loca + g * 4 + 4) } else { u16_at(f.d, f.loca + g * 2 + 2) * 2 }
+    if to <= from || f.glyf + from + 10 > f.d.len() { 0 } else { f.glyf + from }
+}
+
+/// How font units become pixels: x' = a x + c y + e, and y' = b x + d y + f.
+@derive(Copy)
+priv struct Place { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32 }
+
+priv fn Place.x(p: Place, x: f32, y: f32) -> f32 { p.a * x + p.c * y + p.e }
+priv fn Place.y(p: Place, x: f32, y: f32) -> f32 { p.b * x + p.d * y + p.f }
+
+/// Draws glyph `g`. Those made of others go at most five deep.
+priv fn Font.trace(f: Font, g: u64, p: Place, mut out: bloodamp.canvas.Raster, depth: u64) {
+    let at: u64 = f.outline_at(g)
+    if at == 0 || depth > 5 { return }
+    let rings: u64 = u16_at(f.d, at)
+    if rings >= 0x8000 { f.trace_parts(at + 10, p, mut out, depth); return }
+    if rings == 0 || rings > 512 { return }
+    let count: u64 = u16_at(f.d, at + 10 + (rings - 1) * 2) + 1
+    let i: u64 = at + 12 + rings * 2 + u16_at(f.d, at + 10 + rings * 2)
+    if count > 20_000 { return }
+    let flags: Vec<u8> = []
+    while flags.len() < count {
+        if i >= f.d.len() { return }
+        let flag: u8 = f.d[i]
+        let again: u64 = 0
+        i += 1
+        if (flag & 8) != 0 { if i >= f.d.len() { return }; again = f.d[i].to_u64(); i += 1 }
+        for _ in 0..=again { flags.push(flag) }
+    }
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    f.coordinates(flags, count, 2, 16, mut i, mut xs)
+    f.coordinates(flags, count, 4, 32, mut i, mut ys)
+    let first: u64 = 0
+    for r in 0..rings {
+        let end: u64 = u16_at(f.d, at + 10 + r * 2)
+        if end >= count { return }
+        if end > first { ring(flags[first..=end], xs[first..=end], ys[first..=end], p, mut out) }
+        first = end + 1
+    }
+}
+
+/// Reads one of a glyph's two lists of coordinates, each kept as the change from the one before.
+priv fn Font.coordinates(f: Font, flags: [u8], count: u64, short: u8, same: u8, mut i: u64, mut out: Vec<f32>) {
+    let v: f32 = 0.0
+    for k in 0..count {
+        if (flags[k] & short) != 0 {
+            let d: f32 = if i < f.d.len() { f.d[i].to_f32() } else { 0.0 }
+            v += if (flags[k] & same) != 0 { d } else { - d }
+            i += 1
+        }
+        else if (flags[k] & same) == 0 { v += i16_at(f.d, i); i += 2 }
+        out.push(v)
+    }
+}
+
+/// Draws one closed curve. Between two points off the line lies one on it, halfway.
+priv fn ring(flags: [u8], xs: [f32], ys: [f32], p: Place, mut out: bloodamp.canvas.Raster) {
+    let n: u64 = flags.len()
+    let start: u64 = 0
+    while start < n && (flags[start] & 1) == 0 { start += 1 }
+    let on: bool = start < n
+    let s: u64 = if on { start } else { 0 }
+    let bx: f32 = if on { xs[s] } else { (xs[n - 1] + xs[0]) * 0.5 }
+    let by: f32 = if on { ys[s] } else { (ys[n - 1] + ys[0]) * 0.5 }
+    let x: f32 = p.x(bx, by)
+    let y: f32 = p.y(bx, by)
+    let ox: f32 = x
+    let oy: f32 = y
+    let bent: bool = false
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for k in 0..n {
+        let i: u64 = (s + k + (if on { 1 } else { 0 })) % n
+        let px: f32 = p.x(xs[i], ys[i])
+        let py: f32 = p.y(xs[i], ys[i])
+        if (flags[i] & 1) != 0 {
+            if bent { out.curve(x, y, cx, cy, px, py) } else { out.line(x, y, px, py) }
+            x = px
+            y = py
+            bent = false
+        }
+        else {
+            if bent {
+                let mx: f32 = (cx + px) * 0.5
+                let my: f32 = (cy + py) * 0.5
+                out.curve(x, y, cx, cy, mx, my)
+                x = mx
+                y = my
+            }
+            cx = px
+            cy = py
+            bent = true
+        }
+    }
+    if bent { out.curve(x, y, cx, cy, ox, oy) } else { out.line(x, y, ox, oy) }
+}
+
+/// Draws a glyph made of others, each moved and perhaps stretched.
+priv fn Font.trace_parts(f: Font, start: u64, p: Place, mut out: bloodamp.canvas.Raster, depth: u64) {
+    let i: u64 = start
+    for _ in 0..64u64 {
+        if i + 6 > f.d.len() { return }
+        let flags: u64 = u16_at(f.d, i)
+        let g: u64 = u16_at(f.d, i + 2)
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        let moves: bool = (flags & 2) != 0
+        if (flags & 1) != 0 { if moves { dx = i16_at(f.d, i + 4); dy = i16_at(f.d, i + 6) }; i += 8 }
+        else { if moves { dx = f.d[i + 4].to_i8().to_f32(); dy = f.d[i + 5].to_i8().to_f32() }; i += 6 }
+        let a: f32 = 1.0
+        let b: f32 = 0.0
+        let c: f32 = 0.0
+        let d: f32 = 1.0
+        if (flags & 8) != 0 { a = i16_at(f.d, i) / 16384.0; d = a; i += 2 }
+        else if (flags & 0x40) != 0 { a = i16_at(f.d, i) / 16384.0; d = i16_at(f.d, i + 2) / 16384.0; i += 4 }
+        else if (flags & 0x80) != 0 {
+            a = i16_at(f.d, i) / 16384.0
+            b = i16_at(f.d, i + 2) / 16384.0
+            c = i16_at(f.d, i + 4) / 16384.0
+            d = i16_at(f.d, i + 6) / 16384.0
+            i += 8
+        }
+        let q: Place = Place {
+            a: p.a * a + p.c * b, b: p.b * a + p.d * b,
+            c: p.a * c + p.c * d, d: p.b * c + p.d * d,
+            e: p.x(dx, dy), f: p.y(dx, dy),
+        }
+        f.trace(g, q, mut out, depth + 1)
+        if (flags & 0x20) == 0 { return }
+    }
+}
+
+/// A drawn letter: its cover, and where that goes from the pen's place on the line.
+pub struct Picture {
+    pub mask: Vec<u8> = [],
+    pub w: u64 = 0,
+    pub x: i64 = 0,
+    pub y: i64 = 0,
+    pub advance: f32 = 0.0,
+}
+
+pub fn Font.draw(f: Font, g: u64, size: f32) -> Picture {
+    let k: f32 = size / f.units
+    let advance: f32 = f.advance(g, size)
+    let at: u64 = f.outline_at(g)
+    if at == 0 { return Picture { advance } }
+    let left: f32 = std.f32.floor(i16_at(f.d, at + 2) * k) - 1.0
+    let top: f32 = std.f32.floor(- i16_at(f.d, at + 8) * k) - 1.0
+    let right: f32 = std.f32.ceil(i16_at(f.d, at + 6) * k) + 1.0
+    let bottom: f32 = std.f32.ceil(- i16_at(f.d, at + 4) * k) + 1.0
+    if right <= left || bottom <= top || right - left > 2048.0 || bottom - top > 2048.0 { return Picture { advance } }
+    let r: bloodamp.canvas.Raster = bloodamp.canvas.raster((right - left).to_u64(), (bottom - top).to_u64())
+    f.trace(g, Place { a: k, b: 0.0, c: 0.0, d: - k, e: - left, f: - top }, mut r, 0)
+    Picture { mask: r.cover(), w: r.w, x: left.to_i64(), y: top.to_i64(), advance }
+}
+
+/// The fonts in use, best first, and the letters drawn so far.
+pub struct Type {
+    priv fonts: Vec<Font> = [],
+    /// Fonts not opened yet, for characters the open ones lack.
+    priv spare: Vec<str> = [],
+    priv drawn: Map<u64, Picture> = Map.new(),
+}
+
+/// No fonts: nothing can be written with it.
+pub fn empty() -> Type { Type {} }
+
+/// The families that suit a window best, in order, then those that know the most characters.
+priv const GOOD: [str; 9] = ["adwaitasans-regular", "inter", "notosans[wght]", "notosans-regular", "dejavusans", "ubuntu-r", "liberationsans-regular", "roboto-regular", "freesans"]
+priv const BROAD: [str; 5] = ["droidsansfallback", "notosanscjk", "unifont", "arialunicode", "wqy"]
+
+priv fn rank(name: str) -> u64 {
+    let n: str = std.text.ascii_lower_str(name)
+    let stem: str = if n.ends_with(".ttf") || n.ends_with(".ttc") { n[..n.len() - 4].clone() } else { return 1000 }
+    for i in 0..GOOD.len() { if stem == GOOD[i] { return i } }
+    for i in 0..BROAD.len() { if stem.starts_with(BROAD[i]) { return 20 + i } }
+    if stem.contains("mono") || stem.contains("italic") || stem.contains("bold") || stem.contains("oblique") { 60 } else { 50 }
+}
+
+priv fn find(dir: str, depth: u64, mut out: Vec<(u64, str)>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path: str = std.path.join(dir, e.name)
+        if e.kind is .Dir { if depth < 6 { find(path, depth + 1, mut out) } }
+        else { let r: u64 = rank(e.name); if r < 1000 && out.len() < 5000 { out.push((r, path)) } }
+    }
+}
+
+/// Opens the best font on the system. Nothing if there's none it can read.
+pub fn load() -> Option<Type> needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let found: Vec<(u64, str)> = []
+    for dir in ["/usr/share/fonts", "/usr/local/share/fonts", "$home/.local/share/fonts", "$home/.fonts"] { find(dir, 0, mut found) }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let t: Type = Type {}
+    // The last is taken first.
+    for i in 0..found.len() { t.spare.push(found[found.len() - 1 - i].1.clone()) }
+    while t.fonts.is_empty() { if !t.open_spare() { return .None } }
+    // A few more for other alphabets. Reading them all could take longer than the sound can wait.
+    for _ in 0..3u64 { let _ = t.open_spare() }
+    t.spare.clear()
+    .Some(t)
+}
+
+/// Opens the next font, if it's one. False when there are none left.
+priv fn Type.open_spare(mut t: Type) -> bool needs { std.sys.Fs } {
+    let path: str = t.spare.pop() ?? ""
+    if path.is_empty() { return false }
+    let size: u64 = try { std.sys.Fs.stat(path)?.len } catch { _ => 0 }
+    if size == 0 || size > 32_000_000 { return true }
+    let got: Option<Font> = open(std.sys.Fs.read(path) ?? [])
+    let .Some(f) = got else { return true }
+    t.fonts.push(f)
+    true
+}
+
+/// Which font has a character, and as which glyph.
+priv fn Type.look_up(t: Type, c: u32) -> (u64, u64) {
+    for i in 0..t.fonts.len() { let g: u64 = t.fonts[i].glyph(c); if g > 0 { return (i, g) } }
+    (0, 0)
+}
+
+/// Marks that show nothing by themselves, and would only leave a box.
+priv fn silent(c: u32) -> bool { c < 32 || (c >= 0x200b && c <= 0x200f) || c == 0xfe0e || c == 0xfe0f || c == 0xfeff }
+
+pub fn Type.width(t: Type, text: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in text.chars() { if !silent(c) { let (f, g) = t.look_up(c); w += t.fonts[f].advance(g, size) } }
+    w
+}
+
+/// `text`, cut short with "…" if it's wider than `room`.
+pub fn Type.fit(t: Type, text: str, size: f32, room: f32) -> str {
+    if t.width(text, size) <= room { return text.clone() }
+    let left: f32 = room - t.width("…", size)
+    let out: str = ""
+    let w: f32 = 0.0
+    for c in text.chars() {
+        let (f, g) = t.look_up(c)
+        w += if silent(c) { 0.0 } else { t.fonts[f].advance(g, size) }
+        if w > left { break }
+        push_char(mut out, c)
+    }
+    "${out.trim()}…"
+}
+
+priv fn push_char(mut s: str, c: u32) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = b.push_scalar(c)
+    s.push(b.to_str() ?? "")
+}
+
+/// Writes `text` with its line at `y`. Answers where the next letter would go.
+pub fn Type.write(mut t: Type, mut c: bloodamp.canvas.Canvas, text: str, x: f32, y: f32, size: f32, color: u32) -> f32 {
+    let pen: f32 = x
+    for ch in text.chars() { if !silent(ch) { pen += t.letter(mut c, ch, pen, y, size, color) } }
+    pen
+}
+
+/// Writes digits that all take the same room, so a clock doesn't shiver.
+pub fn Type.write_even(mut t: Type, mut c: bloodamp.canvas.Canvas, text: str, x: f32, y: f32, size: f32, color: u32) -> f32 {
+    let (f, g) = t.look_up('0')
+    let room: f32 = t.fonts[f].advance(g, size)
+    let pen: f32 = x
+    for ch in text.chars() {
+        let own: f32 = t.width(char_str(ch), size)
+        if ch >= '0' && ch <= '9' { let _ = t.letter(mut c, ch, pen + (room - own) * 0.5, y, size, color); pen += room }
+        else { pen += t.letter(mut c, ch, pen, y, size, color) }
+    }
+    pen
+}
+
+/// How wide `write_even` writes.
+pub fn Type.width_even(t: Type, text: str, size: f32) -> f32 {
+    let room: f32 = t.width("0", size)
+    let w: f32 = 0.0
+    for ch in text.chars() { w += if ch >= '0' && ch <= '9' { room } else { t.width(char_str(ch), size) } }
+    w
+}
+
+priv fn char_str(c: u32) -> str { let s: str = ""; push_char(mut s, c); s }
+
+/// Draws one letter and answers how far to move on.
+priv fn Type.letter(mut t: Type, mut c: bloodamp.canvas.Canvas, ch: u32, x: f32, y: f32, size: f32, color: u32) -> f32 {
+    let (f, g) = t.look_up(ch)
+    let key: u64 = (f << 48) | (g << 24) | (size * 16.0).to_u64()
+    if t.drawn.len() > 4000 { t.drawn = Map.new() }
+    if !t.drawn.contains(key) { let p: Picture = t.fonts[f].draw(g, size); t.drawn.insert(key, p) }
+    let .Some(p) = t.drawn.get_view(key) else { return 0.0 }
+    c.stamp(p.mask, p.w, std.f32.round(x).to_i64() + p.x, std.f32.round(y).to_i64() + p.y, color)
+    p.advance
+}

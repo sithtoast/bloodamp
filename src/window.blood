@@ -1,0 +1,453 @@
+/// The window: what's playing, its spectrum, the controls and the list of songs.
+namespace bloodamp.window
+
+priv const WIDTH: u64 = 480
+priv const HEIGHT: u64 = 560
+priv const LEAST_WIDTH: u64 = 390
+priv const LEAST_HEIGHT: u64 = 320
+
+priv const GROUND: u32 = 0x151011
+priv const PANEL: u32 = 0x1e1718
+priv const LIFT: u32 = 0x2b2122
+priv const TRACK: u32 = 0x3d3031
+priv const BLOOD: u32 = 0xd92638
+priv const DARK_BLOOD: u32 = 0x7a1320
+priv const BRIGHT: u32 = 0xff7a5c
+priv const TEXT: u32 = 0xf4ebe8
+priv const DIM: u32 = 0xa8999a
+priv const FAINT: u32 = 0x857577
+
+/// A song in the list.
+pub struct Row {
+    pub name: str,
+    pub long: str = "",
+    pub bad: bool = false,
+}
+
+/// What there is to show besides the list.
+pub struct View {
+    pub title: str = "",
+    pub detail: str = "",
+    pub song: u64 = 0,
+    pub at_ms: u64 = 0,
+    pub long_ms: u64 = 0,
+    pub playing: bool = false,
+    pub volume: u32 = 0,
+}
+
+/// What the pointer can be on.
+@derive(Copy, Eq)
+priv enum Spot { Nothing, Previous, Play, Next, Seek, Volume, Scroll, Song { n: u64 } }
+
+pub linear struct Window {
+    priv x: bloodamp.x11.Display,
+    priv c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {},
+    /// What the display has, so only changes are sent.
+    priv sent: Vec<u32> = [],
+    priv text: bloodamp.font.Type = bloodamp.font.empty(),
+    /// All of the window has to be sent.
+    priv stale: bool = true,
+    priv seen: bool = true,
+    priv over: Spot = .Nothing,
+    priv held: Spot = .Nothing,
+    /// While a slider is held: where it is, 0 to 1. For the list: where in its handle the pointer is.
+    priv at: f32 = 0.0,
+    /// How far the list is scrolled, in dots.
+    priv scroll: f32 = 0.0,
+    /// The song the list last moved to show.
+    priv followed: Option<u64> = .None,
+    priv named: str = "",
+    /// Something to draw besides the passing of time.
+    priv changed: bool = true,
+    pub rows: Vec<Row> = [],
+}
+
+/// No window: everything it's asked to do does nothing.
+pub fn none() -> Window { Window { x: bloodamp.x11.none() } }
+
+pub fn open() -> Window needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
+    let .Some(text) = bloodamp.font.load() else { fail bloodamp.x11.Error { why: "There's no TrueType font on this system to write with. Any common one will do, such as DejaVu Sans." } }
+    let x: bloodamp.x11.Display = bloodamp.x11.open("Bloodamp", WIDTH, HEIGHT, LEAST_WIDTH, LEAST_HEIGHT, icon())?
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(x.dots(WIDTH), x.dots(HEIGHT))
+    Window { x, c, text }
+}
+
+pub fn Window.close(move w: Window) needs { std.sys.Net } {
+    let Window { x, .. } = move w
+    x.close()
+}
+
+pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
+pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
+pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
+pub fn Window.send(mut w: Window) needs { std.sys.Net } { w.x.send() }
+pub fn Window.lost(w: Window) -> Option<str> { w.x.lost.clone() }
+/// Whether anyone could see it.
+pub fn Window.seen(w: Window) -> bool { w.seen }
+/// Whether something other than the passing of time calls for drawing.
+pub fn Window.changed(w: Window) -> bool { w.changed || w.stale }
+
+/// Its picture for task bars: four bars on red, with its size in front.
+priv fn icon() -> Vec<u32> {
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(64, 64)
+    c.round(2.0, 2.0, 60.0, 60.0, 14.0, 0xffffff)
+    let shape: Vec<u32> = c.px.clone()
+    c.fill(0, 0, 64, 64, 0xa81a2a)
+    let tall: [f32; 4] = [22.0, 38.0, 30.0, 14.0]
+    for i in 0..4u64 { c.round(12.0 + i.to_f32() * 11.0, 51.0 - tall[i], 7.0, tall[i], 2.0, 0xfff1ec) }
+    let out: Vec<u32> = [64, 64]
+    for i in 0..c.px.len() { out.push(((shape[i] & 255) << 24) | c.px[i]) }
+    out
+}
+
+/// Where things are, in dots.
+@derive(Copy)
+priv struct Layout {
+    u: f32, w: f32, h: f32,
+    left: f32, right: f32,
+    graph: f32, graph_h: f32,
+    time: f32, seek_l: f32, seek_r: f32,
+    controls: f32, middle: f32,
+    volume_l: f32, volume_r: f32,
+    list: f32, row: f32,
+}
+
+priv fn Window.layout(w: Window) -> Layout {
+    let u: f32 = w.x.scale
+    let wide: f32 = w.c.w.to_f32()
+    let high: f32 = w.c.h.to_f32()
+    // The spectrum takes some of what a tall window has to spare.
+    let graph_h: f32 = std.f32.clamp(high * 0.27, 80.0 * u, 260.0 * u)
+    let graph: f32 = 66.0 * u
+    let time: f32 = graph + graph_h + 20.0 * u
+    let controls: f32 = time + 40.0 * u
+    let right: f32 = wide - 16.0 * u
+    Layout {
+        u, w: wide, h: high, left: 16.0 * u, right, graph, graph_h, time,
+        seek_l: 66.0 * u, seek_r: wide - 66.0 * u, controls, middle: wide * 0.5,
+        volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: controls + 34.0 * u, row: 28.0 * u,
+    }
+}
+
+/// How far the list can scroll.
+priv fn Window.most(w: Window, l: Layout) -> f32 { std.f32.max(w.rows.len().to_f32() * l.row + 8.0 * l.u - (l.h - l.list), 0.0) }
+
+/// The top and height of the list's handle, if it has one.
+priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
+    let most: f32 = w.most(l)
+    let room: f32 = l.h - l.list
+    if most <= 0.0 || room <= 0.0 { return .None }
+    let tall: f32 = std.f32.max(room * room / (room + most), 24.0 * l.u)
+    .Some((l.list + (room - tall) * std.f32.min(w.scroll / most, 1.0), tall))
+}
+
+priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
+    let l: Layout = w.layout()
+    let x: f32 = px.to_f32()
+    let y: f32 = py.to_f32()
+    let u: f32 = l.u
+    if y >= l.list {
+        if x >= l.w - 12.0 * u && w.handle(l).is_some() { return .Scroll }
+        let n: u64 = std.f32.max((y - l.list + w.scroll) / l.row, 0.0).to_u64()
+        return if n < w.rows.len() && x >= 8.0 * u && x < l.w - 12.0 * u { .Song { n } } else { .Nothing }
+    }
+    if (y - l.time).abs() <= 10.0 * u { return if x >= l.seek_l - 6.0 * u && x <= l.seek_r + 6.0 * u { .Seek } else { .Nothing } }
+    if (y - l.controls).abs() <= 22.0 * u {
+        let off: f32 = x - l.middle
+        if off.abs() <= 22.0 * u { return .Play }
+        if (off + 50.0 * u).abs() <= 20.0 * u { return .Previous }
+        if (off - 50.0 * u).abs() <= 20.0 * u { return .Next }
+        if x >= l.volume_l - 6.0 * u && x <= l.volume_r + 6.0 * u && (y - l.controls).abs() <= 12.0 * u { return .Volume }
+    }
+    .Nothing
+}
+
+/// How far along a slider the pointer is.
+priv fn along(x: i64, from: f32, to: f32) -> f32 { if to <= from { 0.0 } else { std.f32.clamp((x.to_f32() - from) / (to - from), 0.0, 1.0) } }
+
+/// What's been asked for since last time, with the keys and the mouse.
+pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs { std.sys.Net } {
+    let out: Vec<bloodamp.screen.Key> = []
+    for e in w.x.events() {
+        match e {
+            .Close => out.push(.Quit),
+            .Key { sym } => if key(sym) is .Some(k) { out.push(k) },
+            .Seen { on } => { w.seen = on; if on { w.stale = true } },
+            .Expose => w.stale = true,
+            .Size { w: wide, h: high } => if wide != w.c.w || high != w.c.h {
+                w.c.resize(std.num.clamp(wide, 1, 16000), std.num.clamp(high, 1, 16000))
+                w.stale = true
+            },
+            .Leave => if w.held == .Nothing { w.over = .Nothing; w.changed = true },
+            .Move { x, y } => w.move_to(x, y, mut out),
+            .Press { button, x, y } => match button {
+                1 => w.press(x, y, v, mut out),
+                4 | 5 => {
+                    let up: bool = button == 4
+                    if w.spot(x, y) == .Volume { out.push(if up { .Louder } else { .Softer }) }
+                    else { w.scroll += w.layout().row * (if up { -3.0 } else { 3.0 }); w.move_to(x, y, mut out) }
+                },
+                _ => (),
+            },
+            .Release { button, x, .. } => if button == 1 {
+                let held: Spot = w.held
+                w.held = .Nothing
+                w.changed = true
+                if held == .Seek && v.long_ms > 0 {
+                    let l: Layout = w.layout()
+                    out.push(.Seek { ms: (along(x, l.seek_l, l.seek_r).to_f64() * v.long_ms.to_f64()).to_u64() })
+                }
+            },
+        }
+    }
+    let most: f32 = w.most(w.layout())
+    w.scroll = std.f32.clamp(w.scroll, 0.0, most)
+    out
+}
+
+priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) {
+    let spot: Spot = w.spot(x, y)
+    w.changed = true
+    match spot {
+        .Previous => out.push(.Previous),
+        .Play => out.push(.Pause),
+        .Next => out.push(.Next),
+        .Song { n } => if !w.rows[n].bad { out.push(.Song { n }) },
+        .Seek => if v.long_ms > 0 { w.held = spot; w.move_to(x, y, mut out) },
+        .Volume => { w.held = spot; w.move_to(x, y, mut out) },
+        .Scroll => {
+            let l: Layout = w.layout()
+            let .Some(h) = w.handle(l) else { return }
+            let into: f32 = y.to_f32() - h.0
+            // Beside the handle, the handle comes to the pointer.
+            w.at = if into >= 0.0 && into <= h.1 { into } else { h.1 * 0.5 }
+            w.held = spot
+            w.move_to(x, y, mut out)
+        },
+        .Nothing => (),
+    }
+}
+
+priv fn Window.move_to(mut w: Window, x: i64, y: i64, mut out: Vec<bloodamp.screen.Key>) {
+    let l: Layout = w.layout()
+    match w.held {
+        .Seek => { w.at = along(x, l.seek_l, l.seek_r); w.changed = true },
+        .Volume => { w.at = along(x, l.volume_l, l.volume_r); w.changed = true; out.push(.Volume { percent: (w.at * 100.0 + 0.5).to_u32() }) },
+        .Scroll => {
+            let .Some(h) = w.handle(l) else { return }
+            let room: f32 = l.h - l.list - h.1
+            if room > 0.0 { w.scroll = std.f32.clamp((y.to_f32() - w.at - l.list) / room, 0.0, 1.0) * w.most(l) }
+            w.changed = true
+        },
+        _ => {
+            let most: f32 = w.most(l)
+            w.scroll = std.f32.clamp(w.scroll, 0.0, most)
+            let now: Spot = w.spot(x, y)
+            if now != w.over { w.over = now }
+            w.changed = true
+        },
+    }
+}
+
+priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
+    if sym == bloodamp.x11.UP { return .Some(.Louder) }
+    if sym == bloodamp.x11.DOWN { return .Some(.Softer) }
+    if sym == bloodamp.x11.LEFT { return .Some(.Back) }
+    if sym == bloodamp.x11.RIGHT { return .Some(.Forward) }
+    if sym == bloodamp.x11.HOME { return .Some(.Start) }
+    if sym < 32 || sym > 126 { return .None }
+    bloodamp.screen.letter(sym.to_u8())
+}
+
+/// Draws everything, and sends what's different from last time.
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum) {
+    if !w.x.is_open() { return }
+    let l: Layout = w.layout()
+    let name: str = if v.title.is_empty() { "Bloodamp" } else { "${v.title} – Bloodamp" }
+    if name != w.named { w.x.title(name); w.named = name }
+    if !(w.followed is .Some(n) && n == v.song) { w.followed = .Some(v.song); w.show_row(v.song, l) }
+    w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), GROUND)
+    w.draw_top(v, s, l)
+    w.draw_controls(v, l)
+    w.draw_list(v, l)
+    w.changed = false
+    w.flush()
+}
+
+/// Scrolls just far enough to show song `n`.
+priv fn Window.show_row(mut w: Window, n: u64, l: Layout) {
+    let top: f32 = n.to_f32() * l.row
+    let room: f32 = l.h - l.list - 8.0 * l.u
+    if top < w.scroll { w.scroll = top } else if top + l.row > w.scroll + room { w.scroll = top + l.row - room }
+    let most: f32 = w.most(l)
+    w.scroll = std.f32.clamp(w.scroll, 0.0, most)
+}
+
+priv fn Window.draw_top(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, l: Layout) {
+    let u: f32 = l.u
+    let room: f32 = l.right - l.left
+    let title: str = w.text.fit(v.title, 18.0 * u, room)
+    let _ = w.text.write(mut w.c, title, l.left, 32.0 * u, 18.0 * u, TEXT)
+    let detail: str = w.text.fit(v.detail, 12.0 * u, room)
+    let _ = w.text.write(mut w.c, detail, l.left, 52.0 * u, 12.0 * u, DIM)
+
+    w.c.round(l.left, l.graph, room, l.graph_h, 8.0 * u, PANEL)
+    let n: u64 = s.bars.len()
+    if n > 0 {
+        let (from, wide, step) = bars_at(l, n)
+        let top: f32 = l.graph + 12.0 * u
+        let bottom: f32 = l.graph + l.graph_h - 10.0 * u
+        let cap: i64 = std.num.max(std.f32.round(2.0 * u).to_i64(), 1)
+        for y in top.to_i64()..bottom.to_i64() {
+            // The colour goes with the height, so loud notes glow.
+            let up: f32 = (bottom - y.to_f32()) / (bottom - top)
+            let color: u32 = if up < 0.6 { bloodamp.canvas.mix(DARK_BLOOD, BLOOD, (up / 0.6 * 256.0).to_u32()) } else { bloodamp.canvas.mix(BLOOD, BRIGHT, std.f32.min((up - 0.6) / 0.4 * 256.0, 256.0).to_u32()) }
+            for i in 0..n { if s.bars[i] >= up { w.c.fill(from + i.to_i64() * step, y, wide, 1, color) } }
+        }
+        for i in 0..n {
+            let y: i64 = (bottom - (bottom - top) * s.marks[i]).to_i64() - cap
+            w.c.fill(from + i.to_i64() * step, y, wide, cap, if s.marks[i] > 0.0 { TEXT } else { TRACK })
+        }
+    }
+
+    let done: f32 = if w.held == .Seek { w.at } else if v.long_ms == 0 { 0.0 } else { std.f32.min((v.at_ms.to_f64() / v.long_ms.to_f64()).to_f32(), 1.0) }
+    let at: u64 = if w.held == .Seek { (w.at.to_f64() * v.long_ms.to_f64()).to_u64() } else { v.at_ms }
+    let base: f32 = l.time + 4.0 * u
+    let _ = w.text.write_even(mut w.c, bloodamp.screen.clock(at / 1000), l.left, base, 12.0 * u, TEXT)
+    if v.long_ms > 0 {
+        let long: str = bloodamp.screen.clock(v.long_ms / 1000)
+        let wide: f32 = w.text.width_even(long, 12.0 * u)
+        let _ = w.text.write_even(mut w.c, long, l.right - wide, base, 12.0 * u, DIM)
+    }
+    let lit: bool = w.held == .Seek || w.over == .Seek
+    w.slider(l.seek_l, l.seek_r, l.time, done, u, lit && v.long_ms > 0)
+}
+
+/// Where the first of `n` bars starts, how wide each is, and how far apart. Whole dots, so all look alike.
+priv fn bars_at(l: Layout, n: u64) -> (i64, i64, i64) {
+    let room: f32 = l.right - l.left - 20.0 * l.u
+    let step: i64 = std.num.max((room / n.to_f32()).to_i64(), 2)
+    let gap: i64 = std.num.max(std.f32.round(2.0 * l.u).to_i64(), 1)
+    let used: i64 = step * n.to_i64() - gap
+    (((l.left + l.right) * 0.5).to_i64() - used / 2, std.num.max(step - gap, 1), step)
+}
+
+/// How many bars suit the window's width.
+pub fn Window.bar_count(w: Window) -> u64 {
+    let l: Layout = w.layout()
+    std.num.clamp(((l.right - l.left - 20.0 * l.u) / (9.0 * l.u)).to_u64(), 8, 120)
+}
+
+priv fn Window.slider(mut w: Window, from: f32, to: f32, y: f32, at: f32, u: f32, lit: bool) {
+    let thick: f32 = 4.0 * u
+    w.c.round(from, y - thick * 0.5, to - from, thick, thick, TRACK)
+    let x: f32 = from + (to - from) * at
+    if at > 0.0 { w.c.round(from, y - thick * 0.5, std.f32.max(x - from, thick), thick, thick, BLOOD) }
+    let r: f32 = if lit { 7.0 * u } else { 5.0 * u }
+    w.c.round(x - r, y - r, r * 2.0, r * 2.0, r, TEXT)
+}
+
+priv fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
+    let u: f32 = l.u
+    let y: f32 = l.controls
+    let m: f32 = l.middle
+    if !w.rows.is_empty() { let _ = w.text.write(mut w.c, "${v.song + 1} of ${w.rows.len()}", l.left, y + 4.0 * u, 12.0 * u, DIM) }
+
+    let play: u32 = if w.over == .Play { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD }
+    w.c.round(m - 21.0 * u, y - 21.0 * u, 42.0 * u, 42.0 * u, 21.0 * u, play)
+    if v.playing {
+        w.c.round(m - 7.5 * u, y - 8.0 * u, 5.0 * u, 16.0 * u, 1.0 * u, 0xffffff)
+        w.c.round(m + 2.5 * u, y - 8.0 * u, 5.0 * u, 16.0 * u, 1.0 * u, 0xffffff)
+    }
+    else { w.c.polygon([(m - 5.5 * u, y - 9.0 * u), (m + 10.0 * u, y), (m - 5.5 * u, y + 9.0 * u)], 0xffffff) }
+
+    for side in [-1.0f32, 1.0] {
+        let x: f32 = m + side * 50.0 * u
+        let over: bool = w.over == (if side < 0.0 { Spot.Previous } else { Spot.Next })
+        if over { w.c.round(x - 17.0 * u, y - 17.0 * u, 34.0 * u, 34.0 * u, 17.0 * u, LIFT) }
+        let color: u32 = if over { TEXT } else { DIM }
+        w.c.polygon([(x - side * 6.0 * u, y - 7.0 * u), (x + side * 4.0 * u, y), (x - side * 6.0 * u, y + 7.0 * u)], color)
+        w.c.round(x + side * 5.5 * u - 1.25 * u, y - 7.0 * u, 2.5 * u, 14.0 * u, 1.0 * u, color)
+    }
+
+    // A loudspeaker, and how much it's turned up.
+    let x: f32 = l.volume_l - 26.0 * u
+    if x < m + 70.0 * u { w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, w.held == .Volume || w.over == .Volume); return }
+    w.c.polygon([(x, y - 3.0 * u), (x + 4.0 * u, y - 3.0 * u), (x + 9.0 * u, y - 7.5 * u), (x + 9.0 * u, y + 7.5 * u), (x + 4.0 * u, y + 3.0 * u), (x, y + 3.0 * u)], DIM)
+    if v.volume > 0 { w.c.round(x + 11.5 * u, y - 3.0 * u, 1.8 * u, 6.0 * u, 1.0 * u, DIM) }
+    if v.volume > 50 { w.c.round(x + 15.0 * u, y - 5.5 * u, 1.8 * u, 11.0 * u, 1.0 * u, DIM) }
+    let lit: bool = w.held == .Volume || w.over == .Volume
+    w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, lit)
+}
+
+priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
+    let u: f32 = l.u
+    let size: f32 = 13.0 * u
+    let count: u64 = w.rows.len()
+    let first: u64 = (w.scroll / l.row).to_u64()
+    // Numbers line up on the right, in room for the longest.
+    let numbers: f32 = l.left + std.f32.max(w.text.width_even("$count", 12.0 * u), 14.0 * u)
+    for i in first..count {
+        let y: f32 = l.list + i.to_f32() * l.row - w.scroll
+        if y >= l.h { break }
+        let current: bool = i == v.song
+        let bad: bool = w.rows[i].bad
+        let over: bool = w.over == Spot.Song { n: i } && !bad
+        if current || over { w.c.round(8.0 * u, y, l.w - 22.0 * u, l.row, 6.0 * u, if current { LIFT } else { PANEL }) }
+        let base: f32 = y + l.row * 0.5 + 4.5 * u
+        if over && !current {
+            let x: f32 = numbers - 9.0 * u
+            w.c.polygon([(x, base - 9.0 * u), (x + 8.0 * u, base - 4.5 * u), (x, base)], TEXT)
+        }
+        else {
+            let n: str = "${i + 1}"
+            let wide: f32 = w.text.width_even(n, 12.0 * u)
+            let _ = w.text.write_even(mut w.c, n, numbers - wide, base, 12.0 * u, if current { BRIGHT } else { FAINT })
+        }
+        let long: str = if bad { "can't be played" } else { w.rows[i].long.clone() }
+        let end: f32 = l.right - 2.0 * u - (if long.is_empty() { 0.0 } else { w.text.width_even(long, 12.0 * u) })
+        let _ = w.text.write_even(mut w.c, long, end, base, 12.0 * u, FAINT)
+        let from: f32 = numbers + 12.0 * u
+        let name: str = w.text.fit(w.rows[i].name, size, std.f32.max(end - from - 10.0 * u, 0.0))
+        let _ = w.text.write(mut w.c, name, from, base, size, if current { TEXT } else if bad { FAINT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+    }
+    // Rows can stick out over the top.
+    let edge: i64 = l.list.to_i64()
+    let bottom: i64 = (l.controls + 24.0 * u).to_i64()
+    if w.scroll > 0.0 { w.c.fill(0, bottom, w.c.w.to_i64(), edge - bottom, GROUND); w.c.fill(0, edge - 1, w.c.w.to_i64(), 1, LIFT) }
+    if w.handle(l) is .Some(h) {
+        let lit: bool = w.over == .Scroll || w.held == .Scroll
+        w.c.round(l.w - 9.0 * u, h.0 + 2.0 * u, 5.0 * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
+    }
+}
+
+/// Sends the rows that changed, from the first dot that did to the last.
+@overflow(wrap)
+priv fn Window.flush(mut w: Window) {
+    let wide: u64 = w.c.w
+    let all: bool = w.stale || w.sent.len() != w.c.px.len()
+    if all { w.sent = w.c.px.clone(); w.stale = false; w.x.put(w.c.px, wide, 0, 0, wide, w.c.h); return }
+    // Rows that follow each other go as one block.
+    let from: u64 = 0
+    let rows: u64 = 0
+    let l: u64 = wide
+    let r: u64 = 0
+    for y in 0..=w.c.h {
+        let a: u64 = 0
+        let b: u64 = 0
+        if y < w.c.h {
+            let o: u64 = y * wide
+            b = wide
+            while a < b && w.c.px[o + a] == w.sent[o + a] { a += 1 }
+            while b > a && w.c.px[o + b - 1] == w.sent[o + b - 1] { b -= 1 }
+            for i in o + a..o + b { w.sent[i] = w.c.px[i] }
+        }
+        if a < b {
+            if rows == 0 { from = y; l = a; r = b } else { l = std.num.min(l, a); r = std.num.max(r, b) }
+            rows += 1
+        }
+        else if rows > 0 { w.x.put(w.c.px, wide, l, from, r - l, rows); rows = 0 }
+    }
+}

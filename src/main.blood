@@ -1,4 +1,4 @@
-/// `bloodamp`: plays music files from a terminal.
+/// `bloodamp`: plays music files from a terminal, or in a window.
 namespace bloodamp
 
 @derive(cli.Command)
@@ -6,6 +6,7 @@ pub struct Cli {
     @cli.Command(positional: true, value_name: "FILE", help: "files and folders to play") files: Vec<str>,
     @cli.Command(last_wins: true, default: "100", value_name: "PERCENT", help: "how loud to start, 0 to 100") volume: u32,
     @cli.Command(last_wins: true, default: "0", value_name: "SECONDS", help: "how far into the first song to start") start: u64,
+    @cli.Command(help: "play in a window instead of the terminal") window: bool,
     @cli.Command(help: "show what the files are instead of playing them") info: bool,
     @cli.Command(last_wins: true, default: "", value_name: "OUT", help: "write one song to a WAV file instead of playing it") wav: str,
 }
@@ -98,8 +99,9 @@ pub fn main() -> u8 {
             }
             return failed
         }
-        try { if bloodamp.player.play(move songs, std.num.min(c.volume, 100), c.start)? > 0 { 1 } else { 0 } } catch {
+        try { if bloodamp.player.play(move songs, std.num.min(c.volume, 100), c.start, c.window)? > 0 { 1 } else { 0 } } catch {
             bloodamp.pulse.Error { why } => { std.sys.Stdio.eprintln("bloodamp: $why"); 1 },
+            bloodamp.x11.Error { why } => { std.sys.Stdio.eprintln("bloodamp: $why"); 1 },
         }
     }
 }

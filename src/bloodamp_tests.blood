@@ -94,3 +94,85 @@ test "a MOD that's cut off plays what there is" {
     while s.next(mut all) > 0 {}
     assert all.len() == 64 * 6 * 960 * 2
 }
+
+/// The bars for a tone, of which there are 48.
+priv fn bars_for(hz: f64, loud: f64, rate: u32, right: f64) -> Vec<f32> {
+    let s: bloodamp.spectrum.Spectrum = bloodamp.spectrum.empty()
+    s.start(rate)
+    let tone: Vec<f32> = []
+    for i in 0..rate.to_u64() {
+        let x: f64 = std.f64.sin(2.0 * std.f64.PI * hz * i.to_f64() / rate.to_f64()) * loud
+        tone.push(x.to_f32())
+        tone.push((x * right).to_f32())
+    }
+    s.push(tone, 2)
+    s.look(rate.to_u64() / 2, 48, 1.0, false)
+    s.bars.clone()
+}
+
+priv fn tallest(bars: [f32]) -> u64 {
+    let at: u64 = 0
+    for i in 0..bars.len() { if bars[i] > bars[at] { at = i } }
+    at
+}
+
+test "a tone lights the bar for its pitch" {
+    for hz in [100.0f64, 440.0, 1000.0, 5000.0, 12000.0] {
+        for rate in [44100u32, 48000, 96000] {
+            // 48 equal steps in pitch from 40 Hz to 16 kHz.
+            let want: f64 = std.f64.log2(hz / 40.0) / std.f64.log2(400.0) * 48.0
+            let got: f64 = tallest(bars_for(hz, 0.5, rate, 1.0)).to_f64() + 0.5
+            assert (got - want).abs() < 1.1
+        }
+    }
+}
+
+test "bars measure 60 dB, and hear both sides" {
+    let full: f32 = bars_for(1000.0, 0.25, 48000, 1.0)[tallest(bars_for(1000.0, 0.25, 48000, 1.0))]
+    let less: f32 = bars_for(1000.0, 0.025, 48000, 1.0)[tallest(bars_for(1000.0, 0.025, 48000, 1.0))]
+    // 20 dB is a third of the height.
+    assert (full - less - 0.3333).abs() < 0.01
+    // Opposite sides don't cancel out.
+    let against: f32 = bars_for(1000.0, 0.25, 48000, -1.0)[tallest(bars_for(1000.0, 0.25, 48000, -1.0))]
+    assert (full - against).abs() < 0.01
+}
+
+test "bars fall when it's quiet, and come to rest" {
+    let s: bloodamp.spectrum.Spectrum = bloodamp.spectrum.empty()
+    s.start(48000)
+    let tone: Vec<f32> = []
+    for i in 0..96000u64 { tone.push(std.f32.sin((i / 2).to_f32() * 0.1)) }
+    s.push(tone, 2)
+    s.look(24000, 40, 1.0, false)
+    assert !s.still()
+    for _ in 0..200u64 { s.look(24000, 40, 0.02, true) }
+    assert s.still()
+}
+
+test "shapes cover the pixels they should" {
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(8, 8)
+    c.polygon([(1.0f32, 1.0f32), (4.5, 1.0), (4.5, 3.0), (1.0, 3.0)], 0xffffff)
+    assert c.px[0] == 0 && c.px[8 + 1] == 0xffffff && c.px[8 + 3] == 0xffffff && c.px[3 * 8 + 1] == 0
+    let half: u32 = c.px[8 + 4] & 255
+    assert half > 120 && half < 136
+    // Off the edge is no trouble.
+    c.fill(-5, -5, 100, 7, 0x123456)
+    c.round(-3.0, 6.0, 30.0, 30.0, 5.0, 0xff0000)
+    c.stamp([255u8, 255, 255, 255], 2, -1, -1, 0x00ff00)
+    assert c.px[0] == 0x00ff00 && c.px[1] == 0x123456
+}
+
+test "displays are found by name" {
+    assert bloodamp.x11.number(":0")? == 0 && bloodamp.x11.number(":12.1")? == 12 && bloodamp.x11.number("unix:3")? == 3
+    let refused: bool = try { let _ = bloodamp.x11.number("far.example:0")?; false } catch { bloodamp.x11.Error { .. } => true }
+    assert refused
+    assert bloodamp.x11.density("a:\t1\nXft.dpi:\t144\n") == 1.5 && bloodamp.x11.density("") == 1.0 && bloodamp.x11.density("Xft.dpi: x") == 1.0
+}
+
+test "the right key opens the display" {
+    let list: [u8] = b"\x01\x00\x00\x02hm\x00\x010\x00\x12MIT-MAGIC-COOKIE-1\x00\x02no\x01\x00\x00\x02hm\x00\x017\x00\x12MIT-MAGIC-COOKIE-1\x00\x03yes\xff\xff\x00\x00\x00\x00\x00\x12MIT-MAGIC-COOKIE-1\x00\x03any"
+    assert bloodamp.x11.cookie(list, "7").eq(b"yes")
+    assert bloodamp.x11.cookie(list, "5").eq(b"any")
+    assert bloodamp.x11.cookie(list[..40], "7").is_empty()
+}

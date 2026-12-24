@@ -1,0 +1,430 @@
+/// One window on an X11 display, by speaking the X protocol over its Unix socket. No client library
+/// is involved. A Wayland desktop answers through Xwayland.
+///
+/// The program draws its own pixels and sends the ones that changed, so whatever can make a picture
+/// can use this, a video included.
+namespace bloodamp.x11
+
+pub struct Error { pub why: str }
+
+@derive(Copy, Eq)
+pub enum Event {
+    /// A key, by its X name: a letter's character, or one of the constants below.
+    Key { sym: u32 }
+    Press { button: u32, x: i64, y: i64 }
+    Release { button: u32, x: i64, y: i64 }
+    Move { x: i64, y: i64 }
+    Leave
+    Size { w: u64, h: u64 }
+    /// Part of the window has to be sent again.
+    Expose
+    Seen { on: bool }
+    Close
+}
+
+pub const HOME: u32 = 0xff50
+pub const LEFT: u32 = 0xff51
+pub const UP: u32 = 0xff52
+pub const RIGHT: u32 = 0xff53
+pub const DOWN: u32 = 0xff54
+
+priv const EVENTS: u32 = 0x1 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x10000 | 0x20000
+/// The most pixel data in one request, under the limit every server has.
+priv const MOST: u64 = 200_000
+/// More than any answer needs.
+priv const MAX_ANSWER: u64 = 4_194_304
+priv const ATOM: u32 = 4
+priv const CARDINAL: u32 = 6
+priv const STRING: u32 = 31
+
+pub linear struct Display {
+    priv fd: Option<std.os.Fd> = .None,
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv sent: u64 = 0,
+    /// Requests made so far. Answers carry the low half of their request's number.
+    priv requests: u64 = 0,
+    priv ids: u32 = 0,
+    priv root: u32 = 0,
+    priv depth: u8 = 0,
+    priv window: u32 = 0,
+    priv gc: u32 = 0,
+    priv first_key: u64 = 0,
+    priv per_key: u64 = 0,
+    priv keys: Vec<u32> = [],
+    priv protocols: u32 = 0,
+    priv delete: u32 = 0,
+    priv name: u32 = 0,
+    priv utf8: u32 = 0,
+    priv events: Vec<Event> = [],
+    /// How many dots stand for one: 1, or more on a dense screen.
+    pub scale: f32 = 1.0,
+    pub lost: Option<str> = .None,
+}
+
+/// No window at all.
+pub fn none() -> Display { Display {} }
+pub fn Display.is_open(d: Display) -> bool { d.fd.is_some() }
+pub fn Display.raw_fd(d: Display) -> i32 { if d.fd is .Some(fd) { fd.borrow().raw_fd() } else { -1 } }
+pub fn Display.has_output(d: Display) -> bool { d.sent < d.tx.len() }
+
+/// ":0", "unix:0.0" or ":0.1", as a number. Other machines aren't supported.
+pub fn number(name: str) -> u64 fails { Error } {
+    let rest: str = if name.starts_with("unix:") { name[5..].clone() } else if name.starts_with(":") { name[1..].clone() } else { "" }
+    let end: u64 = rest.find(".") ?? rest.len()
+    try { std.num.parse_u64(rest[..end])? } catch { _ => fail Error { why: "DISPLAY is \"$name\", which doesn't name a display on this machine." } }
+}
+
+/// The key for display `n` out of an Xauthority file, or nothing.
+pub fn cookie(d: [u8], n: str) -> Vec<u8> {
+    let best: Vec<u8> = []
+    loop (at: u64 = 0) {
+        // A family, then four fields that each say how long they are: address, display, kind, key.
+        let spans: Vec<(u64, u64)> = []
+        let p: u64 = at + 2
+        for _ in 0..4u64 {
+            if p + 2 > d.len() { return best }
+            let len: u64 = std.bytes.load_u16_be(d, p).to_u64()
+            if p + 2 + len > d.len() { return best }
+            spans.push((p + 2, p + 2 + len))
+            p += 2 + len
+        }
+        let family: u16 = std.bytes.load_u16_be(d, at)
+        let ours: bool = spans[1].0 == spans[1].1 || d[spans[1].0..spans[1].1].eq(std.bytes.of_str(n))
+        if ours && (family == 256 || family == 65535) && d[spans[2].0..spans[2].1].eq(b"MIT-MAGIC-COOKIE-1") {
+            let key: Vec<u8> = d[spans[3].0..spans[3].1].to_vec()
+            // One for this machine beats one for any.
+            if family == 256 { return key }
+            best = key
+        }
+        continue(p)
+    }
+    best
+}
+
+priv fn pad(mut b: std.bytes.Bytes) { while b.len() % 4 != 0 { b.push_byte(0) } }
+
+/// Adds a request: its number, a byte that belongs to it, and the rest, filled up to whole words.
+priv fn Display.ask(mut d: Display, op: u8, extra: u8, body: [u8]) {
+    let words: u64 = (body.len() + 3) / 4 + 1
+    d.tx.push_byte(op)
+    d.tx.push_byte(extra)
+    d.tx.push_u16_le(words.to_u16())
+    d.tx.push_bytes(body)
+    for _ in body.len()..(words - 1) * 4 { d.tx.push_byte(0) }
+    d.requests += 1
+}
+
+/// Sends what the socket will take.
+pub fn Display.send(mut d: Display) needs { std.sys.Net } {
+    let failed: bool = false
+    if d.fd is .Some(fd) {
+        let at: u64 = d.sent
+        while at < d.tx.len() {
+            try { at += std.sys.Net.send_from(fd, d.tx, at)? } catch { e => { if !(e.kind is .WouldBlock) { failed = true }; break } }
+        }
+        d.sent = at
+    }
+    if failed { d.lost = .Some("The display closed the connection.") }
+    if d.sent == d.tx.len() { d.tx.clear(); d.sent = 0 }
+}
+
+/// Reads whatever has arrived.
+priv fn Display.read(mut d: Display) needs { std.sys.Net } {
+    let gone: bool = false
+    if d.fd is .Some(fd) {
+        loop {
+            try { if std.sys.Net.recv_upto(fd, mut d.rx, 65536)? == 0 { gone = true; break } } catch { e => { if !(e.kind is .WouldBlock) { gone = true }; break } }
+        }
+    }
+    if gone { d.lost = .Some("The display closed the connection.") }
+}
+
+/// Takes in what has arrived. Answers the answer to request number `want`, if it's among it.
+priv fn Display.take(mut d: Display, want: u64) -> Option<Vec<u8>> needs { std.sys.Net } {
+    d.read()
+    while d.rx.len() >= 32 {
+        let kind: u8 = d.rx.byte(0)
+        // Answers, and events of kind 35, say how much follows their first 32 bytes.
+        let more: u64 = if kind == 1 || kind & 127 == 35 { std.bytes.load_u32_le(d.rx, 4).to_u64() * 4 } else { 0 }
+        if more > MAX_ANSWER { d.lost = .Some("The display sent something unexpected."); return .None }
+        if d.rx.len() < 32 + more { return .None }
+        let p: Vec<u8> = d.rx.view_range(0, 32 + more).to_vec()
+        d.rx.consume(32 + more)
+        let same: bool = std.bytes.load_u16_le(p, 2).to_u64() == want & 65535
+        if kind <= 1 { if want > 0 && same { return .Some(p) } } else { d.act(p) }
+    }
+    .None
+}
+
+/// Waits up to five seconds for the answer to the last request.
+priv fn Display.answer(mut d: Display) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let until: u64 = std.sys.Clock.now() + 5_000_000_000
+    let want: u64 = d.requests
+    loop {
+        d.send()
+        if d.take(want) is .Some(p) {
+            if p[0] == 0 { fail Error { why: "The display refused (error ${p[1]})." } }
+            return p.clone()
+        }
+        if d.lost is .Some(why) { fail Error { why: why.clone() } }
+        if std.sys.Clock.now() > until { fail Error { why: "The display doesn't answer." } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+priv fn Display.act(mut d: Display, p: [u8]) {
+    let x: i64 = std.bytes.load_i16_le(p, 24).to_i64()
+    let y: i64 = std.bytes.load_i16_le(p, 26).to_i64()
+    match p[0] & 127 {
+        2 => {
+            // The second name is the one with Shift.
+            let shift: u64 = if (p[28] & 1) != 0 && d.per_key > 1 { 1 } else { 0 }
+            let code: u64 = p[1].to_u64()
+            let at: u64 = if code >= d.first_key { (code - d.first_key) * d.per_key } else { d.keys.len() }
+            if at + d.per_key <= d.keys.len() && d.per_key > 0 {
+                let sym: u32 = d.keys[at + shift]
+                // Ctrl and Alt make it somebody else's key.
+                if (p[28] & 12) == 0 { d.events.push(.Key { sym: if sym == 0 { d.keys[at] } else { sym } }) }
+            }
+        },
+        4 => d.events.push(.Press { button: p[1].to_u32(), x, y }),
+        5 => d.events.push(.Release { button: p[1].to_u32(), x, y }),
+        6 => {
+            // Only the last of several matters.
+            if !d.events.is_empty() && d.events[d.events.len() - 1] is .Move { .. } { let _ = d.events.pop() ?? Event.Leave }
+            d.events.push(.Move { x, y })
+        },
+        8 => d.events.push(.Leave),
+        12 => d.events.push(.Expose),
+        15 => d.events.push(.Seen { on: p[8] != 2 }),
+        18 => d.events.push(.Seen { on: false }),
+        19 => d.events.push(.Seen { on: true }),
+        22 => d.events.push(.Size { w: std.bytes.load_u16_le(p, 20).to_u64(), h: std.bytes.load_u16_le(p, 22).to_u64() }),
+        33 => if std.bytes.load_u32_le(p, 8) == d.protocols && std.bytes.load_u32_le(p, 12) == d.delete { d.events.push(.Close) },
+        _ => (),
+    }
+}
+
+/// What has happened since last time.
+pub fn Display.events(mut d: Display) -> Vec<Event> needs { std.sys.Net } {
+    let _ = d.take(0)
+    std.mem.replace(mut d.events, [])
+}
+
+priv fn Display.new_id(mut d: Display) -> u32 { d.ids += 1; d.ids }
+
+priv fn Display.atom(mut d: Display, name: str) -> u32 needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u16_le(name.len().to_u16())
+    b.push_u16_le(0)
+    b.push_str(name)
+    d.ask(16, 0, b)
+    std.bytes.load_u32_le(d.answer()?, 8)
+}
+
+/// Sets a property of the window. `size` is the bits in each of its items.
+priv fn Display.property(mut d: Display, name: u32, kind: u32, size: u8, data: [u8]) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20 + data.len())
+    b.push_u32_le(d.window)
+    b.push_u32_le(name)
+    b.push_u32_le(kind)
+    b.push_byte(size)
+    b.push_bytes(b"\x00\x00\x00")
+    b.push_u32_le((data.len() / (size.to_u64() / 8)).to_u32())
+    b.push_bytes(data)
+    d.ask(18, 0, b)
+}
+
+/// Opens a window `w` by `h`, in units that `scale` turns into dots.
+pub fn open(title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32]) -> Display needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { Error } {
+    let name: str = std.sys.Env.var("DISPLAY") ?? ""
+    if name.is_empty() { fail Error { why: "There's no display to open a window on: DISPLAY isn't set." } }
+    let n: u64 = number(name)?
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let list: Vec<u8> = std.sys.Fs.read(std.sys.Env.var_non_empty("XAUTHORITY") ?? "$home/.Xauthority") ?? []
+    let key: Vec<u8> = cookie(list, "$n")
+    let fd: std.os.Fd = try { std.sys.Unix.connect("/tmp/.X11-unix/X$n")? } catch { _ => fail Error { why: "Can't reach the display $name." } }
+    let d: Display = Display { fd: .Some(fd) }
+    try { d.begin(key, title, w, h, least_w, least_h, icon)? } catch { Error { why } => { d.close(); fail Error { why } } }
+    d
+}
+
+pub fn Display.close(move d: Display) needs { std.sys.Net } {
+    let Display { fd, .. } = move d
+    match move fd { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
+}
+
+priv fn Display.begin(mut d: Display, key: [u8], title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32]) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    if d.fd is .Some(fd) { try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => fail Error { why: "Can't set up the connection to the display." } } }
+    d.tx.push_bytes(b"l\x00\x0b\x00\x00\x00")
+    d.tx.push_u16_le(if key.is_empty() { 0 } else { 18 })
+    d.tx.push_u16_le(key.len().to_u16())
+    d.tx.push_u16_le(0)
+    if !key.is_empty() { d.tx.push_str("MIT-MAGIC-COOKIE-1"); pad(mut d.tx); d.tx.push_bytes(key); pad(mut d.tx) }
+    d.welcome()?
+    d.dense()?
+    let map: Vec<u8> = d.keyboard()?
+    for i in 0..(map.len() - 32) / 4 { d.keys.push(std.bytes.load_u32_le(map, 32 + i * 4)) }
+
+    let wide: u64 = d.dots(w)
+    let high: u64 = d.dots(h)
+    d.window = d.new_id()
+    d.gc = d.new_id()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(d.window)
+    b.push_u32_le(d.root)
+    b.push_u32_le(0)
+    b.push_u16_le(wide.to_u16())
+    b.push_u16_le(high.to_u16())
+    b.push_u16_le(0)
+    b.push_u16_le(1)
+    b.push_u32_le(0)
+    // No background, so resizing doesn't flash; its contents stay put; and the events it wants.
+    b.push_u32_le(0x10 | 0x800)
+    b.push_u32_le(1)
+    b.push_u32_le(EVENTS)
+    let depth: u8 = d.depth
+    d.ask(1, depth, b)
+    b.clear()
+    b.push_u32_le(d.gc)
+    b.push_u32_le(d.window)
+    b.push_u32_le(0)
+    d.ask(55, 0, b)
+
+    d.protocols = d.atom("WM_PROTOCOLS")?
+    d.delete = d.atom("WM_DELETE_WINDOW")?
+    d.name = d.atom("_NET_WM_NAME")?
+    d.utf8 = d.atom("UTF8_STRING")?
+    b.clear()
+    b.push_u32_le(d.delete)
+    let protocols: u32 = d.protocols
+    d.property(protocols, ATOM, 32, b)
+    d.property(67, STRING, 8, b"bloodamp\x00Bloodamp\x00")
+    // Which sizes suit it: these, and none under the least.
+    b.clear()
+    b.push_u32_le(0x8 | 0x10)
+    for v in [0u64, 0, wide, high, d.dots(least_w), d.dots(least_h)] { b.push_u32_le(v.to_u32()) }
+    for _ in 0..11u64 { b.push_u32_le(0) }
+    d.property(40, 41, 32, b)
+    let picture: u32 = d.atom("_NET_WM_ICON")?
+    b.clear()
+    for v in icon { b.push_u32_le(v) }
+    d.property(picture, CARDINAL, 32, b)
+    d.title(title)
+    b.clear()
+    b.push_u32_le(d.window)
+    d.ask(8, 0, b)
+    d.send()
+}
+
+pub fn Display.dots(d: Display, x: u64) -> u64 { (x.to_f32() * d.scale + 0.5).to_u64() }
+
+/// Reads the display's first words: who we are to it, and what its pixels look like.
+priv fn Display.welcome(mut d: Display) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let until: u64 = std.sys.Clock.now() + 5_000_000_000
+    while d.rx.len() < 8 || d.rx.len() < 8 + std.bytes.load_u16_le(d.rx, 6).to_u64() * 4 {
+        d.send()
+        d.read()
+        if d.lost.is_some() || std.sys.Clock.now() > until { fail Error { why: "The display doesn't answer." } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    let size: u64 = 8 + std.bytes.load_u16_le(d.rx, 6).to_u64() * 4
+    let p: Vec<u8> = d.rx.view_range(0, size).to_vec()
+    d.rx.consume(size)
+    if p[0] != 1 { fail Error { why: "The display refused access." } }
+    let odd: Error = Error { why: "The display sent something unexpected." }
+    if p.len() < 40 { fail odd }
+    d.ids = std.bytes.load_u32_le(p, 12)
+    let formats: u64 = 40 + (std.bytes.load_u16_le(p, 24).to_u64() + 3) / 4 * 4
+    let screen: u64 = formats + p[29].to_u64() * 8
+    if p.len() < screen + 40 { fail odd }
+    d.root = std.bytes.load_u32_le(p, screen)
+    d.depth = p[screen + 38]
+    d.first_key = p[34].to_u64()
+    let last: u64 = p[35].to_u64()
+    if last < d.first_key { fail odd }
+    d.per_key = last - d.first_key + 1
+    let fits: bool = p[30] == 0 && d.depth >= 24
+    for i in 0..p[29].to_u64() { if p[formats + i * 8] == d.depth && p[formats + i * 8 + 1] != 32 { fits = false } }
+    // The colours are where we put them if the screen's own visual has them there.
+    let visual: u32 = std.bytes.load_u32_le(p, screen + 32)
+    let found: bool = false
+    loop (at: u64 = screen + 40, left: u64 = p[screen + 39].to_u64()) {
+        if left == 0 || at + 8 > p.len() { break }
+        let n: u64 = std.bytes.load_u16_le(p, at + 2).to_u64()
+        for i in 0..n {
+            let v: u64 = at + 8 + i * 24
+            if v + 24 <= p.len() && std.bytes.load_u32_le(p, v) == visual && std.bytes.load_u32_le(p, v + 8) == 0xff0000 && std.bytes.load_u32_le(p, v + 16) == 0xff { found = true }
+        }
+        continue(at + 8 + n * 24, left - 1)
+    }
+    if !fits || !found { fail Error { why: "The display doesn't show 24-bit colour in the usual way, which Bloodamp needs." } }
+}
+
+/// Learns how dense the screen is, from the setting that desktops keep for it.
+priv fn Display.dense(mut d: Display) needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    // RESOURCE_MANAGER, of any kind, up to 64 KB of it.
+    for v in [d.root, 23, 0, 0, 16384] { b.push_u32_le(v) }
+    d.ask(20, 0, b)
+    let p: Vec<u8> = d.answer()?
+    let len: u64 = std.num.min(std.bytes.load_u32_le(p, 16).to_u64() * (p[1].to_u64() / 8), p.len() - 32)
+    d.scale = density(std.text.from_utf8_slice(p[32..32 + len]) ?? "")
+}
+
+/// The scale that a list of X resources asks for.
+pub fn density(list: str) -> f32 {
+    for l in list.lines() {
+        if !l.starts_with("Xft.dpi:") { continue }
+        let dpi: f64 = std.num.parse_f64(l[8..].trim()) ?? 96.0
+        return std.f32.clamp((dpi / 96.0).to_f32(), 1.0, 4.0)
+    }
+    1.0
+}
+
+/// Asks what every key is called.
+priv fn Display.keyboard(mut d: Display) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(d.first_key.to_u8())
+    b.push_byte(d.per_key.to_u8())
+    d.ask(101, 0, b)
+    let p: Vec<u8> = d.answer()?
+    d.per_key = p[1].to_u64()
+    p
+}
+
+/// Names the window.
+pub fn Display.title(mut d: Display, text: str) {
+    if d.fd.is_none() { return }
+    let name: u32 = d.name
+    let utf8: u32 = d.utf8
+    d.property(name, utf8, 8, std.bytes.of_str(text))
+    d.property(39, utf8, 8, std.bytes.of_str(text))
+}
+
+/// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB.
+@overflow(wrap)
+pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) {
+    if d.fd.is_none() || w == 0 || h == 0 || w * 4 > MOST { return }
+    let rows: u64 = MOST / (w * 4)
+    loop (from: u64 = 0) {
+        if from >= h { break }
+        let n: u64 = std.num.min(rows, h - from)
+        d.tx.push_byte(72)
+        d.tx.push_byte(2)
+        d.tx.push_u16_le((6 + w * n).to_u16())
+        d.tx.push_u32_le(d.window)
+        d.tx.push_u32_le(d.gc)
+        d.tx.push_u16_le(w.to_u16())
+        d.tx.push_u16_le(n.to_u16())
+        d.tx.push_u16_le(x.to_u16())
+        d.tx.push_u16_le((y + from).to_u16())
+        d.tx.push_byte(0)
+        d.tx.push_byte(d.depth)
+        d.tx.push_u16_le(0)
+        for r in y + from..y + from + n { for p in px[r * stride + x..r * stride + x + w] { d.tx.push_u32_le(p) } }
+        d.requests += 1
+        continue(from + n)
+    }
+}
