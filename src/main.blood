@@ -52,12 +52,12 @@ priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bloodamp.pcm
 }
 
 /// Says what went wrong, in a box if there's no console to say it on.
-priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api } {
+priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac.Api } {
     if !bloodamp.win.tell(why) { std.sys.Stdio.eprintln("bloodamp: $why") }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.0", std.os.args())? } catch { u => return cli.report(u) }
         let windowed: bool = c.window || std.os.target() is .Windows
         let songs: Vec<str> = []
@@ -78,7 +78,12 @@ pub fn main() -> u8 {
             }
             return failed
         }
-        try { if bloodamp.player.play(move songs, std.num.min(c.volume, 100), c.start, windowed)? > 0 { 1 } else { 0 } } catch {
+        let loud: u32 = std.num.min(c.volume, 100)
+        try {
+            let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, loud, c.start)? } }
+                else { bloodamp.player.play(move songs, loud, c.start, windowed)? }
+            if failed > 0 { 1 } else { 0 }
+        } catch {
             bloodamp.pulse.Error { why } => { complain(why); 1 },
             bloodamp.x11.Error { why } => { complain(why); 1 },
         }

@@ -119,8 +119,8 @@ pub linear struct Window {
 /// No window: everything it's asked to do does nothing.
 pub fn none() -> Window { Window { x: bloodamp.desk.none() } }
 
-/// `made` is a window that's there already, as Windows needs, or 0.
-pub fn open(made: u64) -> Window needs { bloodamp.win.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
+/// `made` is a window that's there already, as Windows and macOS need, or 0.
+pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
     let .Some(text) = bloodamp.font.load() else { fail bloodamp.x11.Error { why: "There's no TrueType font on this system to write with. Any common one will do, such as DejaVu Sans." } }
     let x: bloodamp.desk.Display = bloodamp.desk.open("Bloodamp", WIDTH, HEIGHT, LEAST_WIDTH, LEAST_HEIGHT, icon(), made)?
     let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
@@ -128,7 +128,7 @@ pub fn open(made: u64) -> Window needs { bloodamp.win.Api, std.sys.Env, std.sys.
     Window { x, c, text, home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "" }
 }
 
-pub fn Window.close(move w: Window) needs { std.sys.Net } {
+pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api } {
     let Window { x, .. } = move w
     x.close()
 }
@@ -136,7 +136,7 @@ pub fn Window.close(move w: Window) needs { std.sys.Net } {
 pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
 pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
-pub fn Window.send(mut w: Window) needs { std.sys.Net } { w.x.send() }
+pub fn Window.send(mut w: Window) needs { std.sys.Net, bloodamp.mac.Api } { w.x.send() }
 pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 /// Whether anyone could see it.
 pub fn Window.seen(w: Window) -> bool { w.seen }
@@ -163,7 +163,7 @@ pub fn Window.shows_controls(w: Window, now: u64) -> bool {
 pub fn Window.has_film(w: Window, s: Option<bloodamp.film.Shape>) -> bool { w.film == s }
 
 /// Says what film is on, if any. The first one gives the window its size.
-pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bloodamp.win.Api } {
+pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     if !w.x.is_open() { return }
     w.bare = false
     let was: bool = w.film.is_some()
@@ -182,7 +182,7 @@ pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bl
     w.x.resize(std.num.max((f.wide * k + 0.5).to_u64(), w.x.dots(LEAST_WIDTH)), std.num.max((f.high * k + 0.5).to_u64(), w.x.dots(LEAST_HEIGHT)))
 }
 
-priv fn Window.set_full(mut w: Window, on: bool) needs { bloodamp.win.Api } {
+priv fn Window.set_full(mut w: Window, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     w.full = on
     w.full_size = [0; 2]
     w.changed = true
@@ -291,7 +291,7 @@ priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
 priv fn along(x: i64, from: f32, to: f32) -> f32 { if to <= from { 0.0 } else { std.f32.clamp((x.to_f32() - from) / (to - from), 0.0, 1.0) } }
 
 /// What's been asked for since last time, with the keys and the mouse.
-pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs { bloodamp.win.Api, std.sys.Net, std.sys.Fs } {
+pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Net, std.sys.Fs } {
     let out: Vec<bloodamp.screen.Key> = []
     w.now = v.now
     for e in w.x.events() {
@@ -351,7 +351,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
     out
 }
 
-priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, std.sys.Fs } {
+priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
     w.changed = true
     match spot {
@@ -383,7 +383,7 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
 }
 
 /// Shows the list beside a film, or only the film.
-priv fn Window.show_list(mut w: Window, on: bool) needs { bloodamp.win.Api } {
+priv fn Window.show_list(mut w: Window, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     w.filled = !on
     w.over = .Nothing
     w.changed = true
@@ -432,7 +432,7 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 }
 
 /// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
-pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, std.tasks.Tasks } {
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, std.tasks.Tasks } {
     if !w.x.is_open() { return }
     w.playing = v.playing
     w.now = v.now
@@ -463,7 +463,7 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
 }
 
 /// A film's picture in all of the window, with the controls on it if they're wanted.
-priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, std.tasks.Tasks } {
+priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, std.tasks.Tasks } {
     let .Some(f) = w.film else { return }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
@@ -693,7 +693,7 @@ priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
 
 /// Sends the rows that changed, from the first dot that did to the last.
 @overflow(wrap)
-priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api } {
+priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     let wide: u64 = w.c.w
     let all: bool = w.stale || w.unsure || w.sent.len() != w.c.px.len()
     if all { w.sent = w.c.px.clone(); w.stale = false; w.unsure = false; w.x.put(w.c.px, wide, 0, 0, wide, w.c.h); return }

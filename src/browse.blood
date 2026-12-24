@@ -85,6 +85,7 @@ priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 pub fn absolute(path: str) -> str needs { std.sys.Fs } {
     if std.os.target() is .Windows { return std.path.resolve(path) ?? path }
     if std.path.is_abs(path) { return std.path.normalize(path) }
+    if std.os.target() is .MacOs { return std.path.resolve(path) ?? path }
     std.path.normalize(std.path.join(std.sys.Fs.read_link("/proc/self/cwd") ?? "/", path))
 }
 
@@ -101,8 +102,8 @@ pub fn last(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), pa
 pub fn places(home: str) -> Vec<Place> needs { std.sys.Fs } {
     let out: Vec<Place> = []
     if is_dir(home) { out.push(Place { name: "Home", path: home.clone() }) }
-    let windows: str = if std.os.target() is .Windows { "" } else { windows_home() }
-    for name in ["Videos", "Music", "Downloads"] {
+    let windows: str = if std.os.target() is .Linux { windows_home() } else { "" }
+    for name in [if std.os.target() is .MacOs { "Movies" } else { "Videos" }, "Music", "Downloads"] {
         for base in [home.clone(), windows.clone()] {
             let path: str = within(base, name)
             if !base.is_empty() && is_dir(path) { out.push(Place { name: name.clone(), path }); break }

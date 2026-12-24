@@ -1,0 +1,255 @@
+/// What Bloodamp uses of macOS itself. There's nothing between it and the system's own functions, and none
+/// of this is in the other programs: each function that calls one of these first leaves if it isn't on macOS.
+///
+/// Objects, classes and the names of what they can be asked are all plain numbers here. `objc_msgSend` is
+/// listed once for each shape of question.
+namespace bloodamp.mac
+
+@repr(C) @derive(Copy)
+pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+@repr(C) @derive(Copy)
+pub struct Rect { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+/// Sound in 32-bit floats, interleaved.
+@repr(C) @derive(Copy)
+pub struct Format {
+    pub rate: f64 = 0.0, pub kind: u32 = 0x6c70_636d, pub flags: u32 = 9, pub packet: u32 = 0, pub frames: u32 = 1,
+    pub frame: u32 = 0, pub channels: u32 = 0, pub bits: u32 = 32, pub rest: u32 = 0,
+}
+
+/// A place in a stream of sound. Only its frame is of use here.
+@repr(C) @derive(Copy)
+pub struct Place { pub at: f64 = 0.0, pub host: u64 = 0, pub speed: f64 = 0.0, pub word: u64 = 0, pub a: u64 = 0, pub b: u64 = 0, pub c: u64 = 0, pub flags: u32 = 0, pub rest: u32 = 0 }
+
+/// Which property of a sound device is asked for.
+@repr(C) @derive(Copy)
+pub struct Trait { pub what: u32 = 0, pub side: u32 = 0, pub part: u32 = 0 }
+
+pub shareable extern service Api {
+    /// Classes, and the names of methods.
+    @target(os: "macos")
+    fn class(name: std.ffi.CStr) -> u64 = "objc_getClass";
+    @target(os: "macos")
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
+    @target(os: "macos")
+    fn new_class(above: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair";
+    @target(os: "macos")
+    fn add_method(class: u64, sel: u64, act: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    @target(os: "macos")
+    fn add_field(class: u64, name: std.ffi.CStr, size: u64, align: u8, types: std.ffi.CStr) -> u8 = "class_addIvar";
+    @target(os: "macos")
+    fn finish_class(class: u64) = "objc_registerClassPair";
+    @target(os: "macos")
+    fn set_field(o: u64, name: std.ffi.CStr, v: u64) -> u64 = "object_setInstanceVariable";
+    @target(os: "macos")
+    fn get_field(o: u64, name: std.ffi.CStr, mut v: u64) -> u64 = "object_getInstanceVariable";
+    @target(os: "macos")
+    fn pool() -> u64 = "objc_autoreleasePoolPush";
+    @target(os: "macos")
+    fn end_pool(pool: u64) = "objc_autoreleasePoolPop";
+
+    @target(os: "macos")
+    fn ask(o: u64, sel: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn ask_f64(o: u64, sel: u64) -> f64 = "objc_msgSend";
+    @target(os: "macos")
+    fn ask_point(o: u64, sel: u64) -> Point = "objc_msgSend";
+    @target(os: "macos")
+    fn ask_rect(o: u64, sel: u64) -> Rect = "objc_msgSend";
+    @target(os: "macos")
+    fn tell(o: u64, sel: u64, a: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn tell_f64(o: u64, sel: u64, a: f64) = "objc_msgSend";
+    @target(os: "macos")
+    fn tell_point(o: u64, sel: u64, move a: Point) = "objc_msgSend";
+    @target(os: "macos")
+    fn tell_rect(o: u64, sel: u64, move a: Rect) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn tell_two(o: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn tell_three(o: u64, sel: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn frame_for(o: u64, sel: u64, move content: Rect) -> Rect = "objc_msgSend";
+    @target(os: "macos")
+    fn move_to(o: u64, sel: u64, move frame: Rect, show: u64, smoothly: u64) = "objc_msgSend";
+    @target(os: "macos")
+    fn new_window(o: u64, sel: u64, move content: Rect, style: u64, backing: u64, later: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn new_area(o: u64, sel: u64, move r: Rect, options: u64, owner: u64, info: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn new_image(o: u64, sel: u64, image: u64, move size: Point) -> u64 = "objc_msgSend";
+    @target(os: "macos")
+    fn new_event(o: u64, sel: u64, kind: u64, move at: Point, flags: u64, time: f64, window: u64, context: u64, sub: i16, a: i64, b: i64) -> u64 = "objc_msgSend";
+
+    /// What macOS calls when something happens in the window. All are in `bloodamp.cocoa`.
+    @target(os: "macos") @c_symbol("bloodamp_mac_event")
+    fn on_event() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @target(os: "macos") @c_symbol("bloodamp_mac_change")
+    fn on_change() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @target(os: "macos") @c_symbol("bloodamp_mac_close")
+    fn on_close() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @target(os: "macos") @c_symbol("bloodamp_mac_drag")
+    fn on_drag() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @target(os: "macos") @c_symbol("bloodamp_mac_drag_over")
+    fn on_drag_over() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @target(os: "macos") @c_symbol("bloodamp_mac_drop")
+    fn on_drop() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @target(os: "macos") @c_symbol("bloodamp_mac_yes")
+    fn on_yes() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @target(os: "macos") @c_symbol("bloodamp_mac_order")
+    fn on_order() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+
+    /// Two ends of a line between threads.
+    @target(os: "macos")
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 = "socketpair";
+    @target(os: "macos")
+    fn option(fd: i32, level: i32, name: i32, @ptr v: [i32], size: u32) -> i32 = "setsockopt";
+    @target(os: "macos")
+    fn control(fd: i32, what: i32, ...v: i32) -> i32 = "fcntl";
+    @target(os: "macos")
+    fn send(fd: i32, data: [u8], flags: i32) -> i64 = "send";
+    @target(os: "macos")
+    fn receive(fd: i32, mut data: [u8], flags: i32) -> i64 = "recv";
+    @target(os: "macos")
+    fn close(fd: i32) -> i32 = "close";
+
+    /// The name of the terminal that a descriptor is, or nothing.
+    @target(os: "macos")
+    fn terminal(fd: i32) -> Option<std.ffi.CStr> = "ttyname";
+
+    @target(os: "macos")
+    fn copy_in(to: u64, from: [u8]) -> u64 = "memcpy";
+    @target(os: "macos")
+    fn copy_dots(to: u64, @ptr from: [u32], size: u64) -> u64 = "memcpy";
+    @target(os: "macos")
+    fn copy_u64(mut to: u64, from: u64, size: u64) -> u64 = "memcpy";
+
+    /// Text, numbers and tables that the system's objects take.
+    @target(os: "macos")
+    fn text(allocator: u64, @ptr bytes: [u8], len: i64, encoding: u32, marked: u8) -> u64 = "CFStringCreateWithBytes";
+    @target(os: "macos")
+    fn text_len(s: u64) -> i64 = "CFStringGetLength";
+    @target(os: "macos")
+    fn text_out(s: u64, @ptr mut to: [u8], room: i64, encoding: u32) -> u8 = "CFStringGetCString";
+    @target(os: "macos")
+    fn number(allocator: u64, kind: i64, @ptr v: [i64]) -> u64 = "CFNumberCreate";
+    @target(os: "macos")
+    fn drop(o: u64) = "CFRelease";
+
+    /// Pictures in memory that the screen can show as they are.
+    @target(os: "macos")
+    fn surface(table: u64) -> u64 = "IOSurfaceCreate";
+    @target(os: "macos")
+    fn surface_lock(s: u64, options: u32, seed: u64) -> i32 = "IOSurfaceLock";
+    @target(os: "macos")
+    fn surface_unlock(s: u64, options: u32, seed: u64) -> i32 = "IOSurfaceUnlock";
+    @target(os: "macos")
+    fn surface_at(s: u64) -> u64 = "IOSurfaceGetBaseAddress";
+    @target(os: "macos")
+    fn surface_row(s: u64) -> u64 = "IOSurfaceGetBytesPerRow";
+    @target(os: "macos")
+    fn surface_busy(s: u64) -> u8 = "IOSurfaceIsInUse";
+    @target(os: "macos")
+    fn surface_set(s: u64, key: u64, v: u64) = "IOSurfaceSetValue";
+
+    @target(os: "macos")
+    fn colors(name: u64) -> u64 = "CGColorSpaceCreateWithName";
+    @target(os: "macos")
+    fn colors_out(space: u64) -> u64 = "CGColorSpaceCopyPropertyList";
+    @target(os: "macos")
+    fn color(space: u64, @ptr parts: [f64]) -> u64 = "CGColorCreate";
+    @target(os: "macos")
+    fn sheet(at: u64, w: u64, h: u64, bits: u64, row: u64, space: u64, info: u32) -> u64 = "CGBitmapContextCreate";
+    @target(os: "macos")
+    fn sheet_at(sheet: u64) -> u64 = "CGBitmapContextGetData";
+    @target(os: "macos")
+    fn sheet_image(sheet: u64) -> u64 = "CGBitmapContextCreateImage";
+
+    @target(os: "macos")
+    fn queue(f: Format, act: u64, data: u64, on: u64, mode: u64, flags: u32, mut queue: u64) -> i32 = "AudioQueueNewOutput";
+    @target(os: "macos")
+    fn queue_room(queue: u64, size: u32, mut block: u64) -> i32 = "AudioQueueAllocateBuffer";
+    @target(os: "macos")
+    fn queue_give(queue: u64, block: u64, n: u32, parts: u64) -> i32 = "AudioQueueEnqueueBuffer";
+    @target(os: "macos")
+    fn queue_start(queue: u64, at: u64) -> i32 = "AudioQueueStart";
+    @target(os: "macos")
+    fn queue_pause(queue: u64) -> i32 = "AudioQueuePause";
+    @target(os: "macos")
+    fn queue_flush(queue: u64) -> i32 = "AudioQueueFlush";
+    @target(os: "macos")
+    fn queue_end(queue: u64, now: u8) -> i32 = "AudioQueueDispose";
+    @target(os: "macos")
+    fn queue_place(queue: u64, line: u64, mut p: Place, cut: u64) -> i32 = "AudioQueueGetCurrentTime";
+    @target(os: "macos")
+    fn queue_set(queue: u64, what: u32, v: f32) -> i32 = "AudioQueueSetParameter";
+    @target(os: "macos")
+    fn queue_tell(queue: u64, what: u32, @ptr v: [u32], size: u32) -> i32 = "AudioQueueSetProperty";
+    @target(os: "macos")
+    fn device(object: u32, t: Trait, n: u32, more: u64, mut size: u32, @ptr mut v: [u32]) -> i32 = "AudioObjectGetPropertyData";
+    @target(os: "macos") @c_symbol("bloodamp_mac_played")
+    fn on_played() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+}
+
+/// UTF-8, as Core Foundation counts encodings.
+priv const UTF8: u32 = 0x0800_0100
+
+/// A new text object. Whoever asks for it has to `drop` it.
+pub fn text(s: str) -> u64 needs { Api } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let b: Vec<u8> = std.bytes.of_str(s)
+    Api.text(0, b, b.len().to_i64(), UTF8, 0)
+}
+
+/// What a text object says.
+pub fn read(s: u64) -> str needs { Api } {
+    if !(std.os.target() is .MacOs) { return "" }
+    if s == 0 { return "" }
+    let room: u64 = Api.text_len(s).to_u64() * 3 + 1
+    let b: Vec<u8> = std.Vec.filled(room, 0u8)
+    if Api.text_out(s, mut b, room.to_i64(), UTF8) == 0 { return "" }
+    let n: u64 = 0
+    while n < b.len() && b[n] != 0 { n += 1 }
+    std.text.from_utf8_slice(b[0..n]) ?? ""
+}
+
+/// Where to find the terminal that the keys come from. It can't be waited for under the name that's always the same.
+pub fn terminal() -> str needs { Api } {
+    if !(std.os.target() is .MacOs) { return "/dev/tty" }
+    if Api.terminal(0) is .Some(name) { name.to_str() ?? "/dev/tty" } else { "/dev/tty" }
+}
+
+/// The two ends of a line between threads: what's sent into the second comes out of the first.
+pub fn line() -> Option<[i32; 2]> needs { Api } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let fds: [i32; 2] = [-1; 2]
+    if Api.pair(1, 1, 0, mut fds) != 0 { return .None }
+    for fd in fds {
+        // More room than there's by default, no signal when the other end is gone, and no waiting. That goes for
+        // the line itself, since macOS doesn't heed it when it's asked for with what's sent.
+        for name in [0x1001i32, 0x1002] { let _ = Api.option(fd, 0xffff, name, [262_144i32], 4) }
+        let _ = Api.option(fd, 0xffff, 0x1022, [1i32], 4)
+        let _ = Api.control(fd, 4, 4)
+    }
+    .Some(fds)
+}
+
+/// Sends a few numbers down a line, without waiting.
+pub fn pass(fd: i32, v: [u64]) needs { Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for x in v { b.push_u64_le(x) }
+    let _ = Api.send(fd, b, 0)
+}
+
+/// Adds the numbers that have come down a line to `out`, without waiting for more.
+pub fn hear(fd: i32, mut out: Vec<u64>) needs { Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let b: [u8; 4096] = [0; 4096]
+    loop {
+        let n: i64 = Api.receive(fd, mut b, 0)
+        if n <= 0 { return }
+        for i in 0..n.to_u64() / 8 { out.push(std.bytes.load_u64_le(b, i * 8)) }
+    }
+}

@@ -1,6 +1,6 @@
 # Bloodamp
 
-A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project contains no C code. It runs on Linux and Windows.
+A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project contains no C code. It runs on Linux, Windows and macOS.
 
 It plays:
 
@@ -31,7 +31,7 @@ tools/build
 
 The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
 
-Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer.
+Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer, and the macOS one from Finder.
 
 A video fills the window, which takes on its size. The controls show while the mouse moves. In the terminal, only its sound is played.
 
@@ -55,9 +55,13 @@ Songs with the same sample rate and number of channels follow each other without
 
 Neither is signed, so Windows may warn before it runs a copy that was downloaded.
 
+## macOS
+
+`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. The green button gives any window a screen of its own, and `f` does so for a film.
+
 ## What it needs
 
-- Windows 10 (version 1703) or later, or Linux as follows
+- Windows 10 (version 1703) or later, macOS 15 or later on Apple silicon, or Linux as follows
 
 - Linux with PulseAudio, or PipeWire's version of it. WSL has this built in.
 - For the window: an X display, which Wayland desktops offer through Xwayland, and any common TrueType font
@@ -91,7 +95,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## Layout
 
-- `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on both systems. On Linux they use `pulse.blood` and `x11.blood`, and on Windows `wave.blood` and `glass.blood`. `win.blood` lists the functions of Windows that are called.
+- `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on all systems. On Linux they use `pulse.blood` and `x11.blood`, on Windows `wave.blood` and `glass.blood`, and on macOS `queue.blood` and `cocoa.blood`. `win.blood` and `mac.blood` list the functions of Windows and macOS that are called.
 - `src/wav.blood`, `flac.blood`, `mp3.blood`, `mp3_frame.blood`: the decoders. `song.blood` picks one, and `save.blood` writes what comes out to a file.
 - `src/ogg.blood`, `vorbis.blood`, `vorbis_setup.blood`, `vorbis_block.blood`: Ogg files and Vorbis
 - `src/opus.blood`: Opus packets, and `opus_file.blood` Ogg files with them. `opus_code.blood` reads the numbers. `opus_voice.blood` is the half for speech, with `opus_fill.blood` for what's missing and for getting to 48 kHz. `opus_music.blood` is the half for music, with `opus_share.blood` for how bits are shared out, `opus_bands.blood` for the shapes of bands and `opus_guess.blood` for what's missing. `opus_tables.blood` has the numbers.
@@ -114,7 +118,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
 
 ## Credits
 

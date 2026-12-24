@@ -18,12 +18,19 @@ pub linear struct Screen {
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) ?? () }
 
-pub fn open() -> Screen needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+pub fn open() -> Screen needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, bloodamp.mac.Api } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return Screen { tty: .None } }
-    let fd: std.os.Fd = try { std.sys.Fs.open("/dev/tty", .Read)? } catch { _ => return Screen { tty: .None } }
+    let fd: std.os.Fd = try { std.sys.Fs.open(bloodamp.mac.terminal(), .Read)? } catch { _ => return Screen { tty: .None } }
     let mode: std.sys.TtyMode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { std.sys.Fs.close_quiet(move fd); return Screen { tty: .None } } }
     say("\x1b[?25l")
     Screen { tty: .Some((fd, mode)) }
+}
+
+/// No terminal, for a player on a thread that can't have the real one.
+pub layer NoTty: std.sys.Tty {
+    fn winsize(_fd: std.os.Fd) -> std.sys.Winsize fails { std.sys.IoError } { fail std.sys.io(.NotFound, "terminal") }
+    fn raw_mode(_fd: std.os.Fd) -> std.sys.TtyMode fails { std.sys.IoError } { fail std.sys.io(.NotFound, "terminal") }
+    fn restore(_fd: std.os.Fd, _mode: std.sys.TtyMode) fails { std.sys.IoError } {}
 }
 
 /// Leaves the terminal alone, except to print lines on it.

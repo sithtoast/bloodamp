@@ -4,7 +4,7 @@ Package {
     version: "0.1.0"
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
-    // Functions of Windows itself, for the Windows version. The Linux one calls none.
+    // Functions of Windows and macOS themselves, for those versions. The Linux one calls none.
     ffi: Ffi {
         symbols: [
             "GetCurrentThreadId", "PostThreadMessageW", "PeekMessageW", "GetMessageW", "TranslateMessage",
@@ -20,7 +20,21 @@ Package {
             "DragQueryFileW", "DragFinish", "timeBeginPeriod", "waveOutOpen", "waveOutPrepareHeader",
             "waveOutUnprepareHeader", "waveOutWrite", "waveOutGetPosition", "waveOutSetVolume", "waveOutPause",
             "waveOutRestart", "waveOutReset", "waveOutClose", "bloodamp_window",
+            "objc_getClass", "sel_registerName", "objc_allocateClassPair", "class_addMethod", "class_addIvar",
+            "objc_registerClassPair", "object_setInstanceVariable", "object_getInstanceVariable",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_msgSend", "socketpair", "setsockopt", "fcntl", "send",
+            "recv", "close", "ttyname", "memcpy", "CFStringCreateWithBytes", "CFStringGetLength", "CFStringGetCString",
+            "CFNumberCreate", "CFRelease", "IOSurfaceCreate", "IOSurfaceLock", "IOSurfaceUnlock",
+            "IOSurfaceGetBaseAddress", "IOSurfaceGetBytesPerRow", "IOSurfaceIsInUse", "IOSurfaceSetValue",
+            "CGColorSpaceCreateWithName", "CGColorSpaceCopyPropertyList", "CGColorCreate", "CGBitmapContextCreate",
+            "CGBitmapContextGetData", "CGBitmapContextCreateImage", "AudioQueueNewOutput", "AudioQueueAllocateBuffer",
+            "AudioQueueEnqueueBuffer", "AudioQueueStart", "AudioQueuePause", "AudioQueueFlush", "AudioQueueDispose",
+            "AudioQueueGetCurrentTime", "AudioQueueSetParameter", "AudioQueueSetProperty",
+            "AudioObjectGetPropertyData", "bloodamp_mac_event", "bloodamp_mac_change", "bloodamp_mac_close",
+            "bloodamp_mac_drag", "bloodamp_mac_drag_over", "bloodamp_mac_drop", "bloodamp_mac_yes",
+            "bloodamp_mac_order", "bloodamp_mac_played",
         ]
+        macos: Link { frameworks: ["AppKit", "QuartzCore", "IOSurface", "CoreGraphics", "CoreFoundation", "AudioToolbox", "CoreAudio"], libs: ["objc"] }
         windows: Link { libs: ["user32", "gdi32", "winmm", "shell32", "dwmapi"] }
     }
 }
