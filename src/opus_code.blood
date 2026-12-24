@@ -1,0 +1,147 @@
+/// Reads what an Opus frame holds. From the front come choices, each taking the less room the likelier it was; from the
+/// back come plain bits.
+namespace bloodamp.opus
+
+priv struct Code {
+    data: Vec<u8> = [],
+    /// How many bytes belong to it, how many are read from the front, and how many from the back.
+    size: u64 = 0,
+    at: u64 = 0,
+    back: u64 = 0,
+    /// Bits from the back that are read but not used.
+    window: u64 = 0,
+    spare: u32 = 0,
+    total: i32 = 0,
+    range: u32 = 0,
+    value: u32 = 0,
+    last: u32 = 0,
+}
+
+/// Starts on a frame.
+@overflow(wrap)
+priv fn begin(mut c: Code, p: [u8]) {
+    c.data.clear()
+    c.data.push_bytes(p)
+    c.size = p.len()
+    c.at = 0
+    c.back = 0
+    c.window = 0
+    c.spare = 0
+    c.total = 9
+    c.range = 128
+    c.last = next_byte(mut c)
+    c.value = 127 - (c.last >> 1)
+    refill(mut c)
+}
+
+@inline(always)
+priv fn next_byte(mut c: Code) -> u32 {
+    if c.at >= c.size { return 0 }
+    c.at += 1
+    c.data[c.at - 1].to_u32()
+}
+
+@inline(always) @overflow(wrap)
+priv fn refill(mut c: Code) {
+    while c.range <= 0x80_0000 {
+        c.total += 8
+        c.range = c.range << 8
+        let was: u32 = c.last
+        c.last = next_byte(mut c)
+        c.value = ((c.value << 8) + (255 - ((was << 8 | c.last) >> 1 & 255))) & 0x7fff_ffff
+    }
+}
+
+/// How many bits are used, rounded up.
+@inline(always) @overflow(wrap)
+priv fn used(c: Code) -> i32 { c.total - 32 + c.range.leading_zeros().to_i32() }
+
+/// How many eighths of a bit are used, rounded up.
+@overflow(wrap)
+priv fn used_finely(c: Code) -> i32 {
+    let l: u32 = 32 - c.range.leading_zeros()
+    let r: u32 = c.range >> (l - 16)
+    for _ in 0..3u64 {
+        r = r * r >> 15
+        let b: u32 = r >> 16
+        l = l << 1 | b
+        r = r >> b
+    }
+    (c.total << 3) - l.to_i32()
+}
+
+/// Where in `whole` equal parts the next choice lies. `chosen` has to follow.
+@overflow(wrap)
+priv fn part(c: Code, whole: u32) -> u32 { whole - std.num.min(c.value / (c.range / whole) + 1, whole) }
+
+/// Goes past the choice from `low` up to `high`, of `whole`.
+@overflow(wrap)
+priv fn chosen(mut c: Code, low: u32, high: u32, whole: u32) {
+    let step: u32 = c.range / whole
+    let above: u32 = step * (whole - high)
+    c.value -= above
+    c.range = if low > 0 { step * (high - low) } else { c.range - above }
+    refill(mut c)
+}
+
+/// Something that's true once in 2 to the power `rare`.
+@overflow(wrap)
+priv fn seldom(mut c: Code, rare: u32) -> bool {
+    let s: u32 = c.range >> rare
+    let yes: bool = c.value < s
+    if yes { c.range = s } else { c.value -= s; c.range -= s }
+    refill(mut c)
+    yes
+}
+
+/// One of several choices, by how much of 2 to the power `bits` is left after each.
+@overflow(wrap)
+priv fn pick_of(mut c: Code, odds: [u8], bits: u32) -> u32 {
+    let step: u32 = c.range >> bits
+    let above: u32 = c.range
+    let below: u32 = 0
+    let n: u64 = 0
+    loop {
+        below = step * odds[n].to_u32()
+        if c.value >= below { break }
+        above = below
+        n += 1
+    }
+    c.value -= below
+    c.range = above - below
+    refill(mut c)
+    n.to_u32()
+}
+
+@inline(always)
+priv fn pick(mut c: Code, odds: [u8]) -> u32 { pick_of(mut c, odds, 8) }
+
+/// One of `whole` choices that are all as likely.
+@overflow(wrap)
+priv fn even(mut c: Code, whole: u32) -> u32 {
+    let top: u32 = whole - 1
+    let width: u32 = 32 - top.leading_zeros()
+    if width <= 8 {
+        let s: u32 = part(c, whole)
+        chosen(mut c, s, s + 1, whole)
+        return s
+    }
+    let few: u32 = (top >> (width - 8)) + 1
+    let s: u32 = part(c, few)
+    chosen(mut c, s, s + 1, few)
+    std.num.min(s << (width - 8) | plain(mut c, width - 8), top)
+}
+
+/// Bits from the back, up to 25.
+@overflow(wrap)
+priv fn plain(mut c: Code, bits: u32) -> u32 {
+    while c.spare < bits {
+        if c.back < c.size { c.back += 1; c.window = c.window | c.data[c.size - c.back].to_u64() << c.spare }
+        c.spare += 8
+    }
+    let x: u32 = (c.window & ((1u64 << bits) - 1)).to_u32()
+    c.window = c.window >> bits
+    c.spare -= bits
+    c.total += bits.to_i32()
+    x
+}

@@ -1,0 +1,227 @@
+/// Smooths the seams between squares, by how much they were changed there and how flat it is around them.
+namespace bloodamp.vp9
+
+@inline(always)
+priv fn dots(x: i16) -> simd<i16, 16> { std.simd.i16x16.splat(x) }
+@inline(always) @overflow(wrap)
+priv fn apart(a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.max(a, b) - std.simd.i16x16.min(a, b) }
+@inline(always)
+priv fn either(on: simd<bool, 16>, a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.select(on, a, b) }
+
+/// From when on something counts as a seam or as rough.
+@derive(Copy)
+priv struct Limits { inner: simd<i16, 16>, outer: simd<i16, 16>, high: simd<i16, 16>, flat: simd<i16, 16>, middle: simd<i16, 16>, up: simd<i16, 16> }
+
+@overflow(wrap)
+priv fn limits(level: i32, sharp: i32, deep: i32) -> Limits {
+    let inner: i32 = level >> (if sharp > 4 { 2 } else if sharp > 0 { 1 } else { 0 })
+    if sharp > 0 { inner = std.num.min(inner, 9 - sharp) }
+    inner = std.num.max(inner, 1)
+    let up: i32 = deep - 8
+    Limits {
+        inner: dots((inner << up).to_i16()), outer: dots((2 * (level + 2) + inner << up).to_i16()),
+        high: dots((level >> 4 << up).to_i16()), flat: dots((1i32 << up).to_i16()),
+        middle: dots((128i32 << up).to_i16()), up: dots((128i32 << up).to_i16() - 1),
+    }
+}
+
+/// Smooths 16 places next to each other. `x` has the eight dots before the seam and those after it; only the inner
+/// four of each if the widest way isn't allowed. Answers how many on each side can have changed.
+@inline(always) @overflow(wrap)
+priv fn seam(mut x: [simd<i16, 16>; 16], width: u64, l: Limits) -> u64 {
+    let (p3, p2, p1, p0) = (x[4], x[5], x[6], x[7])
+    let (q0, q1, q2, q3) = (x[8], x[9], x[10], x[11])
+    let near: simd<i16, 16> = std.simd.i16x16.max(apart(p1, p0), apart(q1, q0))
+    let far: simd<i16, 16> = std.simd.i16x16.max(std.simd.i16x16.max(apart(p3, p2), apart(p2, p1)), std.simd.i16x16.max(apart(q2, q1), apart(q3, q2)))
+    let step: simd<i16, 16> = apart(p0, q0)
+    let on: simd<bool, 16> = (std.simd.i16x16.max(near, far) <= l.inner) & ((step + step + (apart(p1, q1) >> dots(1))) <= l.outer)
+    if !std.simd.boolx16.any(on) { return 0 }
+
+    let even: simd<bool, 16> = on
+    if width > 0 {
+        let more: simd<i16, 16> = std.simd.i16x16.max(std.simd.i16x16.max(apart(p2, p0), apart(q2, q0)), std.simd.i16x16.max(apart(p3, p0), apart(q3, q0)))
+        even = on & (std.simd.i16x16.max(near, more) <= l.flat)
+    }
+    let any_even: bool = width > 0 && std.simd.boolx16.any(even)
+
+    // The least that can be done: one or two on each side.
+    let high: simd<bool, 16> = near > l.high
+    let (low, top) = (dots(0) - l.middle, l.up)
+    let (a, b, c, d) = (p1 - l.middle, p0 - l.middle, q0 - l.middle, q1 - l.middle)
+    let f: simd<i16, 16> = either(high, keep(a - d, low, top), dots(0))
+    let f: simd<i16, 16> = keep(f + (c - b) * dots(3), low, top)
+    let g: simd<i16, 16> = keep(f + dots(4), low, top) >> dots(3)
+    let h: simd<i16, 16> = keep(f + dots(3), low, top) >> dots(3)
+    let e: simd<i16, 16> = (g + dots(1)) >> dots(1)
+    let was: [simd<i16, 16>; 16] = x
+    x[8] = either(on, keep(c - g, low, top) + l.middle, q0)
+    x[7] = either(on, keep(b + h, low, top) + l.middle, p0)
+    let both: simd<bool, 16> = on & (!high)
+    x[9] = either(both, keep(d - e, low, top) + l.middle, q1)
+    x[6] = either(both, keep(a + e, low, top) + l.middle, p1)
+    if !any_even { return 2 }
+
+    // Where it's flat, three on each side are evened out.
+    let s: simd<i16, 16> = p3 + p3 + p3 + p2 + p2 + p1 + p0 + q0 + dots(4)
+    x[5] = either(even, s >> dots(3), x[5])
+    s = s - p3 - p2 + p1 + q1
+    x[6] = either(even, s >> dots(3), x[6])
+    s = s - p3 - p1 + p0 + q2
+    x[7] = either(even, s >> dots(3), x[7])
+    s = s - p3 - p0 + q0 + q3
+    x[8] = either(even, s >> dots(3), x[8])
+    s = s - p2 - q0 + q1 + q3
+    x[9] = either(even, s >> dots(3), x[9])
+    s = s - p1 - q1 + q2 + q3
+    x[10] = either(even, s >> dots(3), x[10])
+    if width < 2 { return 4 }
+
+    // And where it's flat for longer, seven.
+    let more: simd<i16, 16> = dots(0)
+    for i in 0..4u64 { more = std.simd.i16x16.max(more, std.simd.i16x16.max(apart(was[i], p0), apart(was[15 - i], q0))) }
+    let flat: simd<bool, 16> = even & (more <= l.flat)
+    if !std.simd.boolx16.any(flat) { return 4 }
+    let s: simd<i16, 16> = was[0] * dots(7) + was[1] + was[1] + was[2] + was[3] + p3 + p2 + p1 + p0 + q0 + dots(8)
+    for i in 1..15u64 {
+        // This can take all 16 bits, so what comes in at the top isn't a sign.
+        x[i] = either(flat, (s >> dots(4)) & dots(4095), x[i])
+        s = s - was[if i < 8 { 0 } else { i - 7 }] - was[i] + was[i + 1] + was[if i > 6 { 15 } else { i + 8 }]
+    }
+    8
+}
+@inline(always)
+priv fn keep(x: simd<i16, 16>, low: simd<i16, 16>, top: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.min(std.simd.i16x16.max(x, low), top) }
+
+/// A seam that goes across, `n` dots long.
+@overflow(wrap)
+priv fn seam_across(mut p: [i16], at: u64, stride: u64, n: u64, width: u64, l: Limits) {
+    let done: u64 = 0
+    while done < n {
+        let o: u64 = at + done
+        let x: [simd<i16, 16>; 16] = [dots(0); 16]
+        let reach: u64 = if width == 2 { 8 } else { 4 }
+        for i in 8 - reach..8 + reach { x[i & 15] = std.simd.i16x16.load_slice(p, o + i * stride - 8 * stride) }
+        let changed: u64 = seam(mut x, width, l)
+        let left: u64 = n - done
+        for i in 8 - changed..8 + changed {
+            let to: u64 = o + i * stride - 8 * stride
+            if left >= 16 { std.simd.i16x16.store_slice(x[i & 15], mut p, to) }
+            else { let v: [i16; 16] = x[i & 15].to_array(); for k in 0..left { p[to + k] = v[k & 15] } }
+        }
+        done += 16
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn two(a: [i16], at: u64, to: u64) -> simd<i16, 16> {
+    let p: [i16; 8] = std.simd.i16x8.load_slice(a, at).to_array()
+    let q: [i16; 8] = std.simd.i16x8.load_slice(a, to).to_array()
+    std.simd.i16x16.from_array([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]])
+}
+@inline(always)
+priv fn woven(a: simd<i16, 16>, b: simd<i16, 16>, high: bool) -> simd<i16, 16> {
+    let p: [i16; 16] = a.to_array()
+    let q: [i16; 16] = b.to_array()
+    if high { std.simd.i16x16.from_array([p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7], p[12], q[12], p[13], q[13], p[14], q[14], p[15], q[15]]) }
+    else { std.simd.i16x16.from_array([p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3], p[8], q[8], p[9], q[9], p[10], q[10], p[11], q[11]]) }
+}
+/// Rows for columns, twice for 8 by 8 next to each other.
+@inline(always)
+priv fn overturn(x: [simd<i16, 16>; 8]) -> [simd<i16, 16>; 8] {
+    let a: [simd<i16, 16>; 8] = [woven(x[0], x[4], false), woven(x[0], x[4], true), woven(x[1], x[5], false), woven(x[1], x[5], true), woven(x[2], x[6], false), woven(x[2], x[6], true), woven(x[3], x[7], false), woven(x[3], x[7], true)]
+    let b: [simd<i16, 16>; 8] = [woven(a[0], a[4], false), woven(a[0], a[4], true), woven(a[1], a[5], false), woven(a[1], a[5], true), woven(a[2], a[6], false), woven(a[2], a[6], true), woven(a[3], a[7], false), woven(a[3], a[7], true)]
+    [woven(b[0], b[4], false), woven(b[0], b[4], true), woven(b[1], b[5], false), woven(b[1], b[5], true), woven(b[2], b[6], false), woven(b[2], b[6], true), woven(b[3], b[7], false), woven(b[3], b[7], true)]
+}
+
+/// A seam that goes down.
+@overflow(wrap)
+priv fn seam_down(mut p: [i16], at: u64, stride: u64, n: u64, width: u64, l: Limits) {
+    let done: u64 = 0
+    while done < n {
+        let o: u64 = at + done * stride
+        let left: u64 = n - done
+        // If there are only eight rows or fewer, they're done twice.
+        let next: u64 = if left > 8 { 8 * stride } else { 0 }
+        let rows: u64 = std.num.min(left, 8)
+        let x: [simd<i16, 16>; 16] = [dots(0); 16]
+        let a: [simd<i16, 16>; 8] = [dots(0); 8]
+        if width == 2 {
+            for i in 0..8u64 { a[i] = two(p, o + i * stride - 8, o + i * stride + next - 8) }
+            let b: [simd<i16, 16>; 8] = overturn(a)
+            for i in 0..8u64 { a[i] = two(p, o + i * stride, o + i * stride + next) }
+            let c: [simd<i16, 16>; 8] = overturn(a)
+            for i in 0..8u64 { x[i] = b[i]; x[8 + i] = c[i] }
+        } else {
+            for i in 0..8u64 { a[i] = two(p, o + i * stride - 4, o + i * stride + next - 4) }
+            let b: [simd<i16, 16>; 8] = overturn(a)
+            for i in 0..8u64 { x[4 + i] = b[i] }
+        }
+        let changed: u64 = seam(mut x, width, l)
+        if changed == 8 {
+            put_two(mut p, overturn([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]), o - 8, stride, next, rows)
+            put_two(mut p, overturn([x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]]), o, stride, next, rows)
+        }
+        else if changed > 0 { put_two(mut p, overturn([x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11]]), o - 4, stride, next, rows) }
+        done += 16
+    }
+}
+@inline(always) @overflow(wrap)
+priv fn put_two(mut p: [i16], y: [simd<i16, 16>; 8], at: u64, stride: u64, next: u64, rows: u64) {
+    for i in 0..rows {
+        let v: [i16; 16] = y[i & 7].to_array()
+        std.simd.i16x8.store_slice(std.simd.i16x8.from_array([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]), mut p, at + i * stride)
+        if next > 0 { std.simd.i16x8.store_slice(std.simd.i16x8.from_array([v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]]), mut p, at + i * stride + next) }
+    }
+}
+
+/// Smooths the seams in one large square and at its left and top, for one plane. `blocks` are all those in it.
+@overflow(wrap)
+priv fn smooth(mut p: [i16], stride: u64, h: Head, blocks: [Block], plane: u64, square: u64, row: u64, all: [Limits]) {
+    let (sx, sy): (u64, u64) = if plane == 0 { (0, 0) } else { (h.kind.half[0], h.kind.half[1]) }
+    // Where it starts, in dots of the window, and how much of it can be seen.
+    let left: u64 = square * 64 >> sx
+    let base: u64 = 8 * stride + left
+    let wide: u64 = std.num.min(64 >> sx, (h.cols * 8 >> sx) - left)
+    let high: u64 = std.num.min(64 >> sy, (h.rows * 8 >> sy) - (row * 64 >> sy))
+    for pass in 0..2u64 {
+        for b in blocks {
+            if b.level == 0 { continue }
+            // Colours go by the block that's at the first of the places they're for.
+            let (x, y) = (b.col.to_u64() & 7, b.row.to_u64() & 7)
+            let x0: u64 = (x + sx >> sx) * 8
+            let x1: u64 = std.num.min((x + WIDE[b.size.to_u64()].to_u64() + sx >> sx) * 8, wide)
+            let y0: u64 = (y + sy >> sy) * 8
+            let y1: u64 = std.num.min((y + HIGH[b.size.to_u64()].to_u64() + sy >> sy) * 8, high)
+            if x0 >= x1 || y0 >= y1 { continue }
+            let log: u64 = (if plane == 0 { b.turn } else { b.turn_colour }).to_u64()
+            let l: Limits = all[b.level.to_u64() & 63]
+            let step: u64 = 4u64 << log
+            if pass == 0 {
+                let at: u64 = x0
+                while at < x1 {
+                    if at > x0 && b.smooth { break }
+                    if left + at > 0 {
+                        let width: u64 = if log == 0 { if at & 31 == 0 { 1 } else { 0 } } else { std.num.min(log, 2) }
+                        // At the right of the picture there may not be enough dots of a colour.
+                        if width == 2 && sx == 1 && square * 8 + (at >> 2) == h.cols - 1 { width = 1 }
+                        seam_down(mut p, base + y0 * stride + at, stride, y1 - y0, width, l)
+                    }
+                    at += step
+                }
+                continue
+            }
+            let at: u64 = y0
+            while at < y1 {
+                if at > y0 && b.smooth { break }
+                if row > 0 || at > 0 {
+                    let width: u64 = if log == 0 { if at & 31 == 0 { 1 } else { 0 } } else { std.num.min(log, 2) }
+                    if width == 2 && sy == 1 && row * 8 + (at >> 2) == h.rows - 1 { width = 1 }
+                    let to: u64 = x1
+                    if sx == 1 && at & 4 == 4 && h.cols & 1 == 1 { to = std.num.min(x1, (h.cols - 1) * 4 - left) }
+                    if to > x0 { seam_across(mut p, base + at * stride + x0, stride, to - x0, width, l) }
+                }
+                at += step
+            }
+        }
+    }
+}

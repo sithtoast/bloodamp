@@ -380,8 +380,17 @@ priv fn learn_setup(d: [u8], mut t: bloodamp.webm.Track, deep: u64) {
             ESDS => learn_sound(e, mut t),
             // Four bytes of its own, and then what a FLAC file starts with but for its name.
             0x64664c61 => if e.len() > 4 { t.setup = b"fLaC".to_vec(); t.setup.push_bytes(e[4..]) },
+            // VP9 says more about itself, but not this.
+            0x76706343 => if e.len() >= 10 && t.curve == 2 { t.curve = e[8].to_u64() },
+            // The same as other files have for Opus, but with its numbers the other way round.
+            0x644f7073 => if e.len() >= 11 {
+                t.setup = b"OpusHead\x01".to_vec()
+                for i in [1u64, 3, 2, 7, 6, 5, 4, 9, 8] { t.setup.push(e[i]) }
+                t.setup.push_bytes(e[10..])
+            },
             0x77617665 => if deep < 4 { learn_setup(e, mut t, deep + 1) },
             0x636f6c72 => if e.len() >= 10 && (word(e, 0) == 0x6e636c78 || word(e, 0) == 0x6e636c63) {
+                t.curve = std.bytes.load_u16_be(e, 6).to_u64()
                 t.matrix = std.bytes.load_u16_be(e, 8).to_u64()
                 t.full = e.len() > 10 && word(e, 0) == 0x6e636c78 && e[10] >= 128
             },

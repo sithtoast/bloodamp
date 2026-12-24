@@ -44,6 +44,8 @@ pub struct Track {
     pub turned: u32 = 0,
     /// Which recipe its colours are mixed by, and whether they use the full range.
     pub matrix: u64 = 2,
+    /// How bright its numbers are, as H.273 has it: 16 and 18 are for HDR, and 2 is for not knowing.
+    pub curve: u64 = 2,
     pub full: bool = false,
     pub rate: f64 = 8000.0,
     pub channels: u64 = 1,
@@ -316,7 +318,7 @@ priv fn track(d: [u8]) -> Track {
                         let c: [u8] = e[q.from..q.to]
                         loop (at: u64 = 0) {
                             let .Some(k) = child(c, mut at) else { break }
-                            if k.id == 0x55b1 { t.matrix = whole(c, k) } else if k.id == 0x55b9 { t.full = whole(c, k) == 2 }
+                            if k.id == 0x55b1 { t.matrix = whole(c, k) } else if k.id == 0x55ba { t.curve = whole(c, k) } else if k.id == 0x55b9 { t.full = whole(c, k) == 2 }
                             continue(at)
                         }
                     },

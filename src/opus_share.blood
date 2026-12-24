@@ -1,0 +1,289 @@
+/// How the music half of Opus shares a frame's bits out over its bands, and reads how loud those are.
+namespace bloodamp.opus
+
+/// What a frame gives each band.
+@derive(Copy)
+priv struct Shares {
+    /// Eighths of a bit for its shape, bits for how loud it is, and whether it's first to get what's left.
+    shape: [i32; 21] = [0; 21],
+    fine: [i32; 21] = [0; 21],
+    first: [bool; 21] = [false; 21],
+    /// Up to where bands have a shape, from where both channels share one, and whether they each have their own before.
+    coded: u64 = 0,
+    joined: u64 = 0,
+    apart: bool = false,
+    left: i32 = 0,
+}
+
+@inline(always)
+priv fn wide(band: u64) -> i32 { (BANDS[band + 1] - BANDS[band]).to_i32() }
+
+/// Reads how much loudness changes, from a distribution with two sides that starts with `most` of 32768 for no change.
+@overflow(wrap)
+priv fn change(mut c: Code, most: u32, decay: u32) -> i32 {
+    let at: u32 = part(c, 32768)
+    let n: i32 = 0
+    let from: u32 = 0
+    let size: u32 = most
+    if at >= size {
+        n = 1
+        from = size
+        size = ((32736 - size) * (16384 - decay) >> 15) + 1
+        while size > 1 && at >= from + 2 * size {
+            size = size * 2
+            from += size
+            size = ((size - 2) * decay >> 15) + 1
+            n += 1
+        }
+        if size <= 1 {
+            let d: u32 = (at - from) >> 1
+            n += d.to_i32()
+            from += 2 * d
+        }
+        if at < from + size { n = 0 - n } else { from += size }
+    }
+    chosen(mut c, from, std.num.min(from + size, 32768), 32768)
+    n
+}
+
+priv const KEEPS: [f32; 4] = [0.8984375, 0.796875, 0.6484375, 0.5]
+priv const FADES: [f32; 4] = [0.920013427734375, 0.67999267578125, 0.3699951171875, 0.20001220703125]
+
+/// Reads roughly how loud each band is, from what it was. `alone` frames don't look back.
+priv fn read_loudness(mut c: Code, mut loud: [[f32; 21]; 2], from: u64, to: u64, channels: u64, size: u64, alone: bool) {
+    let keep: f32 = if alone { 0.0 } else { KEEPS[size] }
+    let fade: f32 = 1.0 - if alone { 0.149993896484375 } else { FADES[size] }
+    let odds: u64 = size * 84 + if alone { 42 } else { 0 }
+    let bits: i32 = (c.size * 8).to_i32()
+    let so_far: [f32; 2] = [0.0; 2]
+    for i in from..to {
+        for k in 0..channels {
+            let left: i32 = bits - used(c)
+            let n: i32 = -1
+            if left >= 15 {
+                let at: u64 = odds + 2 * std.num.min(i, 20)
+                n = change(mut c, LOUDNESS[at].to_u32() << 7, LOUDNESS[at + 1].to_u32() << 6)
+            }
+            else if left >= 2 { let x: i32 = pick_of(mut c, [2u8, 1, 0], 2).to_i32(); n = (x >> 1) ^ (0 - (x & 1)) }
+            else if left >= 1 { n = if seldom(mut c, 1) { -1 } else { 0 } }
+            let q: f32 = n.to_f32()
+            loud[k][i] = keep * std.num.max(loud[k][i], -9.0) + so_far[k] + q
+            so_far[k] += q * fade
+        }
+    }
+}
+
+/// Reads finer steps of that.
+priv fn read_fine(mut c: Code, mut loud: [[f32; 21]; 2], s: Shares, from: u64, to: u64, channels: u64) {
+    for i in from..to {
+        if s.fine[i] <= 0 { continue }
+        let bits: u32 = s.fine[i].to_u32()
+        for k in 0..channels { loud[k][i] += (plain(mut c, bits).to_f32() + 0.5) / (1u32 << bits).to_f32() - 0.5 }
+    }
+}
+
+/// Whatever bits are left at the end make a few of them finer still.
+priv fn read_finest(mut c: Code, mut loud: [[f32; 21]; 2], s: Shares, from: u64, to: u64, channels: u64) {
+    let left: i32 = (c.size * 8).to_i32() - used(c)
+    let each: i32 = channels.to_i32()
+    for turn in 0..2u64 {
+        for i in from..to {
+            if left < each { break }
+            if s.fine[i] >= 8 || s.first[i] != (turn == 0) { continue }
+            for k in 0..channels { loud[k][i] += (plain(mut c, 1).to_f32() - 0.5) / (2u32 << s.fine[i].to_u32()).to_f32() }
+            left -= each
+        }
+    }
+}
+
+/// Reads how each band trades between time and pitch.
+priv fn read_trades(mut c: Code, from: u64, to: u64, short: bool, size: u64) -> [i32; 21] {
+    let r: [i32; 21] = [0; 21]
+    let bits: i32 = (c.size * 8).to_i32()
+    let rare: u32 = if short { 2 } else { 4 }
+    let choice: bool = size > 0 && used(c) + rare.to_i32() + 1 <= bits
+    if choice { bits -= 1 }
+    let now: u64 = 0
+    let any: u64 = 0
+    let picked: [u64; 21] = [0; 21]
+    for i in from..to {
+        if used(c) + rare.to_i32() <= bits {
+            if seldom(mut c, rare) { now = now ^ 1 }
+            any = any | now
+        }
+        picked[i] = now
+        rare = if short { 4 } else { 5 }
+    }
+    let row: u64 = size * 8 + if short { 4 } else { 0 }
+    let way: u64 = if choice && TRADES[row + any] != TRADES[row + 2 + any] && seldom(mut c, 1) { 2 } else { 0 }
+    for i in from..to { r[i] = TRADES[row + way + picked[i]] }
+    r
+}
+
+/// Reads how a frame's bits are shared out. `total` is how many eighths there are, `more` what bands got on top, and
+/// `most` as much as they can use.
+@overflow(wrap)
+priv fn read_shares(mut c: Code, from: u64, to: u64, more: [i32; 21], most: [i32; 21], trim: i32, all: i32, channels: u64, size: u64) -> Shares {
+    let s: Shares = Shares {}
+    let total: i32 = std.num.max(all, 0)
+    let each: i32 = channels.to_i32()
+    let two: bool = channels == 2
+    let shift: i32 = size.to_i32()
+    let last_kept: u64 = from
+    let to_stop: i32 = if total >= 8 { 8 } else { 0 }
+    total -= to_stop
+    let to_join: i32 = 0
+    let to_part: i32 = 0
+    if two {
+        to_join = LOGS[to - from].to_i32()
+        if to_join > total { to_join = 0 }
+        else {
+            total -= to_join
+            to_part = if total >= 8 { 8 } else { 0 }
+            total -= to_part
+        }
+    }
+    let least: [i32; 21] = [0; 21]
+    let tilt: [i32; 21] = [0; 21]
+    for j in from..to {
+        let w: i32 = wide(j)
+        least[j] = std.num.max(each << 3, (3 * w << shift << 3) >> 4)
+        tilt[j] = each * w * (trim - 5 - size.to_i32()) * (to - j - 1).to_i32() * (1 << (shift + 3)) >> 6
+        if w << shift == 1 { tilt[j] -= each << 3 }
+    }
+    // The highest of the eleven amounts that fits.
+    let lo: u64 = 1
+    let hi: u64 = 10
+    while lo <= hi {
+        let mid: u64 = (lo + hi) / 2
+        let sum: i32 = 0
+        let done: bool = false
+        for k in from..to {
+            let j: u64 = from + to - 1 - k
+            let b: i32 = each * wide(j) * SHARES[mid * 21 + j].to_i32() << shift >> 2
+            if b > 0 { b = std.num.max(0, b + tilt[j]) }
+            b += more[j]
+            if b >= least[j] || done { done = true; sum += std.num.min(b, most[j]) }
+            else if b >= each << 3 { sum += each << 3 }
+        }
+        if sum > total { hi = mid - 1 } else { lo = mid + 1 }
+    }
+    let above: u64 = lo
+    let below: u64 = lo - 1
+    let base: [i32; 21] = [0; 21]
+    let step: [i32; 21] = [0; 21]
+    for j in from..to {
+        let w: i32 = wide(j)
+        let a: i32 = each * w * SHARES[below * 21 + j].to_i32() << shift >> 2
+        let b: i32 = if above >= 11 { most[j] } else { each * w * SHARES[above * 21 + j].to_i32() << shift >> 2 }
+        if a > 0 { a = std.num.max(0, a + tilt[j]) }
+        if b > 0 { b = std.num.max(0, b + tilt[j]) }
+        if below > 0 { a += more[j] }
+        b += more[j]
+        if more[j] > 0 { last_kept = j }
+        base[j] = a
+        step[j] = std.num.max(0, b - a)
+    }
+    // The highest of 64 steps from there to the next.
+    let few: i32 = 0
+    let many: i32 = 64
+    for _ in 0..6u64 {
+        let mid: i32 = (few + many) >> 1
+        let sum: i32 = 0
+        let done: bool = false
+        for k in from..to {
+            let j: u64 = from + to - 1 - k
+            let b: i32 = base[j] + (mid * step[j] >> 6)
+            if b >= least[j] || done { done = true; sum += std.num.min(b, most[j]) }
+            else if b >= each << 3 { sum += each << 3 }
+        }
+        if sum > total { many = mid } else { few = mid }
+    }
+    let sum: i32 = 0
+    let done: bool = false
+    for k in from..to {
+        let j: u64 = from + to - 1 - k
+        let b: i32 = base[j] + (few * step[j] >> 6)
+        if b < least[j] && !done { b = if b >= each << 3 { each << 3 } else { 0 } } else { done = true }
+        s.shape[j] = std.num.min(b, most[j])
+        sum += s.shape[j]
+    }
+    // Leave out bands from the top, for as long as the frame says so.
+    let end: u64 = to
+    loop {
+        let j: u64 = end - 1
+        if j <= last_kept { total += to_stop; break }
+        let left: i32 = total - sum
+        let width: i32 = (BANDS[end] - BANDS[from]).to_i32()
+        let share: i32 = left / width
+        left -= width * share
+        let b: i32 = s.shape[j] + share * wide(j) + std.num.max(left - (BANDS[j] - BANDS[from]).to_i32(), 0)
+        if b >= std.num.max(least[j], (each << 3) + 8) {
+            if seldom(mut c, 1) { break }
+            sum += 8
+            b -= 8
+        }
+        sum -= s.shape[j] + to_join
+        if to_join > 0 { to_join = LOGS[j - from].to_i32() }
+        sum += to_join
+        if b >= each << 3 { sum += each << 3; s.shape[j] = each << 3 } else { s.shape[j] = 0 }
+        end -= 1
+    }
+    s.coded = end
+    s.joined = if to_join > 0 { from + even(mut c, (end + 1 - from).to_u32()).to_u64() } else { 0 }
+    if s.joined <= from { total += to_part; to_part = 0 }
+    s.apart = to_part > 0 && seldom(mut c, 1)
+    let left: i32 = total - sum
+    let width: i32 = (BANDS[end] - BANDS[from]).to_i32()
+    let share: i32 = left / width
+    left -= width * share
+    for j in from..end { s.shape[j] += share * wide(j) }
+    for j in from..end {
+        let b: i32 = std.num.min(left, wide(j))
+        s.shape[j] += b
+        left -= b
+    }
+    // Part of what each band has goes to how loud it is.
+    let spare: i32 = 0
+    for j in from..end {
+        let n: i32 = wide(j) << shift
+        s.shape[j] += spare
+        let over: i32 = 0
+        if n > 1 {
+            over = std.num.max(s.shape[j] - most[j], 0)
+            s.shape[j] -= over
+            let den: i32 = each * n + if two && n > 2 && !s.apart && j < s.joined { 1 } else { 0 }
+            let logs: i32 = den * (WIDTHS[j] + (size.to_i32() << 3))
+            let shift_by: i32 = (logs >> 1) - den * 21
+            if n == 2 { shift_by += den << 3 >> 2 }
+            if s.shape[j] + shift_by < den * 2 << 3 { shift_by += logs >> 2 }
+            else if s.shape[j] + shift_by < den * 3 << 3 { shift_by += logs >> 3 }
+            s.fine[j] = std.num.max(0, (s.shape[j] + shift_by + (den << 2)) / (den << 3))
+            if each * s.fine[j] > s.shape[j] >> 3 { s.fine[j] = s.shape[j] >> (if two { 4i32 } else { 3i32 }) }
+            s.fine[j] = std.num.min(s.fine[j], 8)
+            s.first[j] = s.fine[j] * (den << 3) < s.shape[j] + shift_by
+            s.shape[j] -= each * s.fine[j] << 3
+        }
+        else {
+            over = std.num.max(0, s.shape[j] - (each << 3))
+            s.shape[j] -= over
+            s.fine[j] = 0
+            s.first[j] = false
+        }
+        if over > 0 {
+            let extra: i32 = std.num.min(over >> (if two { 4i32 } else { 3i32 }), 8 - s.fine[j])
+            s.fine[j] += extra
+            let bits: i32 = extra * each << 3
+            s.first[j] = bits < over - spare
+            over -= bits
+        }
+        spare = over
+    }
+    s.left = spare
+    for j in end..to {
+        s.fine[j] = s.shape[j] >> (if two { 4i32 } else { 3i32 })
+        s.shape[j] = 0
+        s.first[j] = s.fine[j] >= 1
+    }
+    s
+}

@@ -1,0 +1,393 @@
+/// VP9 video, as the VP9 Bitstream & Decoding Process Specification describes it: packets in, pictures out.
+///
+/// A picture is made of large squares of 64 by 64 dots, which are cut up as finely as needed. Each piece is guessed
+/// from its surroundings or from earlier pictures, and then corrected. When all are done, the seams are smoothed.
+///
+/// What's stored for a picture can only be read once the one before it has been, as each teaches the next how likely
+/// everything is. But some are divided into columns, which are read next to each other (`vp9_read.blood`). Then the
+/// picture is made from the lists that come of that, in rows that follow each other closely (`vp9_make.blood`), while
+/// the next one is already being read. All dots have 16 bits here, as some films have more than 8.
+namespace bloodamp.vp9
+
+/// A movement in eighths of a dot.
+@derive(Copy, Eq)
+priv struct Vector { x: i16 = 0, y: i16 = 0 }
+priv const STILL: Vector = Vector { x: 0, y: 0 }
+
+/// The size and kind of a picture's dots.
+@derive(Copy, Eq)
+priv struct Kind {
+    w: u64 = 0,
+    h: u64 = 0,
+    /// Whether there's only half as much colour across, and down: 1 or 0.
+    half: [u64; 2] = [1; 2],
+    deep: i32 = 8,
+}
+
+/// Which way seams are smoothed around different things, and what's different in parts of a picture. This stays for
+/// later pictures.
+@derive(Copy)
+priv struct Kept {
+    by_ref: [i32; 4] = [1, 0, -1, -1],
+    by_way: [i32; 2] = [0; 2],
+    adjust: bool = true,
+    /// For each of eight sorts of places: what's told of coarseness, smoothing, the picture to use, and skipping.
+    told: [[bool; 4]; 8] = [[false; 4]; 8],
+    value: [[i32; 4]; 8] = [[0; 4]; 8],
+    exact: bool = false,
+}
+
+/// What a packet says of its picture before anything else.
+@derive(Copy)
+priv struct Head {
+    kind: Kind = Kind {},
+    /// The size in squares of 8 by 8, and in large ones.
+    cols: u64 = 0,
+    rows: u64 = 0,
+    across: u64 = 0,
+    down: u64 = 0,
+    key: bool = false,
+    /// It needs no others, but isn't always a key.
+    alone: bool = false,
+    shown: bool = true,
+    sturdy: bool = false,
+    refs: [u64; 3] = [0; 3],
+    /// Which of the last, golden and other picture come later, from 1 on.
+    later: [bool; 4] = [false; 4],
+    fine: bool = false,
+    filter: u8 = 0,
+    renews: u32 = 0,
+    context: u64 = 0,
+    saves: bool = false,
+    learns: bool = false,
+    level: i32 = 0,
+    sharp: i32 = 0,
+    exact: bool = false,
+    /// For each sort of place: the first number of a square and the others, for brightness and colours.
+    steps: [[i32; 4]; 8] = [[0; 4]; 8],
+    /// How much to smooth, for each sort of place, picture referred to, and whether it moves.
+    levels: [u8; 64] = [0; 64],
+    kept: Kept = Kept {},
+    sorts: bool = false,
+    sorts_told: bool = false,
+    sorts_guessed: bool = false,
+    sort_odds: [u8; 7] = [255; 7],
+    guess_odds: [u8; 3] = [255; 3],
+    /// How many columns and rows it's divided into, as powers of 2.
+    split: [u64; 2] = [0; 2],
+    /// The largest squares that are corrected at once, or 4 if each says it.
+    turn: u64 = 0,
+    /// Whether two pictures can be used at once: never 0, always 1, or each says it 2.
+    pairs: u8 = 0,
+    /// The one that's in each pair, and the two that the other can be.
+    fixed: u8 = 0,
+    either: [u8; 2] = [0; 2],
+    /// Whether how the last picture moved can serve as an example.
+    past: bool = false,
+    after_key: bool = false,
+    tone: u32 = 0,
+    full: bool = false,
+}
+
+/// How a square of 8 by 8 moved, for those after it.
+@derive(Copy)
+priv struct Cell {
+    moves: [Vector; 2] = [STILL; 2],
+    /// Which pictures it's from: 0 for none.
+    refs: [u8; 2] = [0; 2],
+    size: u8 = 0,
+    way: u8 = 0,
+}
+
+/// Something that's guessed in one way.
+@derive(Copy)
+priv struct Block {
+    row: u16 = 0,
+    col: u16 = 0,
+    size: u8 = 0,
+    /// The size of squares that are corrected at once, and that for colours.
+    turn: u8 = 0,
+    turn_colour: u8 = 0,
+    /// There's nothing to correct.
+    skip: bool = false,
+    /// It has no seams inside.
+    smooth: bool = false,
+    refs: [u8; 2] = [0; 2],
+    filter: u8 = 0,
+    level: u8 = 0,
+    /// Whether what's to the left belongs to it.
+    left: bool = false,
+    ways: [u8; 4] = [0; 4],
+    colour: u8 = 0,
+    /// How it moves, or for the smallest, where that is in the list of those.
+    moves: [Vector; 2] = [STILL; 2],
+    at: u32 = 0,
+}
+
+/// What's known of what's next to a block.
+@derive(Copy)
+priv struct Near { skip: bool = false, turn: u8 = 0, refs: [u8; 2] = [0; 2], filter: u8 = 3, guessed: u8 = 0 }
+
+/// One of the columns that a picture is divided into, or all of it: how far reading it is, and what came of it.
+priv struct Tile {
+    from: u64 = 0,
+    to: u64 = 0,
+    /// Where its parts are, from the top: start and end, and the row it goes on to.
+    parts: Vec<[u64; 3]> = [],
+
+    blocks: Vec<Block> = [],
+    finer: Vec<[Vector; 8]> = [],
+    /// How far the numbers go for each square that's corrected. Then, for those that have any, how many aren't 0, and
+    /// each of these as 1024 times what it is, plus where it goes.
+    ends: Vec<u16> = [],
+    numbers: Vec<i32> = [],
+    /// Where each row of large squares starts in those three.
+    starts: Vec<[u32; 3]> = [],
+    cells: Vec<Cell> = [],
+    /// How the quarters of cells moved, for those that are cut up.
+    quarters: Vec<[Vector; 8]> = [],
+    sorts: Vec<u8> = [],
+    counts: Counts = Counts {},
+
+    r: bloodamp.vp8.Reader = bloodamp.vp8.reader(0, 0),
+    above: Vec<Near> = [],
+    left: [Near; 8] = [Near {}; 8],
+    cuts: Vec<u8> = [],
+    cuts_left: [u8; 8] = [0; 8],
+    ways: Vec<u8> = [],
+    ways_left: [u8; 16] = [0; 16],
+    lit: [Vec<u8>; 3] = [[], [], []],
+    lit_left: [[u8; 16]; 3] = [[0; 16]; 3],
+    near: [u8; 1024] = [0; 1024],
+}
+
+/// A picture on its way.
+priv struct Job {
+    head: Head = Head {},
+    data: Vec<u8> = [],
+    tiles: Vec<Tile> = [],
+    /// Only shows one that's there already.
+    again: Option<u64> = .None,
+    time: u64 = 0,
+}
+
+/// How the last picture moved, in one of its columns.
+priv struct Past { from: u64 = 0, to: u64 = 0, cells: Vec<Cell> = [] }
+
+/// What reading a picture needs to know from those before it.
+priv struct Reading {
+    slots: [Option<Kind>; 8] = [.None; 8],
+    saved: Vec<Odds> = [],
+    odds: Odds = Odds {},
+    kept: Kept = Kept {},
+    past: Vec<Past> = [],
+    /// What sort of place each square of 8 by 8 is.
+    sorts: Vec<u8> = [],
+    last: Kind = Kind {},
+    last_shown: bool = false,
+    last_key: bool = false,
+    tone: u32 = 0,
+    full: bool = false,
+}
+
+/// A picture that has been made. Both colours are one after the other.
+priv struct Frame {
+    y: Vec<i16> = [],
+    c: Vec<i16> = [],
+    kind: Kind = Kind {},
+    /// How far it is from one row to the next and how many rows there are, of brightness.
+    stride: u64 = 0,
+    rows: u64 = 0,
+    tone: u32 = 0,
+    full: bool = false,
+    /// The places it's kept in, a bit for each, and how often it's still to be shown.
+    slots: u32 = 0,
+    waits: u64 = 0,
+}
+
+/// What making pictures needs to keep.
+priv struct Making {
+    frames: Vec<Frame> = [],
+    windows: Vec<Window> = [],
+    /// Pictures to be shown now, and when.
+    ready: Vec<(u64, u64)> = [],
+}
+
+pub struct Decoder {
+    priv reads: Reading = Reading {},
+    priv makes: Making = Making {},
+    /// Packets that have come, pictures that have been read but not made, and used ones with room for more.
+    priv packets: Vec<(Vec<u8>, u64)> = [],
+    priv list: Vec<Job> = [],
+    priv spare: Vec<Job> = [],
+    priv over: bool = false,
+    /// What the file says of how bright its numbers are.
+    priv curve: u32 = 2,
+    priv shades: bloodamp.h265.Shades = bloodamp.h265.shades(),
+}
+
+/// How many packets are waited for, so that some can be read while others are made.
+priv const AHEAD: u64 = 3
+/// The most dots a picture can have.
+priv const MOST: u64 = 40_000_000
+/// How much there is after the last dot, so that whole vectors can be read there.
+priv const SPARE: u64 = 128
+
+/// `curve` is what the file says of how bright the numbers are, as H.273 has it, or 2 if it doesn't.
+pub fn decoder(curve: u32) -> Decoder { Decoder { curve } }
+
+/// Whether pictures from this packet on need none before it.
+pub fn is_key(p: [u8]) -> bool {
+    if p.len() < 16 { return false }
+    let b: bloodamp.h264.Bits = bloodamp.h264.Bits { at: 0, end: p.len() * 8 }
+    if b.take(p, 2) != 2 { return false }
+    // The highest profile has one more bit.
+    if b.take(p, 2) == 3 { b.at += 1 }
+    b.take(p, 2) == 0
+}
+
+/// What a packet that needs no others says of its pictures, if they can be decoded: their width and height, how colours
+/// are mixed as H.273 has it, and whether they use the full range.
+pub fn look(p: [u8]) -> Option<(u64, u64, u64, bool)> {
+    if !is_key(p) { return .None }
+    let g: Reading = Reading {}
+    let pieces: Vec<(u64, u64)> = parts(p)
+    if pieces.is_empty() { return .None }
+    let (from, to) = pieces[0]
+    let .Some(told) = read_head(mut g, p[from..to]) else { return .None }
+    let rgb: bool = told.0.tone == 7
+    .Some((told.0.kind.w, told.0.kind.h, MIXES[(told.0.tone & 7).to_u64()].to_u64(), told.0.full || rgb))
+}
+
+/// Takes in a packet, whose picture is to be shown at `time`. What comes of it may only be there after a few more.
+pub fn Decoder.decode(mut v: Decoder, p: [u8], time: u64) { v.packets.push((p.to_vec(), time)); v.over = false }
+
+/// There's nothing more to come, so everything can be shown.
+pub fn Decoder.end(mut v: Decoder) { v.over = true }
+
+/// Forgets all pictures, to go on somewhere else.
+pub fn Decoder.reset(mut v: Decoder) {
+    v.packets.clear()
+    while v.list.try_pop() is .Some(j) { v.spare.push(j) }
+    v.reads = Reading {}
+    v.makes.ready.clear()
+    for f in mut v.makes.frames { f.slots = 0; f.waits = 0 }
+    v.over = false
+}
+
+/// Makes pictures until there's one to show, and answers which that is and when. Nothing if more has to come first.
+priv fn Decoder.next(mut v: Decoder) -> Option<(u64, u64)> needs { std.tasks.Tasks } {
+    while v.makes.ready.is_empty() {
+        if v.packets.is_empty() && v.list.is_empty() || !v.over && v.packets.len() < AHEAD { return .None }
+        let first: Option<Job> = try { .Some(v.list.remove(0)?) } catch { std.NotFound {} => .None }
+        let packet: Option<(Vec<u8>, u64)> = if v.list.len() < AHEAD { try { .Some(v.packets.remove(0)?) } catch { std.NotFound {} => .None } } else { .None }
+        // Reading and making don't need anything of each other.
+        let both: [Turn; 2] = [Turn { makes: .Some(std.mem.replace(mut v.makes, Making {})), job: first }, Turn { reads: .Some(std.mem.replace(mut v.reads, Reading {})), packet, spare: std.mem.replace(mut v.spare, []) }]
+        std.tasks.par_for_chunks_mut(mut both[..], 1, |_, mut one| { one[0].run() })
+        match move std.mem.replace(mut both[0].makes, .None) { .Some(m) => v.makes = m, .None => () }
+        match move std.mem.replace(mut both[1].reads, .None) { .Some(r) => v.reads = r, .None => () }
+        v.spare = std.mem.replace(mut both[1].spare, [])
+        match move std.mem.replace(mut both[0].job, .None) { .Some(j) => v.spare.push(j), .None => () }
+        let jobs: Vec<Job> = std.mem.replace(mut both[1].jobs, [])
+        while !jobs.is_empty() { try { v.list.push(jobs.remove(0)?) } catch { std.NotFound {} => () } }
+    }
+    try { .Some(v.makes.ready.remove(0)?) } catch { std.NotFound {} => .None }
+}
+
+/// Half of what goes on at the same time: making a picture, or reading a packet.
+priv struct Turn {
+    makes: Option<Making> = .None,
+    job: Option<Job> = .None,
+    reads: Option<Reading> = .None,
+    packet: Option<(Vec<u8>, u64)> = .None,
+    jobs: Vec<Job> = [],
+    spare: Vec<Job> = [],
+}
+
+priv fn Turn.run(mut t: Turn) needs { std.tasks.Tasks } {
+    match move std.mem.replace(mut t.makes, .None) {
+        .Some(m) => {
+            match move std.mem.replace(mut t.job, .None) { .Some(j) => { make(mut m, j); t.job = .Some(j) }, .None => () }
+            t.makes = .Some(m)
+        },
+        .None => (),
+    }
+    match move std.mem.replace(mut t.reads, .None) {
+        .Some(g) => {
+            match move std.mem.replace(mut t.packet, .None) {
+                .Some(p) => {
+                    for (from, to) in parts(p.0) {
+                        let j: Job = t.spare.pop() ?? Job {}
+                        j.time = p.1
+                        if !read(mut g, mut j, p.0[from..to]) { t.spare.push(j); continue }
+                        // Of a few in one packet, only the last is meant to be seen.
+                        if j.again.is_some() || j.head.shown { for o in mut t.jobs { o.head.shown = false; if o.again.is_some() { o.again = .Some(99) } } }
+                        t.jobs.push(j)
+                    }
+                },
+                .None => (),
+            }
+            t.reads = .Some(g)
+        },
+        .None => (),
+    }
+}
+
+/// Where the pictures in a packet are: there can be a few, with a list of how long they are at the end.
+priv fn parts(p: [u8]) -> Vec<(u64, u64)> {
+    let n: u64 = p.len()
+    if n == 0 { return [] }
+    let mark: u8 = p[n - 1]
+    if mark & 0xe0 == 0xc0 {
+        let count: u64 = (mark & 7).to_u64() + 1
+        let bytes: u64 = (mark >> 3 & 3).to_u64() + 1
+        let size: u64 = 2 + count * bytes
+        if n >= size && p[n - size] == mark {
+            let out: Vec<(u64, u64)> = []
+            let at: u64 = 0
+            for i in 0..count {
+                let len: u64 = 0
+                for k in 0..bytes { len |= p[n - size + 1 + i * bytes + k].to_u64() << 8 * k }
+                if at + len > n - size { break }
+                if len > 0 { out.push((at, at + len)) }
+                at += len
+            }
+            return out
+        }
+    }
+    [(0, n)]
+}
+
+/// The next picture and its time, if there's one by now.
+pub fn Decoder.picture(mut v: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> needs { std.tasks.Tasks } {
+    let .Some(which) = v.next() else { return .None }
+    let (at, time) = which
+    let f: Frame = std.mem.replace(mut v.makes.frames[at], Frame {})
+    show(mut f, v.curve, mut v.shades, mut p)
+    f.waits -= 1
+    std.mem.replace(mut v.makes.frames[at], f)
+    .Some(time)
+}
+
+/// The next picture just as it was stored, to compare: its size, and 1 byte for each dot, or 2 if there are more than
+/// 8 bits.
+pub fn Decoder.exactly(mut v: Decoder, mut out: Vec<u8>) -> Option<(u64, u64, i32)> needs { std.tasks.Tasks } {
+    let .Some(which) = v.next() else { return .None }
+    let k: Kind = v.makes.frames[which.0].kind
+    v.makes.frames[which.0].waits -= 1
+    let f: Frame = std.mem.replace(mut v.makes.frames[which.0], Frame {})
+    for plane in 0..3u64 {
+        let (a, b): (u64, u64) = if plane == 0 { (0, 0) } else { (k.half[0], k.half[1]) }
+        let stride: u64 = f.stride >> a
+        let from: u64 = if plane == 2 { stride * (f.rows >> b) } else { 0 }
+        for y in 0..(k.h + b) >> b {
+            for x in 0..(k.w + a) >> a {
+                let n: u16 = (if plane == 0 { f.y[y * stride + x] } else { f.c[from + y * stride + x] }).to_u16()
+                out.push((n & 255).to_u8())
+                if k.deep > 8 { out.push((n >> 8).to_u8()) }
+            }
+        }
+    }
+    std.mem.replace(mut v.makes.frames[which.0], f)
+    .Some((k.w, k.h, k.deep))
+}

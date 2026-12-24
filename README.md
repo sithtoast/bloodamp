@@ -4,9 +4,9 @@ A player for music in the terminal, and for music and video in a window, written
 
 It plays:
 
-- WAV, FLAC, MP3 and Ogg Vorbis, and FLAC in an Ogg file
+- WAV, FLAC, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC) or VP8 pictures. H.265 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP3, FLAC, Vorbis, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8 or VP9 pictures. H.265 and VP9 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - M4A: AAC sound on its own
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
@@ -65,18 +65,19 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## What it doesn't do yet
 
-- Opus, ALAC and other formats, saved playlists, or an equalizer
+- ALAC and other formats, saved playlists, or an equalizer
 - The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac).
 - Bare files of the sound that films have (.ac3, .eac3, .dts, .thd)
 - The moving sounds of Atmos and DTS:X. Such films play as the 5.1 or 7.1 that's in them too.
 - DTS beyond its core where that isn't lossless: DTS-HD High Resolution and DTS 96/24 play at the core's quality. DTS Express isn't played at all.
 - What E-AC-3 does against the hiss before sudden sounds: such spots sound as they would without it
-- VP9 and AV1 pictures. A WebM file with VP8 pictures and Opus sound plays without its sound, and one with VP9 pictures and Vorbis sound without its pictures.
+- AV1 pictures. A film that has them plays without them.
+- Opus with more than 8 channels, or with channels that stand for directions rather than loudspeakers (ambisonics)
 - H.264 with more than 8 bits a colour, with colour at more than half size (4:2:2 and 4:4:4), or in the slice arrangements that hardly anything but video calls used
 - H.265 with colour at more than half size, and Dolby Vision that has no HDR10 or HLG beneath it (profile 5), whose colours come out wrong
 - A picture as bright as an HDR screen could show it
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
-- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR.
+- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms.
 - Subtitles, a choice of audio track, or decoding on the graphics card
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
@@ -93,6 +94,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on both systems. On Linux they use `pulse.blood` and `x11.blood`, and on Windows `wave.blood` and `glass.blood`. `win.blood` lists the functions of Windows that are called.
 - `src/wav.blood`, `flac.blood`, `mp3.blood`, `mp3_frame.blood`: the decoders. `song.blood` picks one, and `save.blood` writes what comes out to a file.
 - `src/ogg.blood`, `vorbis.blood`, `vorbis_setup.blood`, `vorbis_block.blood`: Ogg files and Vorbis
+- `src/opus.blood`: Opus packets, and `opus_file.blood` Ogg files with them. `opus_code.blood` reads the numbers. `opus_voice.blood` is the half for speech, with `opus_fill.blood` for what's missing and for getting to 48 kHz. `opus_music.blood` is the half for music, with `opus_share.blood` for how bits are shared out, `opus_bands.blood` for the shapes of bands and `opus_guess.blood` for what's missing. `opus_tables.blood` has the numbers.
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
@@ -104,19 +106,20 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/truehd.blood`: TrueHD and MLP sound
 - `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it.
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. `dots.blood` is what both kinds of pictures share.
+- `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it.
 - `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` compares every picture of the official VP8 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` and `tools/check_vp9.py` compare every picture of the official VP8 and VP9 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
 
 ## Credits
 
 The MP3 decoder follows [minimp3](https://github.com/lieff/minimp3), and its tables are converted from there. minimp3 is in the public domain (CC0 1.0).
 
-The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of both.
+The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, Opus and AAC.
 
 The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
 

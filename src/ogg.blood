@@ -1,4 +1,4 @@
-/// Ogg, the wrapping around Vorbis and some FLAC files: pages in, packets out.
+/// Ogg, the wrapping around Vorbis, Opus and some FLAC files: pages in, packets out.
 namespace bloodamp.ogg
 
 @derive(Copy)
@@ -58,7 +58,7 @@ priv fn page_len(d: [u8], at: u64) -> u64 {
 }
 
 /// Whether a stream that starts with `first` is music we can play.
-priv fn wanted(first: [u8]) -> bool { is_vorbis(first) || is_flac(first) }
+priv fn wanted(first: [u8]) -> bool { is_vorbis(first) || is_flac(first) || bloodamp.opus.is_head(first) }
 pub fn is_vorbis(first: [u8]) -> bool { first.len() >= 7 && first[0..7].eq(b"\x01vorbis") }
 pub fn is_flac(first: [u8]) -> bool { first.len() >= 13 && first[0..5].eq(b"\x7fFLAC") && first[9..13].eq(b"fLaC") }
 
@@ -104,7 +104,7 @@ pub fn read(d: [u8]) -> Body fails { bloodamp.pcm.Error } {
                 page = seq
             }
             else if body.len() >= 8 {
-                if body[0..8].eq(b"OpusHead") { other = "Opus" } else if body[0..8].eq(b"Speex   ") { other = "Speex" }
+                if body[0..8].eq(b"Speex   ") { other = "Speex" }
             }
         }
         if !found || ended || id != serial { continue }
@@ -142,6 +142,6 @@ pub fn read(d: [u8]) -> Body fails { bloodamp.pcm.Error } {
         }
         if (flags & 4) != 0 { ended = true }
     }
-    if !found { fail bloodamp.pcm.Error { why: if other.is_empty() { "there's no Vorbis or FLAC in it" } else { "it's $other, which isn't supported yet" } } }
+    if !found { fail bloodamp.pcm.Error { why: if other.is_empty() { "there's no Vorbis, Opus or FLAC in it" } else { "it's $other, which isn't supported yet" } } }
     b
 }

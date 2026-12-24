@@ -1,0 +1,318 @@
+/// What the speech half of Opus does when a frame is missing or silent, and how it gets to 48 kHz.
+namespace bloodamp.opus
+
+/// What's kept of the last good frame, to go on with when there's none.
+@derive(Copy)
+priv struct Filler {
+    khz: u64 = 0,
+    /// The pitch, in 256ths of a sample.
+    lag: i32 = 0,
+    echo: [i32; 5] = [0; 5],
+    filter: [i32; 16] = [0; 16],
+    lost: bool = false,
+    seed: i32 = 0,
+    noise: i32 = 0,
+    energy: i32 = 0,
+    shift: i32 = 0,
+    fade: i32 = 0,
+    gains: [i32; 2] = [65536; 2],
+    part: u64 = 20,
+    quarters: u64 = 2,
+}
+
+/// The sound of a quiet room.
+@derive(Copy)
+priv struct Hush {
+    khz: u64 = 0,
+    pushes: [i32; 320] = [0; 320],
+    shape: [i32; 16] = [0; 16],
+    state: [i32; 16] = [0; 16],
+    gain: i32 = 0,
+    seed: i32 = 3176576,
+}
+
+/// What's needed to go on making 48 kHz sound.
+@derive(Copy)
+priv struct Rise {
+    khz: u64 = 8,
+    late: u64 = 0,
+    step: i32 = 0,
+    smooth: [i32; 6] = [0; 6],
+    before: [i32; 8] = [0; 8],
+    waiting: [i32; 16] = [0; 16],
+}
+
+priv fn renew(mut v: Voice) {
+    if v.khz == v.filler.khz { return }
+    v.filler.lag = (v.len << 7).to_i32()
+    v.filler.gains = [65536; 2]
+    v.filler.part = 20
+    v.filler.quarters = 2
+    v.filler.khz = v.khz
+}
+
+/// Keeps what a good frame was like.
+@overflow(wrap)
+priv fn remember(mut v: Voice, t: Plan) {
+    renew(mut v)
+    let f: Filler = v.filler
+    f.echo = [0; 5]
+    if v.picks.kind == VOICED {
+        // The strongest echo since the last beat of the voice.
+        let most: i32 = 0
+        for j in 0..v.quarters {
+            if (j * v.part).to_i32() >= t.lags[v.quarters - 1] { break }
+            let k: u64 = v.quarters - 1 - j
+            let sum: i32 = 0
+            for i in 0..5u64 { sum += t.echoes[k * 5 + i] }
+            if sum > most { most = sum; f.lag = t.lags[k] << 8 }
+        }
+        let middle: i32 = low(most)
+        if most < 11469 { middle = low(middle) * low((11469 << 10) / std.num.max(most, 1)) >> 10 }
+        else if most > 15565 { middle = low(middle) * low((15565 << 14) / std.num.max(most, 1)) >> 14 }
+        f.echo[2] = low(middle)
+    }
+    else { f.lag = (v.khz * 18).to_i32() << 8 }
+    f.filter = t.filters[1]
+    f.fade = t.fade
+    f.gains = [t.gains[v.quarters - 2], t.gains[v.quarters - 1]]
+    f.part = v.part
+    f.quarters = v.quarters
+    v.filler = f
+}
+
+/// How much energy there is, over 2 to the power of the second.
+@overflow(wrap)
+priv fn energy(x: [i32]) -> (i32, i32) {
+    let sum: i32 = 0
+    let shift: i32 = 0
+    let last: u64 = x.len() - 1
+    let i: u64 = 0
+    while i < last {
+        let two: i32 = x[i] * x[i] + x[i + 1] * x[i + 1]
+        sum += (two.to_u32() >> shift.to_u32()).to_i32()
+        if sum < 0 {
+            sum = (sum.to_u32() >> 2).to_i32()
+            shift += 2
+            // The reference decoder counts these two again.
+            if shift == 2 { continue }
+        }
+        i += 2
+    }
+    if i == last { sum += (x[i] * x[i]) >> shift }
+    if (sum.to_u32() & 0xc000_0000) != 0 { sum = (sum.to_u32() >> 2).to_i32(); shift += 2 }
+    (sum, shift)
+}
+
+/// Makes up a frame out of the last ones: the same pitch, with some noise.
+@overflow(wrap)
+priv fn fill(mut v: Voice, mut t: Plan, mut out: [i32]) {
+    renew(mut v)
+    let f: Filler = v.filler
+    if v.fresh { f.filter = [0; 16] }
+    let quarters: [[i32; 80]; 2] = [[0; 80]; 2]
+    for k in 0..2u64 { for i in 0..f.part { quarters[k][i] = fit(by(v.pushes[i + (k + f.quarters - 2) * f.part], f.gains[k] >> 6) >> 8) } }
+    let (e1, s1) = energy(quarters[0][..f.part])
+    let (e2, s2) = energy(quarters[1][..f.part])
+    // The quieter one makes the better noise.
+    let end: u64 = if e1 >> s2 < e2 >> s1 { (f.quarters - 1) * f.part } else { f.quarters * f.part }
+    let noise_at: u64 = if end > 128 { end - 128 } else { 0 }
+    let noise: i32 = f.noise
+    let n: u64 = v.order
+    let keep: i32 = if v.lost == 0 { 32440 } else { 31130 }
+    let less: i32 = if v.kind == VOICED { if v.lost == 0 { 31130 } else { 26214 } } else if v.lost == 0 { 32440 } else { 29491 }
+    calm(mut f.filter, n, 64881)
+    if v.lost == 0 {
+        noise = 16384
+        if v.kind == VOICED {
+            for x in f.echo { noise -= x }
+            noise = std.num.max(3277, low(noise))
+            noise = low(low(noise) * f.fade >> 14)
+        }
+        else {
+            let less_by: i32 = std.num.min(1 << 27, steadiness(f.filter, n))
+            less_by = std.num.max(1 << 22, less_by) << 3
+            less = by(less_by, less) >> 14
+        }
+    }
+    let seed: i32 = f.seed
+    let lag: u64 = halve(f.lag, 8).to_u64()
+    let waves: [i32; 640] = [0; 640]
+    let white: [i32; 320] = [0; 320]
+    let first: u64 = v.memory - lag - n - 2
+    unforeseen(v.heard[first..v.memory], f.filter, n, mut white[first..v.memory])
+    let inverse: i32 = std.num.min(one_over(f.gains[1], 46), 0x3fff_ffff)
+    for i in first + n..v.memory { waves[i] = by(inverse, white[i]) }
+    let at: u64 = v.memory
+    for _ in 0..v.quarters {
+        for _ in 0..v.part {
+            let sum: i32 = 2
+            for j in 0..5u64 { sum += by(waves[at - lag + 2 - j], f.echo[j]) }
+            seed = random(seed)
+            let k: u64 = noise_at + (seed >> 25 & 127).to_u64()
+            waves[at] = (sum + by(if k < 320 { v.pushes[k] } else { 0 }, noise)) << 2
+            at += 1
+        }
+        for j in 0..5u64 { f.echo[j] = keep * f.echo[j] >> 15 }
+        noise = low(noise * less >> 15)
+        f.lag = std.num.min(f.lag + by(f.lag, 655), (18 * v.khz).to_i32() << 8)
+        lag = halve(f.lag, 8).to_u64()
+    }
+    let from: u64 = v.memory - 16
+    for i in 0..16u64 { waves[from + i] = v.filter[i] }
+    for i in 0..v.len {
+        let sum: i32 = (n >> 1).to_i32()
+        for j in 0..n { sum += by(waves[from + 15 + i - j], f.filter[j]) }
+        waves[from + 16 + i] += sum << 4
+        out[i] = fit(halve(by(waves[from + 16 + i], f.gains[1] >> 6), 8))
+    }
+    for i in 0..16u64 { v.filter[i] = waves[from + v.len + i] }
+    f.seed = seed
+    f.noise = noise
+    v.filler = f
+    t.lags = [lag.to_i32(); 4]
+}
+
+/// Fades from sound that was made up into real sound.
+@overflow(wrap)
+priv fn glue(mut v: Voice, mut out: [i32]) {
+    let f: Filler = v.filler
+    if v.lost > 0 {
+        let (e, s) = energy(out)
+        v.filler.energy = e
+        v.filler.shift = s
+        v.filler.lost = true
+        return
+    }
+    if !f.lost { return }
+    v.filler.lost = false
+    let (now, s) = energy(out)
+    let was: i32 = f.energy
+    if s > f.shift { was = was >> (s - f.shift) } else if s < f.shift { now = now >> (f.shift - s) }
+    if now <= was { return }
+    let z: i32 = zeros(was) - 1
+    was = was << z
+    now = now >> std.num.max(24 - z, 0)
+    let gain: i32 = root(was / std.num.max(now, 1)) << 4
+    let step: i32 = ((65536 - gain) / out.len().to_i32()) << 2
+    for i in 0..out.len() {
+        out[i] = by(gain, out[i])
+        gain += step
+        if gain > 65536 { break }
+    }
+}
+
+/// Learns what quiet sounds like here, and adds that to frames that are missing.
+@overflow(wrap)
+priv fn hush(mut v: Voice, t: Plan, mut out: [i32]) {
+    let n: u64 = v.order
+    if v.hush.khz != v.khz {
+        for i in 0..n { v.hush.shape[i] = (32767 / (n.to_i32() + 1)) * (i.to_i32() + 1) }
+        v.hush.gain = 0
+        v.hush.seed = 3176576
+        v.hush.khz = v.khz
+    }
+    if v.lost == 0 {
+        if v.kind == QUIET {
+            for i in 0..n { v.hush.shape[i] += by(v.shape[i] - v.hush.shape[i], 16348) }
+            let most: i32 = 0
+            let k: u64 = 0
+            for i in 0..v.quarters { if t.gains[i] > most { most = t.gains[i]; k = i } }
+            let kept: u64 = (v.quarters - 1) * v.part
+            for i in 0..kept { v.hush.pushes[v.part + kept - 1 - i] = v.hush.pushes[kept - 1 - i] }
+            for i in 0..v.part { v.hush.pushes[i] = v.pushes[k * v.part + i] }
+            for i in 0..v.quarters { v.hush.gain += by(t.gains[i] - v.hush.gain, 4634) }
+        }
+        for i in 0..n { v.hush.state[i] = 0 }
+        return
+    }
+    let mask: i32 = 255
+    while mask > v.len.to_i32() { mask = mask >> 1 }
+    let sound: [i32; 336] = [0; 336]
+    for i in 0..16u64 { sound[i] = v.hush.state[i] }
+    let seed: i32 = v.hush.seed
+    for i in 0..v.len {
+        seed = random(seed)
+        sound[16 + i] = fit(by(v.hush.pushes[(seed >> 24 & mask).to_u64()], v.hush.gain >> 4))
+    }
+    v.hush.seed = seed
+    let filter: [i32; 16] = filter_of(v.hush.shape, n)
+    for i in 0..v.len {
+        let sum: i32 = (n >> 1).to_i32()
+        for j in 0..n { sum += by(sound[15 + i - j], filter[j]) }
+        sound[16 + i] += sum << 4
+        out[i] = fit(out[i] + halve(sum, 6))
+    }
+    for i in 0..16u64 { v.hush.state[i] = sound[v.len + i] }
+}
+
+/// Gets ready to go from `khz` to 48.
+@overflow(wrap)
+priv fn rise(khz: u64) -> Rise {
+    // Rounded up, so there's never a sample too few.
+    let r: Rise = Rise { khz, late: if khz == 8 { 0 } else if khz == 12 { 4 } else { 7 }, step: ((khz.to_i32() * 1000 << 15) / 48000) << 2 }
+    while by(r.step, 48000) < khz.to_i32() * 2000 { r.step += 1 }
+    r
+}
+
+/// Turns `x` into sound at 48 kHz: channel `n` of `of` in `out`, from sample `at` on.
+priv fn climb(mut r: Rise, x: [i32], mut out: [f32], at: u64, n: u64, of: u64) {
+    let first: [i32; 16] = r.waiting
+    let taken: u64 = r.khz - r.late
+    for i in 0..taken { first[r.late + i] = x[i] }
+    rise_part(mut r, first[..r.khz], mut out, at, n, of)
+    let from: u64 = taken
+    let end: u64 = x.len() - r.late
+    let place: u64 = at + 48
+    while from < end {
+        let to: u64 = std.num.min(from + 10 * r.khz, end)
+        rise_part(mut r, x[from..to], mut out, place, n, of)
+        place += (to - from) * 48 / r.khz
+        from = to
+    }
+    for i in 0..r.late { r.waiting[i] = x[end + i] }
+}
+
+/// One of the steps that turn the phase of a sound.
+@inline(always) @overflow(wrap)
+priv fn bend(x: i32, mut kept: i32, how: i32) -> i32 {
+    let d: i32 = by(x - kept, how)
+    let y: i32 = kept + d
+    kept = x + d
+    y
+}
+
+@overflow(wrap)
+priv fn rise_part(mut r: Rise, x: [i32], mut out: [f32], at: u64, n: u64, of: u64) {
+    let twice: [i32; 328] = [0; 328]
+    for i in 0..8u64 { twice[i] = r.before[i] }
+    for i in 0..x.len() {
+        let y: i32 = x[i] << 10
+        let a: i32 = bend(bend(y, mut r.smooth[0], 1746), mut r.smooth[1], 14986)
+        let b: i32 = bend(bend(y, mut r.smooth[3], 6854), mut r.smooth[4], 25769)
+        twice[8 + 2 * i] = fit(halve(bend_most(a, mut r.smooth[2], -26453), 10))
+        twice[9 + 2 * i] = fit(halve(bend_most(b, mut r.smooth[5], -9994), 10))
+    }
+    let end: i32 = x.len().to_i32() << 17
+    let i: i32 = 0
+    let to: u64 = at * of + n
+    while i < end {
+        let k: u64 = (i >> 16).to_u64()
+        let p: u64 = by(i & 0xffff, 12).to_u64()
+        let sum: i32 = 0
+        for j in 0..4u64 { sum += twice[k + j] * BETWEEN[p * 4 + j] + twice[k + 7 - j] * BETWEEN[(11 - p) * 4 + j] }
+        out[to] = fit(halve(sum, 15)).to_f32() / 32768.0
+        to += of
+        i += r.step
+    }
+    for i in 0..8u64 { r.before[i] = twice[2 * x.len() + i] }
+}
+
+@inline(always) @overflow(wrap)
+priv fn bend_most(x: i32, mut kept: i32, how: i32) -> i32 {
+    let y: i32 = x - kept
+    let d: i32 = y + by(y, how)
+    let z: i32 = kept + d
+    kept = x + d
+    z
+}

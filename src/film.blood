@@ -9,6 +9,8 @@ pub struct Shape {
     pub y: u64 = 0,
     pub w: u64 = 0,
     pub h: u64 = 0,
+    /// The size of the pictures that's a part of, if it can change. Those of another size are shown whole.
+    pub of: [u64; 2] = [0; 2],
     pub wide: f32 = 1.0,
     pub high: f32 = 1.0,
     /// The recipe for the colours: 709 for how HDTV does it, or 601.
@@ -38,7 +40,7 @@ pub struct Decoder {
 }
 
 /// What makes the sound.
-priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Ac3 { d: bloodamp.ac3.Decoder }, Mp3 { d: bloodamp.mp3.Packets }, Flac { d: bloodamp.flac.Decoder }, Dts { d: bloodamp.dts.Decoder }, TrueHd { d: bloodamp.truehd.Decoder }, Silent }
+priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Ac3 { d: bloodamp.ac3.Decoder }, Mp3 { d: bloodamp.mp3.Packets }, Flac { d: bloodamp.flac.Decoder }, Dts { d: bloodamp.dts.Decoder }, TrueHd { d: bloodamp.truehd.Decoder }, Opus { d: bloodamp.opus.Decoder }, Silent }
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
@@ -48,6 +50,18 @@ priv fn named(codec: str) -> str {
         "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265",
         "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_TRUEHD" => "TrueHD", "A_MLP" => "MLP", "A_MPEG/L2" => "MP2",
         _ => if codec.starts_with("A_AAC") { "AAC" } else if codec.starts_with("A_DTS") { "DTS" } else if codec.starts_with("A_AC3") { "AC-3" } else { codec.clone() },
+    }
+}
+
+/// Asks VP9 pictures about themselves, since files say little of them.
+pub fn learn(mut r: bloodamp.reader.Reader) needs { std.sys.Fs } {
+    for i in 0..r.tracks.len() {
+        if r.tracks[i].codec != "V_VP9" || r.tracks[i].packed { continue }
+        let number: u64 = r.tracks[i].number
+        let .Some((w, h, matrix, full)) = bloodamp.vp9.look(first(mut r, number, bloodamp.vp9.is_key)) else { r.tracks[i].packed = true; continue }
+        r.tracks[i].w = w
+        r.tracks[i].h = h
+        if matrix != 2 { r.tracks[i].matrix = matrix; r.tracks[i].full = full }
     }
 }
 
@@ -89,9 +103,12 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
             if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
         }
         if matrix == 2 && h >= 720 { matrix = 1 }
+    } else if t.codec == "V_VP9" {
+        if bloodamp.h265.needs_shades(t.curve.to_u32(), matrix.to_u32()) { matrix = 1; full = false }
+        if matrix == 2 && h >= 720 { matrix = 1 }
     } else if t.codec != "V_VP8" { return .None }
     if w == 0 || h == 0 { return .None }
-    let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 } }
+    let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 }, of: if t.codec == "V_VP9" { [w, h] } else { [0u64; 2] } }
     if t.cut[0] < w && t.cut[2] < w - t.cut[0] && t.cut[1] < h && t.cut[3] < h - t.cut[1] {
         s.x = t.cut[0]
         s.y = t.cut[1]
@@ -108,7 +125,7 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
     let odd: bool = wide / 20 > high || high / 20 > wide
     s.wide = if odd { s.w } else { wide }.to_f32()
     s.high = if odd { s.h } else { high }.to_f32()
-    if t.turned & 1 == 1 { s = Shape { x: s.y, y: s.x, w: s.h, h: s.w, wide: s.high, high: s.wide, recipe: s.recipe, full: s.full } }
+    if t.turned & 1 == 1 { s = Shape { x: s.y, y: s.x, w: s.h, h: s.w, wide: s.high, high: s.wide, recipe: s.recipe, full: s.full, of: [s.of[1], s.of[0]] } }
     .Some(s)
 }
 
@@ -146,6 +163,7 @@ priv fn first(mut r: bloodamp.reader.Reader, number: u64, whole: fn([u8]) -> boo
 
 pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
     let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+    learn(mut r)
     let shown: Option<Shape> = .None
     let picture: str = ""
     if pictures(r) is .Some(i) {
@@ -199,6 +217,12 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
                 sound = "FLAC"
                 heard = .Flac { d: v }
             }
+            else if t.codec == "A_OPUS" {
+                let v: bloodamp.opus.Decoder = if bloodamp.opus.is_head(t.setup) { bloodamp.opus.decoder(t.setup)? } else { bloodamp.opus.plain_decoder(std.num.min(t.channels, 255).to_u32())? }
+                format = .Some(v.info.format)
+                sound = "Opus"
+                heard = .Opus { d: v }
+            }
             else { fail bloodamp.pcm.Error { why: "" } }
             track = t.number
         } catch { bloodamp.pcm.Error { why } => { if sound.is_empty() { sound = if why == "its sound is damaged" { "damaged sound" } else { named(t.codec) } } } }
@@ -222,7 +246,7 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
     Decoder { info, reader: r, shape: shown, track, voice: heard, end }
 }
 
-pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Silent => 0 } }
+pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Opus { d } => d.bad, .Silent => 0 } }
 
 /// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end.
 pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
@@ -275,6 +299,7 @@ priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
         .Flac { d } => { let n: u64 = d.feed(p, mut out); v = .Flac { d }; n },
         .Dts { d } => { let n: u64 = d.feed(p, mut out); v = .Dts { d }; n },
         .TrueHd { d } => { let n: u64 = d.feed(p, mut out); v = .TrueHd { d }; n },
+        .Opus { d } => { let n: u64 = d.feed(p, mut out); v = .Opus { d }; n },
         .Silent => 0,
     }
 }
@@ -288,6 +313,7 @@ priv fn Voice.cut(mut v: Voice) {
         .Flac { d } => v = .Flac { d },
         .Dts { d } => { d.cut(); v = .Dts { d } },
         .TrueHd { d } => { d.cut(); v = .TrueHd { d } },
+        .Opus { d } => { d.cut(); v = .Opus { d } },
         .Silent => (),
     }
 }

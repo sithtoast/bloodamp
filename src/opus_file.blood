@@ -1,0 +1,131 @@
+/// Opus in Ogg files, as RFC 7845 has it.
+namespace bloodamp.opus
+
+@derive(Copy)
+priv struct Piece {
+    at: u32,
+    len: u32,
+    link: u32,
+    count: u32,
+    /// Where its first sample belongs, which can be before the start of its stream.
+    start: i64,
+}
+
+/// One of the streams that a file joins end to end: what it starts with, and where its sound starts and ends.
+priv struct Link { head: Vec<u8>, from: i64, to: i64 }
+
+pub struct File {
+    pub info: bloodamp.pcm.Info,
+    priv links: Vec<Link>,
+    priv pieces: Vec<Piece>,
+    priv index: u64 = 0,
+    priv link: u64 = 0,
+    priv d: Decoder,
+    priv sound: Vec<f32> = [],
+    pub pos: u64 = 0,
+    pub bad: u64 = 0,
+}
+
+/// How much is decoded before a place in the middle, for the decoder to settle.
+priv const LEAD: i64 = 3840
+
+priv fn slice(d: [u8], p: bloodamp.ogg.Packet) -> [u8] { d[p.at.to_u64()..p.at.to_u64() + p.len.to_u64()] }
+
+/// Opens the packets of an Ogg file that `bloodamp.ogg` has unwrapped.
+@overflow(wrap)
+pub fn open(body: bloodamp.ogg.Body) -> File fails { bloodamp.pcm.Error } {
+    let links: Vec<Link> = []
+    let pieces: Vec<Piece> = []
+    let bad: u64 = body.bad
+    let info: Option<bloodamp.pcm.Info> = .None
+    let total: i64 = 0
+    let bytes: u64 = 0
+    let i: u64 = 0
+    while i < body.packets.len() {
+        let link: u32 = body.packets[i].link
+        let to: u64 = i
+        while to < body.packets.len() && body.packets[to].link == link { to += 1 }
+        let packets: [bloodamp.ogg.Packet] = body.packets[i..to]
+        i = to
+        let head: [u8] = slice(body.data, packets[0])
+        let d: Decoder = try { decoder(head)? } catch {
+            bloodamp.pcm.Error { why } => { if links.is_empty() { fail bloodamp.pcm.Error { why } }; bad += 1; continue },
+        }
+        let first: u64 = 1
+        if packets.len() > 1 {
+            let t: [u8] = slice(body.data, packets[1])
+            if t.len() >= 8 && t[..8].eq(b"OpusTags") {
+                first = 2
+                if info.is_none() { bloodamp.tags.read_vorbis(t[8..], mut d.info) }
+            }
+        }
+        if info is .Some(f) { if f.format != d.info.format { bad += 1; continue } } else { info = .Some(d.info.clone()) }
+        // The positions in the file are those of the ends of pages. The first tells where the sound starts.
+        let made: i64 = 0
+        let start: Option<i64> = .None
+        let end: Option<i64> = .None
+        let base: u64 = pieces.len()
+        for p in packets[first..] {
+            let n: u64 = samples(slice(body.data, p))
+            if n > 0 { pieces.push(Piece { at: p.at, len: p.len, link: links.len().to_u32(), count: n.to_u32(), start: made }) } else { bad += 1 }
+            made += n.to_i64()
+            bytes += p.len.to_u64()
+            if p.granule < 0 { continue }
+            // One that's less than what there is so far cuts the end.
+            if start.is_none() { start = .Some(std.num.max(p.granule - made, 0)) }
+            if p.last { end = .Some(p.granule) }
+        }
+        let early: i64 = start ?? 0
+        let stop: i64 = std.num.clamp((end ?? early + made) - early, 0, made)
+        let skip: i64 = std.num.min(d.skip.to_i64(), stop)
+        for k in base..pieces.len() { pieces[k].start += total - skip }
+        links.push(Link { head: head.to_vec(), from: total, to: total + stop - skip })
+        total += stop - skip
+    }
+    let .Some(all) = info else { fail bloodamp.pcm.Error { why: "it has no sound in it" } }
+    if total == 0 { fail bloodamp.pcm.Error { why: "it has no sound in it" } }
+    all.frames = total.to_u64()
+    all.kbps = (bytes.to_f64() * 8.0 / all.seconds() / 1000.0 + 0.5).to_u32()
+    let d: Decoder = decoder(links[0].head)?
+    File { info: all, links, pieces, d, bad }
+}
+
+/// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end.
+pub fn File.next(mut f: File, d: [u8], mut out: Vec<f32>) -> u64 {
+    let channels: u64 = f.info.format.channels.to_u64()
+    while f.index < f.pieces.len() {
+        let p: Piece = f.pieces[f.index]
+        f.index += 1
+        if p.link.to_u64() != f.link {
+            f.link = p.link.to_u64()
+            // It worked before.
+            try { f.d = decoder(f.links[f.link].head)? } catch { bloodamp.pcm.Error { .. } => return 0 }
+        }
+        f.sound.clear()
+        let was: u64 = f.d.bad
+        let _ = f.d.feed(d[p.at.to_u64()..p.at.to_u64() + p.len.to_u64()], mut f.sound)
+        f.bad += f.d.bad - was
+        let from: i64 = std.num.max(std.num.max(p.start, f.links[f.link].from), f.pos.to_i64())
+        let to: i64 = std.num.min(p.start + p.count.to_i64(), f.links[f.link].to)
+        if to <= from { continue }
+        for x in f.sound[(from - p.start).to_u64() * channels..(to - p.start).to_u64() * channels] { out.push(x) }
+        f.pos = to.to_u64()
+        return (to - from).to_u64()
+    }
+    0
+}
+
+/// Moves to `frame`, or to the end if that's sooner.
+pub fn File.seek(mut f: File, frame: u64) {
+    let to: u64 = std.num.min(frame, f.info.frames)
+    let lo: u64 = 0
+    let hi: u64 = f.pieces.len()
+    let early: i64 = to.to_i64() - LEAD
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if f.pieces[mid].start + f.pieces[mid].count.to_i64() <= early { lo = mid + 1 } else { hi = mid }
+    }
+    f.index = lo
+    f.pos = to
+    f.d.cut()
+}

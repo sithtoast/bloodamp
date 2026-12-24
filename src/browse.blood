@@ -2,7 +2,7 @@
 /// another program brought.
 namespace bloodamp.browse
 
-pub const MUSIC: [str; 10] = [".wav", ".flac", ".mp3", ".ogg", ".oga", ".m4a", ".mod", ".s3m", ".xm", ".it"]
+pub const MUSIC: [str; 11] = [".wav", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".mod", ".s3m", ".xm", ".it"]
 pub const FILMS: [str; 5] = [".webm", ".mkv", ".mp4", ".m4v", ".mov"]
 /// Folders inside folders are followed this far down.
 priv const DEEPEST: u64 = 16

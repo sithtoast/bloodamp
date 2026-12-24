@@ -1,0 +1,764 @@
+/// Reads how a picture is cut up, how each piece is guessed, and the numbers it's corrected by.
+namespace bloodamp.vp9
+
+// The sizes of blocks go from 4 by 4 to 64 by 64, and between two square ones there's the tall one and then the wide one.
+priv const EIGHT: u8 = 3
+/// How wide and high they are, in squares of 8 by 8.
+priv const WIDE: [u8; 13] = [1, 1, 1, 1, 1, 2, 2, 2, 4, 4, 4, 8, 8]
+priv const HIGH: [u8; 13] = [1, 1, 1, 1, 2, 1, 2, 4, 2, 4, 8, 4, 8]
+
+// Ways to guess. Those up to here are from its surroundings, and those after it from other pictures: like the nearest
+// thing that's known, like the one after that, not moving at all, or in its own way.
+priv const LEVEL: u8 = 0
+priv const DOWN: u8 = 1
+priv const ACROSS: u8 = 2
+priv const SLOPE: u8 = 9
+priv const NEAREST_ONE: u8 = 10
+priv const NEAR_ONE: u8 = 11
+priv const STAYS: u8 = 12
+priv const OWN: u8 = 13
+
+/// Reads all columns. False if they can't all be there.
+priv fn read_tiles(mut j: Job, h: Head, g: Reading, from: u64, end: u64) -> bool needs { std.tasks.Tasks } {
+    let columns: u64 = 1u64 << h.split[0]
+    let lines: u64 = 1u64 << h.split[1]
+    while j.tiles.len() > columns { let _ = j.tiles.try_pop() }
+    while j.tiles.len() < columns { j.tiles.push(Tile {}) }
+    for i in 0..columns {
+        j.tiles[i].parts.clear()
+        j.tiles[i].from = std.num.min((i * h.across >> h.split[0]) * 8, h.cols)
+        j.tiles[i].to = std.num.min(((i + 1) * h.across >> h.split[0]) * 8, h.cols)
+    }
+    let at: u64 = from
+    for y in 0..lines {
+        let to: u64 = std.num.min(((y + 1) * h.down >> h.split[1]) * 8, h.rows)
+        for x in 0..columns {
+            let size: u64 = end - at
+            if y + 1 < lines || x + 1 < columns {
+                if at + 4 > end { return false }
+                size = std.bytes.load_u32_be(j.data, at).to_u64()
+                at += 4
+            }
+            if size == 0 || at + size > end { return false }
+            j.tiles[x].parts.push([at, at + size, to])
+            at += size
+        }
+    }
+    let d: Vec<u8> = std.mem.replace(mut j.data, [])
+    if columns > 1 { std.tasks.par_for_chunks_mut(mut j.tiles[..], 1, |_, mut one| { read_tile(mut one[0], h, g, d) }) } else { read_tile(mut j.tiles[0], h, g, d) }
+    j.data = d
+    true
+}
+
+priv fn refill<T: std.Copy>(mut v: Vec<T>, n: u64, x: T) { if v.len() == n { let _ = std.slice.fill(mut v[..], x) } else { v = std.Vec.filled(n, x.clone()) } }
+
+/// Reads one column of a picture.
+priv fn read_tile(mut t: Tile, h: Head, g: Reading, d: [u8]) {
+    let w: u64 = t.to - t.from
+    t.blocks.clear(); t.finer.clear(); t.ends.clear(); t.numbers.clear(); t.starts.clear()
+    t.counts = Counts {}
+    refill(mut t.above, w + 8, Near {})
+    refill(mut t.cuts, w + 8, 0u8)
+    refill(mut t.ways, w * 2 + 16, LEVEL)
+    for i in 0..3u64 { refill(mut t.lit[i], w * 2 + 32, 0u8) }
+    if t.cells.len() != w * h.rows { t.cells = std.Vec.filled(w * h.rows, Cell {}) }
+    if t.quarters.len() != w * h.rows { t.quarters = std.Vec.filled(w * h.rows, [STILL; 8]) }
+    if h.sorts { refill(mut t.sorts, w * h.rows, 0u8) }
+    let row: u64 = 0
+    for p in t.parts.clone() {
+        t.r = bloodamp.vp8.reader(p[0], p[1])
+        let _ = t.r.flag(d)
+        while row < p[2] {
+            t.starts.push([t.blocks.len().to_u32(), t.ends.len().to_u32(), t.numbers.len().to_u32()])
+            t.left = [Near {}; 8]
+            t.cuts_left = [0; 8]
+            t.ways_left = [LEVEL; 16]
+            t.lit_left = [[0; 16]; 3]
+            let col: u64 = t.from
+            while col < t.to { cut(mut t, h, g, d, row, col, 3); col += 8 }
+            row += 8
+        }
+    }
+    t.starts.push([t.blocks.len().to_u32(), t.ends.len().to_u32(), t.numbers.len().to_u32()])
+}
+
+/// Makes a choice in a tree, where the odds for it start at `at`.
+@inline(always) @overflow(wrap)
+priv fn choose(mut r: bloodamp.vp8.Reader, d: [u8], tree: [i8], odds: [u8], at: u64) -> u64 {
+    let i: u64 = 0
+    loop {
+        let to: i8 = tree[i + (if r.bit(d, odds[at + (i >> 1)]) { 1u64 } else { 0 })]
+        if to <= 0 { return (-to).to_u64() }
+        i = to.to_u64()
+    }
+}
+
+/// Reads a square, which may be cut into halves or quarters. Its size is 8 shifted by `log`.
+@overflow(wrap)
+priv fn cut(mut t: Tile, h: Head, g: Reading, d: [u8], row: u64, col: u64, log: u64) {
+    if row >= h.rows || col >= h.cols { return }
+    let half: u64 = (1u64 << log) >> 1
+    let x: u64 = col - t.from
+    let y: u64 = row & 7
+    let up: u64 = (t.cuts[x] >> (3 - log).to_u8() & 1).to_u64()
+    let left: u64 = (t.cuts_left[y] >> (3 - log).to_u8() & 1).to_u64()
+    let at: u64 = log * 4 + left * 2 + up
+    let below: bool = row + half < h.rows
+    let beside: bool = col + half < h.cols
+    // At the edge of the picture, some ways aren't possible.
+    let odds: [u8] = if h.alone { KEY_CUTS[at * 3..at * 3 + 3] } else { g.odds.cuts[at * 3..at * 3 + 3] }
+    let how: u64 = if below && beside { choose(mut t.r, d, CUT_TREE, odds, 0) } else if beside { if t.r.bit(d, odds[1]) { 3 } else { 1 } } else if below { if t.r.bit(d, odds[2]) { 3 } else { 2 } } else { 3 }
+    if h.learns { t.counts.cuts[at * 4 + how] += 1 }
+    let size: u8 = (log * 3).to_u8() + EIGHT
+    let small: u8 = [size, size - 1, size - 2, size - 3][how]
+    if small < EIGHT || how == 0 { block(mut t, h, g, d, row, col, small) }
+    else if how == 1 { block(mut t, h, g, d, row, col, small); if below { block(mut t, h, g, d, row + half, col, small) } }
+    else if how == 2 { block(mut t, h, g, d, row, col, small); if beside { block(mut t, h, g, d, row, col + half, small) } }
+    else {
+        cut(mut t, h, g, d, row, col, log - 1)
+        cut(mut t, h, g, d, row, col + half, log - 1)
+        cut(mut t, h, g, d, row + half, col, log - 1)
+        cut(mut t, h, g, d, row + half, col + half, log - 1)
+    }
+    if log == 0 || how != 3 {
+        // How finely it's cut, as bits that later ones look at.
+        let n: u64 = 1u64 << log
+        let a: u8 = 15u8 >> [0u8, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4][small.to_u64()]
+        let b: u8 = 15u8 >> [0u8, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4][small.to_u64()]
+        for i in 0..n { t.cuts[x + i] = a; t.cuts_left[y + i & 7] = b }
+    }
+}
+
+/// Reads a block: how it's guessed, and what to correct.
+@overflow(wrap)
+priv fn block(mut t: Tile, h: Head, g: Reading, d: [u8], row: u64, col: u64, size: u8) {
+    let s: u64 = size.to_u64()
+    let x: u64 = col - t.from
+    let y: u64 = row & 7
+    let w: u64 = t.to - t.from
+    let up: Option<Near> = if row > 0 { .Some(t.above[x]) } else { .None }
+    let left: Option<Near> = if x > 0 { .Some(t.left[y]) } else { .None }
+    let (wide, high) = (WIDE[s].to_u64(), HIGH[s].to_u64())
+    let (cw, ch) = (std.num.min(wide, w - x), std.num.min(high, h.rows - row))
+    let me: Near = Near {}
+
+    let sort: u64 = 0
+    if h.sorts {
+        if h.alone { if h.sorts_told { sort = choose(mut t.r, d, SORT_TREE, h.sort_odds, 0) } }
+        else {
+            let was: u8 = 7
+            if !h.sorts_told || h.sorts_guessed { for r in row..row + ch { for c in col..col + cw { was = std.num.min(was, g.sorts[r * h.cols + c]) } } }
+            if !h.sorts_told { sort = was.to_u64() }
+            else {
+                let same: bool = false
+                if h.sorts_guessed {
+                    let a: u8 = if up is .Some(n) { n.guessed } else { 0 }
+                    let b: u8 = if left is .Some(n) { n.guessed } else { 0 }
+                    same = t.r.bit(d, h.guess_odds[(a + b).to_u64()])
+                    if same { me.guessed = 1 }
+                }
+                sort = if same { was.to_u64() } else { choose(mut t.r, d, SORT_TREE, h.sort_odds, 0) }
+            }
+        }
+        for r in row..row + ch { for c in x..x + cw { t.sorts[r * w + c] = sort.to_u8() } }
+    }
+    let told: [bool; 4] = if h.sorts { h.kept.told[sort] } else { [false; 4] }
+
+    let empty: bool = told[3]
+    if !empty {
+        let at: u64 = (if up is .Some(n) { if n.skip { 1u64 } else { 0 } } else { 0 }) + (if left is .Some(n) { if n.skip { 1u64 } else { 0 } } else { 0 })
+        empty = t.r.bit(d, g.odds.skips[at])
+        if h.learns { t.counts.skips[at * 2 + (if empty { 1u64 } else { 0 })] += 1 }
+    }
+
+    let inter: bool = false
+    if !h.alone {
+        if told[2] { inter = h.kept.value[sort][2] != 0 }
+        else {
+            let at: u64 = 0
+            if up is .Some(a) { if left is .Some(b) { at = if a.refs[0] == 0 && b.refs[0] == 0 { 3 } else if a.refs[0] == 0 || b.refs[0] == 0 { 1 } else { 0 } } else if a.refs[0] == 0 { at = 2 } }
+            else if left is .Some(b) { if b.refs[0] == 0 { at = 2 } }
+            inter = t.r.bit(d, g.odds.inters[at])
+            if h.learns { t.counts.inters[at * 2 + (if inter { 1u64 } else { 0 })] += 1 }
+        }
+    }
+
+    let largest: u64 = if s < 3 { 0 } else { std.num.min(s / 3, 4) - (if s == 12 { 1u64 } else { 0 }) }
+    let turn: u64 = std.num.min(largest, std.num.min(h.turn, 3))
+    if h.turn == 4 && size >= EIGHT && (!empty || !inter) {
+        let a: u64 = largest
+        let b: u64 = largest
+        if up is .Some(n) { if !n.skip { a = n.turn.to_u64() } }
+        if left is .Some(n) { if !n.skip { b = n.turn.to_u64() } }
+        if left.is_none() { b = a }
+        if up.is_none() { a = b }
+        let at: u64 = if a + b > largest { 1 } else { 0 }
+        turn = choose(mut t.r, d, TURN_TREES[largest], g.odds.turns, largest * 6 + at * 3)
+        if h.learns { t.counts.turns[largest * 8 + at * 4 + turn] += 1 }
+    }
+
+    let b: Block = Block { row: row.to_u16(), col: col.to_u16(), size, turn: turn.to_u8(), skip: empty, left: x > 0 }
+    // Colours can't have larger squares than there's room for.
+    let (sx, sy) = (h.kind.half[0], h.kind.half[1])
+    b.turn_colour = if size < EIGHT { 0 } else { std.num.min(turn, std.num.min(log_of(wide * 2 >> sx), log_of(high * 2 >> sy))).to_u8() }
+    if inter { moving(mut t, h, g, d, row, col, up, left, told[3], if told[2] { h.kept.value[sort][2] } else { 0 }, mut b) }
+    else if h.alone { still(mut t, d, x, y, mut b) }
+    else {
+        // How it's guessed doesn't depend on what's around it here.
+        let r: bloodamp.vp8.Reader = t.r
+        let at: u64 = [0u64, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3][s]
+        for i in 0..4u64 {
+            if i > 0 && size >= EIGHT || (i & 1) == 1 && size == 2 { b.ways[i] = b.ways[i - 1]; continue }
+            if i >= 2 && size == 1 { b.ways[i] = b.ways[i - 2]; continue }
+            let v: u64 = choose(mut r, d, WAY_TREE, g.odds.ways, at * 9)
+            if h.learns { t.counts.ways[at * 10 + v] += 1 }
+            b.ways[i] = v.to_u8()
+        }
+        let v: u64 = choose(mut r, d, WAY_TREE, g.odds.colours, b.ways[3].to_u64() * 9)
+        if h.learns { t.counts.colours[b.ways[3].to_u64() * 10 + v] += 1 }
+        b.colour = v.to_u8()
+        t.r = r
+    }
+    let way: u8 = b.ways[3]
+    b.level = h.levels[sort * 8 + b.refs[0].to_u64() * 2 + (if way >= NEAREST_ONE && way != STAYS { 1u64 } else { 0 })]
+
+    let c: Cell = Cell { refs: b.refs, size, way }
+    if inter { c.moves = if size < EIGHT { let q: [Vector; 8] = t.finer[b.at.to_u64()]; [q[3], q[7]] } else { b.moves } }
+    for r in row..row + ch {
+        for k in x..x + cw { t.cells[r * w + k] = c }
+        if inter && size < EIGHT { t.quarters[r * w + x] = t.finer[b.at.to_u64()] }
+    }
+
+    if !empty {
+        let was: (u64, u64) = (t.ends.len(), t.numbers.len())
+        let any: bool = corrections(mut t, h, g, d, b, h.steps[sort])
+        if !any && inter && size >= EIGHT { b.skip = true; empty = true; t.ends.truncate(was.0); t.numbers.truncate(was.1) }
+    }
+    else {
+        for p in 0..3u64 {
+            let (sx, sy): (u64, u64) = if p == 0 { (0, 0) } else { (sx, sy) }
+            for i in x * 2 >> sx..(x + wide) * 2 >> sx { t.lit[p][i] = 0 }
+            for i in y * 2 >> sy..(y + high) * 2 >> sy { t.lit_left[p][i & 15] = 0 }
+        }
+    }
+    b.smooth = empty && inter
+    me.skip = empty
+    me.turn = turn.to_u8()
+    me.refs = b.refs
+    me.filter = if inter { b.filter } else { 3 }
+    for i in 0..wide { t.above[x + i] = me }
+    for i in 0..high { t.left[y + i & 7] = me }
+    t.blocks.push(b)
+}
+
+/// 0 for 1, 1 for 2, up to 3 for 8 and more: squares of 4 by 4 next to each other that are corrected at once.
+@inline(always)
+priv fn log_of(n: u64) -> u64 { if n >= 8 { 3 } else if n >= 4 { 2 } else if n >= 2 { 1 } else { 0 } }
+
+/// How a block in a picture that needs no others is guessed, for which the odds depend on what's next to it.
+@overflow(wrap)
+priv fn still(mut t: Tile, d: [u8], x: u64, y: u64, mut b: Block) {
+    let r: bloodamp.vp8.Reader = t.r
+    let (wide, high) = (WIDE[b.size.to_u64()].to_u64(), HIGH[b.size.to_u64()].to_u64())
+    for i in 0..4u64 {
+        if i > 0 && b.size >= EIGHT || (i & 1) == 1 && b.size == 2 { b.ways[i] = b.ways[i - 1]; continue }
+        if i >= 2 && b.size == 1 { b.ways[i] = b.ways[i - 2]; continue }
+        let up: u8 = if i >= 2 { b.ways[i - 2] } else { t.ways[x * 2 + i] }
+        let left: u8 = if (i & 1) == 1 { b.ways[i - 1] } else { t.ways_left[y * 2 + (i >> 1) & 15] }
+        b.ways[i] = choose(mut r, d, WAY_TREE, KEY_WAYS, (up.to_u64() * 10 + left.to_u64()) * 9).to_u8()
+    }
+    b.colour = choose(mut r, d, WAY_TREE, KEY_COLOURS, b.ways[3].to_u64() * 9).to_u8()
+    for i in 0..wide { t.ways[(x + i) * 2] = b.ways[2]; t.ways[(x + i) * 2 + 1] = b.ways[3] }
+    for i in 0..high { t.ways_left[(y + i) * 2 & 15] = b.ways[1]; t.ways_left[(y + i) * 2 + 1 & 15] = b.ways[3] }
+    t.r = r
+}
+
+@inline(always)
+priv fn as_one(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+/// Which odds there are for a block being from two pictures.
+priv fn pair_place(up: Option<Near>, left: Option<Near>, fixed: u8) -> u64 {
+    match up {
+        .Some(a) => match left {
+            .Some(b) => {
+                let one: bool = a.refs[1] == 0
+                let two: bool = b.refs[1] == 0
+                if one && two { as_one((a.refs[0] == fixed) != (b.refs[0] == fixed)) }
+                else if one { 2 + as_one(a.refs[0] == fixed || a.refs[0] == 0) }
+                else if two { 2 + as_one(b.refs[0] == fixed || b.refs[0] == 0) }
+                else { 4 }
+            },
+            .None => if a.refs[1] == 0 { as_one(a.refs[0] == fixed) } else { 3 },
+        },
+        .None => match left { .Some(b) => if b.refs[1] == 0 { as_one(b.refs[0] == fixed) } else { 3 }, .None => 1 },
+    }
+}
+
+/// And for which the other of the two is. `other` says where that is in a pair.
+priv fn other_place(up: Option<Near>, left: Option<Near>, h: Head, other: u64) -> u64 {
+    let last: u8 = h.either[1]
+    let alone: Option<Near> = up
+    if up is .Some(a) {
+        if left is .Some(b) {
+            if a.refs[0] == 0 && b.refs[0] == 0 { return 2 }
+            if a.refs[0] == 0 || b.refs[0] == 0 {
+                let n: Near = if a.refs[0] == 0 { b } else { a }
+                return 1 + 2 * as_one((if n.refs[1] == 0 { n.refs[0] } else { n.refs[other] }) != last)
+            }
+            let (one, two) = (a.refs[1] == 0, b.refs[1] == 0)
+            let p: u8 = if one { a.refs[0] } else { a.refs[other] }
+            let q: u8 = if two { b.refs[0] } else { b.refs[other] }
+            if p == q && p == last { return 0 }
+            if one && two {
+                if p == h.fixed && q == h.either[0] || q == h.fixed && p == h.either[0] { return 4 }
+                return if p == q { 3 } else { 1 }
+            }
+            if one || two {
+                let (pair, single) = if two { (p, q) } else { (q, p) }
+                if pair == last && single != last { return 1 }
+                if single == last && pair != last { return 2 }
+                return 4
+            }
+            return if p == q { 4 } else { 2 }
+        }
+    } else { alone = left }
+    match alone {
+        .Some(n) => if n.refs[0] == 0 { 2 } else if n.refs[1] == 0 { 3 * as_one(n.refs[0] != last) } else { 4 * as_one(n.refs[other] != last) },
+        .None => 2,
+    }
+}
+
+@inline(always)
+priv fn has(n: Near, ref: u8) -> bool { n.refs[0] == ref || n.refs[1] == ref }
+
+/// For a single one: whether it's the last picture.
+priv fn last_place(up: Option<Near>, left: Option<Near>) -> u64 {
+    let alone: Option<Near> = up
+    if up is .Some(a) {
+        if left is .Some(b) {
+            if a.refs[0] == 0 && b.refs[0] == 0 { return 2 }
+            if a.refs[0] == 0 { alone = left }
+            else if b.refs[0] != 0 {
+                let (one, two) = (a.refs[1] == 0, b.refs[1] == 0)
+                if one && two { return 2 * as_one(a.refs[0] == 1) + 2 * as_one(b.refs[0] == 1) }
+                if !one && !two { return 1 + as_one(has(a, 1) || has(b, 1)) }
+                let (single, pair) = if one { (a, b) } else { (b, a) }
+                return if single.refs[0] == 1 { 3 + as_one(has(pair, 1)) } else { as_one(has(pair, 1)) }
+            }
+        }
+    } else { alone = left }
+    match alone {
+        .Some(n) => if n.refs[0] == 0 { 2 } else if n.refs[1] == 0 { 4 * as_one(n.refs[0] == 1) } else { 1 + as_one(has(n, 1)) },
+        .None => 2,
+    }
+}
+
+/// And if it isn't, which of the other two it is.
+priv fn golden_place(up: Option<Near>, left: Option<Near>) -> u64 {
+    if up is .Some(a) {
+        if left is .Some(b) {
+            if a.refs[0] == 0 && b.refs[0] == 0 { return 2 }
+            if a.refs[0] == 0 || b.refs[0] == 0 {
+                let n: Near = if a.refs[0] == 0 { b } else { a }
+                if n.refs[1] != 0 { return 1 + 2 * as_one(has(n, 2)) }
+                return if n.refs[0] == 1 { 3 } else { 4 * as_one(n.refs[0] == 2) }
+            }
+            let (one, two) = (a.refs[1] == 0, b.refs[1] == 0)
+            if one && two {
+                if a.refs[0] == 1 && b.refs[0] == 1 { return 3 }
+                if a.refs[0] == 1 { return 4 * as_one(b.refs[0] == 2) }
+                if b.refs[0] == 1 { return 4 * as_one(a.refs[0] == 2) }
+                return 2 * as_one(a.refs[0] == 2) + 2 * as_one(b.refs[0] == 2)
+            }
+            if !one && !two { return if a.refs[0] == b.refs[0] && a.refs[1] == b.refs[1] { 3 * as_one(has(a, 2)) } else { 2 } }
+            let (single, pair) = if one { (a, b) } else { (b, a) }
+            return if single.refs[0] == 2 { 3 + as_one(has(pair, 2)) } else if single.refs[0] == 3 { as_one(has(pair, 2)) } else { 1 + 2 * as_one(has(pair, 2)) }
+        }
+    }
+    match if up.is_some() { up } else { left } {
+        .Some(n) => if n.refs[0] == 0 || n.refs[0] == 1 && n.refs[1] == 0 { 2 } else if n.refs[1] == 0 { 4 * as_one(n.refs[0] == 2) } else { 3 * as_one(has(n, 2)) },
+        .None => 2,
+    }
+}
+
+/// How a block that comes from other pictures moves.
+@overflow(wrap)
+priv fn moving(mut t: Tile, h: Head, g: Reading, d: [u8], row: u64, col: u64, up: Option<Near>, left: Option<Near>, stays: bool, told: i32, mut b: Block) {
+    if told != 0 { b.refs = [told.to_u8() & 3, 0] }
+    else {
+        let two: bool = h.pairs == 1
+        if h.pairs == 2 {
+            let at: u64 = pair_place(up, left, h.fixed)
+            two = t.r.bit(d, g.odds.pairs[at])
+            if h.learns { t.counts.pairs[at * 2 + as_one(two)] += 1 }
+        }
+        if two {
+            let where: u64 = as_one(h.later[h.fixed.to_u64()])
+            let at: u64 = other_place(up, left, h, 1 - where)
+            let which: u64 = as_one(t.r.bit(d, g.odds.pair_refs[at]))
+            if h.learns { t.counts.pair_refs[at * 2 + which] += 1 }
+            b.refs[where] = h.fixed
+            b.refs[1 - where] = h.either[which]
+        } else {
+            let at: u64 = last_place(up, left)
+            let other: u64 = as_one(t.r.bit(d, g.odds.refs[at * 2]))
+            if h.learns { t.counts.refs[at * 4 + other] += 1 }
+            if other == 1 {
+                let at: u64 = golden_place(up, left)
+                let which: u64 = as_one(t.r.bit(d, g.odds.refs[at * 2 + 1]))
+                if h.learns { t.counts.refs[at * 4 + 2 + which] += 1 }
+                b.refs[0] = 2 + which.to_u8()
+            } else { b.refs[0] = 1 }
+        }
+    }
+    let many: u64 = if b.refs[1] > 0 { 2 } else { 1 }
+    let place: u64 = 0
+    let near: [[Vector; 2]; 2] = [[STILL; 2]; 2]
+    for i in 0..many {
+        let (found, at) = around(t, h, g, row, col, b.size, b.refs[i], .None)
+        if i == 0 { place = at }
+        for k in 0..2u64 { near[i][k] = limit(calm(found[k], h.fine), h, row, col, b.size, 1248) }
+    }
+    let way: u8 = STAYS
+    if !stays && b.size >= EIGHT { way = read_way(mut t, h, g, d, place) }
+    b.filter = h.filter
+    if h.filter == 4 {
+        let p: u8 = if left is .Some(n) { n.filter } else { 3 }
+        let q: u8 = if up is .Some(n) { n.filter } else { 3 }
+        let at: u64 = if p == q { p } else if p == 3 { q } else if q == 3 { p } else { 3 }.to_u64()
+        let v: u64 = choose(mut t.r, d, FILTER_TREE, g.odds.filters, at * 2)
+        if h.learns { t.counts.filters[at * 3 + v] += 1 }
+        b.filter = v.to_u8()
+    }
+    if b.size >= EIGHT {
+        for i in 0..many { b.moves[i] = if way == OWN { read_move(mut t, h, g, d, near[i][0]) } else if way == STAYS { STILL } else { near[i][(way - NEAREST_ONE).to_u64()] } }
+        b.ways = [way; 4]
+        return
+    }
+    let q: [Vector; 8] = [STILL; 8]
+    for i in 0..4u64 {
+        // Two next to each other or above each other can be the same.
+        let from: u64 = if (i & 1) == 1 && b.size == 2 { i - 1 } else if i >= 2 && b.size == 1 { i - 2 } else { i }
+        if from != i { q[i] = q[from]; q[4 + i] = q[4 + from]; b.ways[i] = b.ways[from]; continue }
+        way = read_way(mut t, h, g, d, place)
+        b.ways[i] = way
+        for k in 0..many {
+            q[k * 4 + i] = if way == OWN { read_move(mut t, h, g, d, near[k][0]) } else if way == STAYS { STILL } else {
+                let (found, _) = around(t, h, g, row, col, b.size, b.refs[k], .Some(i))
+                nearest_of(found, q, k * 4, i)[(way - NEAREST_ONE).to_u64()]
+            }
+        }
+    }
+    b.at = t.finer.len().to_u32()
+    t.finer.push(q)
+}
+
+/// For one of the quarters of the smallest blocks: the others that are known come first.
+@overflow(wrap)
+priv fn nearest_of(found: [Vector; 2], q: [Vector; 8], k: u64, i: u64) -> [Vector; 2] {
+    if i == 0 { return found }
+    let first: Vector = if i == 3 { q[k + 2] } else { q[k] }
+    if i == 3 { for o in [q[k + 1], q[k]] { if o != first { return [first, o] } } }
+    for o in found { if o != first { return [first, o] } }
+    [first, STILL]
+}
+
+@inline
+priv fn read_way(mut t: Tile, h: Head, g: Reading, d: [u8], place: u64) -> u8 {
+    let v: u64 = choose(mut t.r, d, MOVE_TREE, g.odds.moves, place * 3)
+    if h.learns { t.counts.moves[place * 4 + v] += 1 }
+    NEAREST_ONE + v.to_u8()
+}
+
+@inline(always)
+priv fn is_slow(v: Vector) -> bool { v.x.to_i32().abs() < 64 && v.y.to_i32().abs() < 64 }
+
+/// Movements only go by eighths if they're short and the picture allows it.
+@inline(always) @overflow(wrap)
+priv fn calm(v: Vector, fine: bool) -> Vector {
+    if fine && is_slow(v) { return v }
+    Vector { x: even(v.x), y: even(v.y) }
+}
+@inline(always) @overflow(wrap)
+priv fn even(v: i16) -> i16 { if v & 1 == 0 { v } else if v > 0 { v - 1 } else { v + 1 } }
+
+/// Keeps a block from going further than `far` outside the picture.
+@inline(always) @overflow(wrap)
+priv fn limit(v: Vector, h: Head, row: u64, col: u64, size: u8, far: i64) -> Vector {
+    let (r, c) = (row.to_i64() * 64, col.to_i64() * 64)
+    let (w, t) = (WIDE[size.to_u64()].to_i64(), HIGH[size.to_u64()].to_i64())
+    Vector {
+        x: std.num.clamp(v.x.to_i64(), -c - far, std.num.max((h.cols.to_i64() - w) * 64 - c + far, -c - far)).to_i16(),
+        y: std.num.clamp(v.y.to_i64(), -r - far, std.num.max((h.rows.to_i64() - t) * 64 - r + far, -r - far)).to_i16(),
+    }
+}
+
+/// Where to look for how a block may move: rows and columns from it, eight for each size.
+priv const PLACES: [i8; 208] = [
+    -1, 0, 0, -1, -1, -1, -2, 0, 0, -2, -2, -1, -1, -2, -2, -2,
+    -1, 0, 0, -1, -1, -1, -2, 0, 0, -2, -2, -1, -1, -2, -2, -2,
+    -1, 0, 0, -1, -1, -1, -2, 0, 0, -2, -2, -1, -1, -2, -2, -2,
+    -1, 0, 0, -1, -1, -1, -2, 0, 0, -2, -2, -1, -1, -2, -2, -2,
+    0, -1, -1, 0, 1, -1, -1, -1, 0, -2, -2, 0, -2, -1, -1, -2,
+    -1, 0, 0, -1, -1, 1, -1, -1, -2, 0, 0, -2, -1, -2, -2, -1,
+    -1, 0, 0, -1, -1, 1, 1, -1, -1, -1, -3, 0, 0, -3, -3, -3,
+    0, -1, -1, 0, 2, -1, -1, -1, -1, 1, 0, -3, -3, 0, -3, -3,
+    -1, 0, 0, -1, -1, 2, -1, -1, 1, -1, -3, 0, 0, -3, -3, -3,
+    -1, 1, 1, -1, -1, 2, 2, -1, -1, -1, -3, 0, 0, -3, -3, -3,
+    0, -1, -1, 0, 4, -1, -1, 2, -1, -1, 0, -3, -3, 0, 2, -1,
+    -1, 0, 0, -1, -1, 4, 2, -1, -1, -1, -3, 0, 0, -3, -1, 2,
+    -1, 3, 3, -1, -1, 4, 4, -1, -1, -1, -1, 0, 0, -1, -1, 6]
+
+/// Adds a movement unless it's there already. True once there are two.
+@inline(always) @overflow(wrap)
+priv fn add_move(mut out: [Vector; 2], mut n: u64, v: Vector) -> bool {
+    if n == 1 { if v == out[0] { return false }; out[1] = v; n = 2; return true }
+    out[0] = v
+    n = 1
+    false
+}
+@inline(always) @overflow(wrap)
+priv fn turned(v: Vector, over: bool) -> Vector { if over { Vector { x: -v.x, y: -v.y } } else { v } }
+
+/// The first two ways that things around a block moved, and which odds go with that. For a quarter of the smallest
+/// ones, `quarter` says which.
+@overflow(wrap)
+priv fn around(t: Tile, h: Head, g: Reading, row: u64, col: u64, size: u8, ref: u8, quarter: Option<u64>) -> ([Vector; 2], u64) {
+    let out: [Vector; 2] = [STILL; 2]
+    let w: u64 = t.to - t.from
+    // Moving ones next to it count little, and others more.
+    let seen: u64 = 0
+    let n: u64 = 0
+    let done: bool = false
+    let cells: [Cell; 8] = [Cell {}; 8]
+    let there: u32 = 0
+    for i in 0..8u64 {
+        let dy: i64 = PLACES[size.to_u64() * 16 + i * 2].to_i64()
+        let dx: i64 = PLACES[size.to_u64() * 16 + i * 2 + 1].to_i64()
+        let r: u64 = row + dy.to_u64()
+        let c: u64 = col + dx.to_u64() - t.from
+        if r >= h.rows || c >= w { continue }
+        let q: Cell = t.cells[r * w + c]
+        if i < 2 {
+            seen += [9u64, 9, 9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 3, 1, 9, 9][(q.way & 15).to_u64()]
+            if done { continue }
+            for k in 0..2u64 {
+                if q.refs[k] != ref { continue }
+                let v: Vector = q.moves[k]
+                if quarter is .Some(b) { if q.size < EIGHT { v = t.quarters[r * w + c][k * 4 + [1u64, 2, 1, 3, 3, 2, 3, 3][b * 2 + as_one(dx == 0)]] } }
+                done = add_move(mut out, mut n, v)
+                break
+            }
+        }
+        else {
+            if done { break }
+            if q.refs[0] == ref { done = add_move(mut out, mut n, q.moves[0]) } else if q.refs[1] == ref { done = add_move(mut out, mut n, q.moves[1]) }
+        }
+        cells[i] = q
+        there |= 1u32 << i.to_u32()
+    }
+    let place: u64 = [2u64, 3, 4, 1, 3, 0, 0, 0, 0, 5, 5, 0, 5, 0, 0, 0, 0, 0, 6][std.num.min(seen, 18)]
+    let was: Cell = Cell {}
+    if !done && h.past {
+        for p in g.past { if col >= p.from && col < p.to { was = p.cells[row * (p.to - p.from) + col - p.from]; break } }
+        if was.refs[0] == ref { done = add_move(mut out, mut n, was.moves[0]) } else if was.refs[1] == ref { done = add_move(mut out, mut n, was.moves[1]) }
+    }
+    if !done {
+        // Then those to other pictures, turned over if they go the other way in time.
+        for i in 0..8u64 { if there >> i.to_u32() & 1 == 1 { if other_moves(mut out, mut n, cells[i], ref, h) { done = true; break } } }
+    }
+    if !done && h.past { let _ = other_moves(mut out, mut n, was, ref, h) }
+    for i in 0..2u64 { out[i] = limit(out[i], h, row, col, size, 128) }
+    (out, place)
+}
+
+@overflow(wrap)
+priv fn other_moves(mut out: [Vector; 2], mut n: u64, q: Cell, ref: u8, h: Head) -> bool {
+    let to: bool = h.later[ref.to_u64()]
+    if q.refs[0] != 0 && q.refs[0] != ref { if add_move(mut out, mut n, turned(q.moves[0], h.later[q.refs[0].to_u64() & 3] != to)) { return true } }
+    if q.refs[1] != 0 && q.refs[1] != ref && q.moves[0] != q.moves[1] { if add_move(mut out, mut n, turned(q.moves[1], h.later[q.refs[1].to_u64() & 3] != to)) { return true } }
+    false
+}
+
+/// A movement that says how it differs from `near`.
+@overflow(wrap)
+priv fn read_move(mut t: Tile, h: Head, g: Reading, d: [u8], near: Vector) -> Vector {
+    let fine: bool = h.fine && is_slow(near)
+    let joint: u64 = choose(mut t.r, d, JOINT_TREE, g.odds.joints, 0)
+    if h.learns { t.counts.joints[joint] += 1 }
+    let v: Vector = near
+    if joint >= 2 { v.y += read_far(mut t, h, g, d, 0, fine) }
+    if (joint & 1) == 1 { v.x += read_far(mut t, h, g, d, 1, fine) }
+    v
+}
+
+@overflow(wrap)
+priv fn read_far(mut t: Tile, h: Head, g: Reading, d: [u8], i: u64, fine: bool) -> i16 {
+    let r: bloodamp.vp8.Reader = t.r
+    let minus: bool = r.bit(d, g.odds.signs[i])
+    let class: u64 = choose(mut r, d, CLASS_TREE, g.odds.classes, i * 10)
+    let whole: u64 = 0
+    let part: u64 = 0
+    let last: u64 = 1
+    if class == 0 {
+        whole = as_one(r.bit(d, g.odds.nears[i]))
+        part = choose(mut r, d, PART_TREE, g.odds.near_parts, (i * 2 + whole) * 3)
+        if fine { last = as_one(r.bit(d, g.odds.near_fines[i])) }
+    } else {
+        for k in 0..class { whole |= as_one(r.bit(d, g.odds.bits[i * 10 + k])) << k }
+        part = choose(mut r, d, PART_TREE, g.odds.parts, i * 3)
+        if fine { last = as_one(r.bit(d, g.odds.fines[i])) }
+    }
+    if h.learns {
+        t.counts.signs[i * 2 + as_one(minus)] += 1
+        t.counts.classes[i * 11 + class] += 1
+        if class == 0 {
+            t.counts.nears[i * 2 + whole] += 1
+            t.counts.near_parts[(i * 2 + whole) * 4 + part] += 1
+            t.counts.near_fines[i * 2 + last] += 1
+        } else {
+            for k in 0..class { t.counts.bits[(i * 10 + k) * 2 + (whole >> k & 1)] += 1 }
+            t.counts.parts[i * 4 + part] += 1
+            t.counts.fines[i * 2 + last] += 1
+        }
+    }
+    t.r = r
+    let v: u64 = (if class == 0 { 0u64 } else { 2u64 << (class + 2) }) + (whole << 3 | part << 1 | last) + 1
+    if minus { -(v.to_i32()) } else { v.to_i32() }.to_i16()
+}
+
+/// Which ways to guess go with which waves: 1 if they rise down the square, 2 if across, 3 for both.
+priv const RISING: [u8; 16] = [0, 1, 2, 0, 3, 1, 2, 2, 1, 3, 0, 0, 0, 0, 0, 0]
+
+/// Reads the numbers that a block is corrected by. False if there are none.
+@overflow(wrap)
+priv fn corrections(mut t: Tile, h: Head, g: Reading, d: [u8], b: Block, steps: [i32; 4]) -> bool {
+    let any: bool = false
+    let inter: bool = b.refs[0] > 0
+    let (x, y) = (b.col.to_u64() - t.from, b.row.to_u64() & 7)
+    let (wide, high) = (WIDE[b.size.to_u64()].to_u64() * 2, HIGH[b.size.to_u64()].to_u64() * 2)
+    for p in 0..3u64 {
+        let (sx, sy): (u64, u64) = if p == 0 { (0, 0) } else { (h.kind.half[0], h.kind.half[1]) }
+        let log: u64 = (if p == 0 { b.turn } else { b.turn_colour }).to_u64()
+        let n: u64 = 1u64 << log
+        // In squares of 4 by 4: where it starts, and how much of it is in the picture.
+        let (left, top) = (x * 2 >> sx, y * 2 >> sy)
+        let (w, t_high) = (std.num.max(wide >> sx, 1), std.num.max(high >> sy, 1))
+        let most_x: u64 = std.num.min(w, (h.cols * 2 + sx >> sx) - (b.col.to_u64() * 2 >> sx))
+        let most_y: u64 = std.num.min(t_high, (h.rows * 2 + sy >> sy) - (b.row.to_u64() * 2 >> sy))
+        let i: u64 = 0
+        let v: u64 = 0
+        while v < t_high {
+            let u: u64 = 0
+            while u < w {
+                let lit: u8 = 0
+                if u < most_x && v < most_y {
+                    let up: u8 = 0
+                    let side: u8 = 0
+                    for k in 0..std.num.min(n, most_x - u) { up |= t.lit[p][left + u + k] }
+                    for k in 0..std.num.min(n, most_y - v) { side |= t.lit_left[p][top + v + k & 15] }
+                    let how: u8 = if p > 0 || inter || h.exact || log == 3 { 0 } else { RISING[(if log == 0 && b.size < EIGHT { b.ways[i & 3] } else { b.ways[3] }).to_u64()] }
+                    let end: u64 = numbers_of(mut t, h, g, d, log, as_one(p > 0) * 2 + as_one(inter), (up + side).to_u64(), how, steps[as_one(p > 0) * 2], steps[as_one(p > 0) * 2 + 1])
+                    t.ends.push(end.to_u16())
+                    if end > 0 { lit = 1; any = true }
+                }
+                for k in 0..n { t.lit[p][left + u + k] = lit; t.lit_left[p][top + v + k & 15] = lit }
+                i += 1
+                u += n
+            }
+            v += n
+        }
+    }
+    any
+}
+
+/// Which band of odds the numbers of a square belong to, for the smallest ones, and for others.
+priv const BANDS_4: [u8; 17] = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5]
+priv const BANDS: [u8; 22] = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5]
+priv const LAST_BITS: [u8; 14] = [254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+/// How many more bits the six kinds of larger numbers have, and what they start at.
+priv const MORE_ODDS: [[u8; 5]; 5] = [[159, 0, 0, 0, 0], [165, 145, 0, 0, 0], [173, 148, 140, 0, 0], [176, 155, 140, 135, 0], [180, 157, 141, 134, 130]]
+
+/// The numbers of one square, in the order that most are at the start in. Answers how many there are.
+@overflow(wrap)
+priv fn numbers_of(mut t: Tile, h: Head, g: Reading, d: [u8], log: u64, sort: u64, lit: u64, how: u8, first: i32, others: i32) -> u64 {
+    match log {
+        0 => match how { 1 => numbers_in(mut t, h, g, d, ROWS_4, BANDS_4, 0, sort, lit, first, others), 2 => numbers_in(mut t, h, g, d, COLUMNS_4, BANDS_4, 0, sort, lit, first, others), _ => numbers_in(mut t, h, g, d, ZIGZAG_4, BANDS_4, 0, sort, lit, first, others) },
+        1 => match how { 1 => numbers_in(mut t, h, g, d, ROWS_8, BANDS, 1, sort, lit, first, others), 2 => numbers_in(mut t, h, g, d, COLUMNS_8, BANDS, 1, sort, lit, first, others), _ => numbers_in(mut t, h, g, d, ZIGZAG_8, BANDS, 1, sort, lit, first, others) },
+        2 => match how { 1 => numbers_in(mut t, h, g, d, ROWS_16, BANDS, 2, sort, lit, first, others), 2 => numbers_in(mut t, h, g, d, COLUMNS_16, BANDS, 2, sort, lit, first, others), _ => numbers_in(mut t, h, g, d, ZIGZAG_16, BANDS, 2, sort, lit, first, others) },
+        _ => numbers_in(mut t, h, g, d, ZIGZAG_32, BANDS, 3, sort, lit, first, others),
+    }
+}
+
+@overflow(wrap)
+priv fn numbers_in(mut t: Tile, h: Head, g: Reading, d: [u8], scan: [u32], bands: [u8], log: u64, sort: u64, lit: u64, first: i32, others: i32) -> u64 {
+    let r: bloodamp.vp8.Reader = t.r
+    let from: u64 = (log * 4 + sort) * 36
+    let most: u64 = scan.len()
+    // How many aren't 0 comes first.
+    let start: u64 = t.numbers.len()
+    t.numbers.push(0)
+    let last_band: u64 = bands.len() - 1
+    let by: i32 = first
+    let c: u64 = 0
+    let place: u64 = from + lit
+    let check: bool = true
+    let learns: bool = h.learns
+    while c < most {
+        let p1: u8 = g.odds.numbers[place * 3 + 1]
+        if check {
+            let more: bool = r.bit(d, g.odds.numbers[place * 3])
+            if learns { t.counts.more[place * 2 + as_one(more)] += 1 }
+            if !more { break }
+        }
+        let s: u32 = scan[c]
+        let at: u64 = (s & 1023).to_u64()
+        let size: u8 = 0
+        if !r.bit(d, p1) {
+            if learns { t.counts.numbers[place * 3] += 1 }
+            check = false
+        }
+        else {
+            check = true
+            let v: i32 = 1
+            let p2: u8 = g.odds.numbers[place * 3 + 2]
+            if !r.bit(d, p2) { if learns { t.counts.numbers[place * 3 + 1] += 1 }; size = 1 }
+            else {
+                if learns { t.counts.numbers[place * 3 + 2] += 1 }
+                let o: u64 = (std.num.max(p2, 1) - 1).to_u64() * 8
+                if !r.bit(d, LARGER[o]) {
+                    if !r.bit(d, LARGER[o + 1]) { v = 2; size = 2 }
+                    else { v = if r.bit(d, LARGER[o + 2]) { 4 } else { 3 }; size = 3 }
+                }
+                else {
+                    let kind: u64 = if !r.bit(d, LARGER[o + 3]) { as_one(r.bit(d, LARGER[o + 4])) } else if !r.bit(d, LARGER[o + 5]) { 2 + as_one(r.bit(d, LARGER[o + 6])) } else { 4 + as_one(r.bit(d, LARGER[o + 7])) }
+                    size = if kind < 2 { 4 } else { 5 }
+                    v = 0
+                    if kind < 5 {
+                        for k in 0..kind + 1 { v = v * 2 + as_one(r.bit(d, MORE_ODDS[kind][k])).to_i32() }
+                        v += [5i32, 7, 11, 19, 35][kind]
+                    } else {
+                        for _ in 8..h.kind.deep { v = v * 2 + as_one(r.bit(d, 255)).to_i32() }
+                        for k in 0..14u64 { v = v * 2 + as_one(r.bit(d, LAST_BITS[k])).to_i32() }
+                        v += 67
+                    }
+                }
+            }
+            let x: i64 = v.to_i64() * by.to_i64()
+            if log == 3 { x = x >> 1 }
+            let x: i32 = std.num.min(x, 0x1f_ffff).to_i32()
+            if r.flag(d) { x = -x }
+            t.numbers.push(x << 10 | at.to_i32())
+        }
+        t.near[at] = size
+        by = others
+        c += 1
+        if c >= most { break }
+        let s: u32 = scan[c]
+        let band: u64 = bands[std.num.min(c, last_band)].to_u64()
+        place = from + band * 6 + (1 + t.near[(s >> 10 & 1023).to_u64()].to_u64() + t.near[(s >> 20 & 1023).to_u64()].to_u64() >> 1)
+    }
+    t.r = r
+    if c == 0 { let _ = t.numbers.try_pop() } else { t.numbers[start] = (t.numbers.len() - start - 1).to_i32() }
+    c
+}

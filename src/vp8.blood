@@ -122,13 +122,21 @@ priv const MOST: u64 = 40_000_000
 
 /// Reads choices that were packed by how likely they are.
 @derive(Copy)
-priv struct Reader { at: u64, end: u64, value: u64, range: u32, spare: i32 }
+pub struct Reader { pub at: u64, priv end: u64, priv value: u64, priv range: u32, priv spare: i32 }
 
-priv fn reader(from: u64, end: u64) -> Reader { Reader { at: from, end, value: 0, range: 255, spare: -8 } }
+pub fn reader(from: u64, end: u64) -> Reader { Reader { at: from, end, value: 0, range: 255, spare: -8 } }
 
 /// Past the end there are only zeros.
 @cold @overflow(wrap)
 priv fn Reader.refill(mut r: Reader, d: [u8]) {
+    if r.at + 8 <= r.end && r.end <= d.len() {
+        // Only whole bytes are done with. The rest of the last one is put in again later, where it is already.
+        r.value |= std.bytes.load_u64_be(d, r.at) >> (r.spare + 8).to_u64()
+        let bytes: i32 = (56 - r.spare) >> 3
+        r.at += bytes.to_u64()
+        r.spare += bytes * 8
+        return
+    }
     let shift: i32 = 48 - r.spare
     while shift >= 0 {
         if r.at < r.end { r.value |= d[r.at].to_u64() << shift.to_u64(); r.at += 1 }
@@ -139,7 +147,7 @@ priv fn Reader.refill(mut r: Reader, d: [u8]) {
 
 /// A choice that's 0 with odds of `odds` in 256.
 @inline(always) @overflow(wrap)
-priv fn Reader.bit(mut r: Reader, d: [u8], odds: u8) -> bool {
+pub fn Reader.bit(mut r: Reader, d: [u8], odds: u8) -> bool {
     if r.spare < 0 { r.refill(d) }
     let split: u32 = 1 + (((r.range - 1) * odds.to_u32()) >> 8)
     let big: u64 = split.to_u64() << 56
@@ -154,9 +162,9 @@ priv fn Reader.bit(mut r: Reader, d: [u8], odds: u8) -> bool {
 }
 
 @inline
-priv fn Reader.flag(mut r: Reader, d: [u8]) -> bool { r.bit(d, 128) }
+pub fn Reader.flag(mut r: Reader, d: [u8]) -> bool { r.bit(d, 128) }
 
-priv fn Reader.number(mut r: Reader, d: [u8], bits: u64) -> i32 {
+pub fn Reader.number(mut r: Reader, d: [u8], bits: u64) -> i32 {
     let n: i32 = 0
     for _ in 0..bits { n = n * 2 + (if r.flag(d) { 1 } else { 0 }) }
     n

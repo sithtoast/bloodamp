@@ -33,15 +33,19 @@ pub struct Still {
     pub p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {},
 }
 
+@derive(Copy)
+priv enum Kind { H264, H265, Vp9 }
+
 priv struct Worker {
     reader: Option<bloodamp.reader.Reader> = .None,
     track: u64 = 0,
-    /// One decoder for each kind of pictures. For H.264 and H.265, which one it is, and how many bytes say how long
-    /// the parts of a packet are.
+    /// One decoder for each kind of pictures. For all but VP8, which one it is. For H.264 and H.265, how many bytes say
+    /// how long the parts of a packet are, or 0 for VP9.
     vp8: bloodamp.vp8.Decoder = bloodamp.vp8.decoder(),
     h264: bloodamp.h264.Decoder = bloodamp.h264.decoder(),
     h265: bloodamp.h265.Decoder = bloodamp.h265.decoder(),
-    newer: bool = false,
+    vp9: bloodamp.vp9.Decoder = bloodamp.vp9.decoder(2),
+    kind: Kind = .H264,
     size: Option<u64> = .None,
     /// How many quarters to turn the pictures to the right, and room for doing it.
     turned: u32 = 0,
@@ -61,7 +65,7 @@ priv struct Worker {
     ended: bool = true,
 }
 
-/// Added to times on their way through those two decoders, which only count up from 0.
+/// Added to times on their way through those decoders, which only count up from 0.
 priv const EARLY: i64 = 1_000_000_000_000_000
 
 /// Does what it's asked until it's told to stop.
@@ -104,6 +108,7 @@ priv fn Worker.reset(mut m: Worker) {
 priv fn Worker.restart(mut m: Worker) {
     m.h264.reset()
     m.h265.reset()
+    m.vp9.reset()
     m.drop()
 }
 
@@ -115,12 +120,14 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs } {
     m.reset()
     try {
         let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+        bloodamp.film.learn(mut r)
         if bloodamp.film.pictures(r) is .Some(i) {
             m.track = r.tracks[i].number
             m.turned = r.tracks[i].turned
             m.size = .None
-            if r.tracks[i].codec == "V_MPEG4/ISO/AVC" { m.h264 = bloodamp.h264.decoder(); m.newer = false; m.size = m.h264.set_up(r.tracks[i].setup) }
-            if r.tracks[i].codec == "V_MPEGH/ISO/HEVC" { m.h265 = bloodamp.h265.decoder(); m.newer = true; m.size = m.h265.set_up(r.tracks[i].setup) }
+            if r.tracks[i].codec == "V_MPEG4/ISO/AVC" { m.h264 = bloodamp.h264.decoder(); m.kind = .H264; m.size = m.h264.set_up(r.tracks[i].setup) }
+            if r.tracks[i].codec == "V_MPEGH/ISO/HEVC" { m.h265 = bloodamp.h265.decoder(); m.kind = .H265; m.size = m.h265.set_up(r.tracks[i].setup) }
+            if r.tracks[i].codec == "V_VP9" { m.vp9 = bloodamp.vp9.decoder(std.num.min(r.tracks[i].curve, 255).to_u32()); m.kind = .Vp9; m.size = .Some(0) }
             m.reader = .Some(r)
         }
     } catch { bloodamp.pcm.Error { .. } => () }
@@ -134,7 +141,7 @@ priv fn Worker.read(mut m: Worker) -> Option<i64> needs { std.sys.Fs } {
 }
 
 /// Whether what was read last needs nothing before it.
-priv fn Worker.is_key(m: Worker) -> bool { match m.size { .Some(n) => (if m.newer { bloodamp.h265.is_key(m.later, n) } else { bloodamp.h264.is_key(m.later, n) }) || (if m.reader is .Some(r) { r.is_key() } else { false }), .None => bloodamp.vp8.is_key(m.later) } }
+priv fn Worker.is_key(m: Worker) -> bool { match m.size { .Some(n) => (match m.kind { .H265 => bloodamp.h265.is_key(m.later, n), .H264 => bloodamp.h264.is_key(m.later, n), .Vp9 => bloodamp.vp9.is_key(m.later) }) || (if m.reader is .Some(r) { r.is_key() } else { false }), .None => bloodamp.vp8.is_key(m.later) } }
 
 /// Goes to a place no later than `at` in the file, and finds the first packet there that needs no others.
 priv fn Worker.look(mut m: Worker, at: u64) -> Option<i64> needs { std.sys.Fs } {
@@ -195,10 +202,10 @@ priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wai
     if next.is_none() { m.ended = true; let _ = news.send(.End { turn: m.turn }); w.ring() }
 }
 
-/// The same for H.264 and H.265, where pictures come out in another order than they go in, so some time later.
+/// The same for the others, where pictures come out some time later, and for some in another order than they go in.
 priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Fs, std.tasks.Tasks } {
     let p: bloodamp.vp8.Picture = m.free.pop() ?? bloodamp.vp8.Picture {}
-    if (if m.newer { m.h265.picture(mut p) } else { m.h264.picture(mut p) }) is .Some(t) {
+    if (match m.kind { .H265 => m.h265.picture(mut p), .H264 => m.h264.picture(mut p), .Vp9 => m.vp9.picture(mut p) }) is .Some(t) {
         let time: i64 = t.to_i64() - EARLY
         let s: Still = Still { turn: m.turn, at: std.num.max(time, 0).to_u64(), p }
         // Of the pictures before the place to start from, only the last is still on then.
@@ -217,12 +224,12 @@ priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>
         return
     }
     // The last one before that is still on then, so those just before it are decoded too.
-    let spare: bool = time + 250_000_000 < m.late && (if m.newer { m.h265.is_spare(m.packet, size) } else { bloodamp.h264.is_spare(m.packet, size) })
+    let spare: bool = time + 250_000_000 < m.late && (match m.kind { .H265 => m.h265.is_spare(m.packet, size), .H264 => bloodamp.h264.is_spare(m.packet, size), .Vp9 => false })
     let at: u64 = std.num.max(time + EARLY, 0).to_u64()
-    if !spare { if m.newer { m.h265.decode(m.packet, size, at) } else { m.h264.decode(m.packet, size, at) } }
+    if !spare { match m.kind { .H265 => m.h265.decode(m.packet, size, at), .H264 => m.h264.decode(m.packet, size, at), .Vp9 => m.vp9.decode(m.packet, at) } }
     let next: Option<i64> = m.read()
     m.take(next)
-    if next.is_none() { if m.newer { m.h265.end() } else { m.h264.end() } }
+    if next.is_none() { match m.kind { .H265 => m.h265.end(), .H264 => m.h264.end(), .Vp9 => m.vp9.end() } }
 }
 
 priv fn Worker.send(mut m: Worker, move s: Still, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api } {

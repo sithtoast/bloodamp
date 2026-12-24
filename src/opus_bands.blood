@@ -1,0 +1,450 @@
+/// The shapes of the bands in the music half of Opus. Each is a few pulses, turned a little so they spread, or a copy of
+/// what's below it. Large bands are cut in halves, over and over.
+namespace bloodamp.opus
+
+/// What bands share while they're read.
+priv struct Work {
+    spread: u32 = 2,
+    joined: u64 = 0,
+    /// Eighths of a bit that are left.
+    left: i32 = 0,
+    seed: u32 = 0,
+    /// The last band's shape, to copy from later.
+    kept: [f32; 176] = [0.0; 176],
+    /// How many ways there are to share out pulses: a row of 180 for each number of places.
+    ways: Vec<u32> = [],
+}
+
+/// What's asked of a band, or a half of one.
+@derive(Copy)
+priv struct Ask {
+    band: u64,
+    bits: i32,
+    /// How many short blocks it has.
+    blocks: u32,
+    trade: i32 = 0,
+    size: i32,
+    whole: bool = true,
+    gain: f32 = 1.0,
+    /// Which blocks of what's copied have anything in them.
+    full: u32 = 0,
+    keep: bool = false,
+}
+
+priv const ROW: u64 = 180
+
+@overflow(wrap)
+priv fn count_ways() -> Vec<u32> {
+    let w: Vec<u32> = std.Vec.filled(177 * ROW, 0u32)
+    for k in 1..ROW { w[ROW + k] = 1 }
+    for n in 2..177u64 { for k in 1..ROW { w[n * ROW + k] = w[(n - 1) * ROW + k] + w[n * ROW + k - 1] + w[(n - 1) * ROW + k - 1] } }
+    w
+}
+
+@overflow(wrap)
+priv fn next_seed(x: u32) -> u32 { 1664525 * x + 1013904223 }
+
+/// `a` times `b`, over 32768, rounded, of small numbers.
+@inline(always) @overflow(wrap)
+priv fn near(a: i32, b: i32) -> i32 { (16384 + low(a) * low(b)) >> 15 }
+
+/// The cosine, for 16384 as a quarter turn. It's rough, but the same everywhere.
+@overflow(wrap)
+priv fn cosine(x: i32) -> i32 {
+    let s: i32 = (4096 + x * x) >> 13
+    1 + (32767 - s) + near(s, -7651 + near(s, 8277 + near(-626, s)))
+}
+
+/// How much louder one side is than the other.
+@overflow(wrap)
+priv fn louder(side: i32, middle: i32) -> i32 {
+    let a: i32 = 32 - zeros(side)
+    let b: i32 = 32 - zeros(middle)
+    let s: i32 = side << (15 - a)
+    let m: i32 = middle << (15 - b)
+    (a - b) * 2048 + near(s, near(s, -2597) + 7932) - near(m, near(m, -2597) + 7932)
+}
+
+/// Makes a shape as loud as `gain`.
+priv fn even_out(mut x: [f32], gain: f32) {
+    let sum: f32 = 1.0e-15
+    for v in x { sum += v * v }
+    let g: f32 = gain / std.f32.sqrt(sum)
+    for v in mut x { v = v * g }
+}
+
+/// Trades pitch for time, or the other way round, between numbers `step` apart.
+priv fn trade(mut x: [f32], n: u64, step: u64) {
+    for i in 0..step {
+        for j in 0..n / 2 {
+            let k: u64 = step * 2 * j + i
+            let a: f32 = x[k] * 0.70710678
+            let b: f32 = x[k + step] * 0.70710678
+            x[k] = a + b
+            x[k + step] = a - b
+        }
+    }
+}
+
+priv const ORDERS: [u64; 30] = [1, 0, 3, 0, 2, 1, 7, 0, 4, 3, 6, 1, 5, 2, 15, 0, 8, 7, 12, 3, 11, 4, 14, 1, 9, 6, 13, 2, 10, 5]
+
+/// Puts numbers in order of time, or back.
+priv fn reorder(mut x: [f32], n: u64, step: u64, ordered: bool, back: bool) {
+    let t: [f32; 176] = [0.0; 176]
+    for i in 0..step {
+        let to: u64 = if ordered { ORDERS[step - 2 + i] } else { i } * n
+        for j in 0..n { if back { t[j * step + i] = x[to + j] } else { t[to + j] = x[j * step + i] } }
+    }
+    for i in 0..n * step { x[i] = t[i] }
+}
+
+/// Turns each pair of numbers `step` apart, going up and then down again.
+priv fn turn_pairs(mut x: [f32], step: u64, c: f32, s: f32) {
+    let n: u64 = x.len()
+    for i in 0..n - step {
+        let a: f32 = x[i]
+        let b: f32 = x[i + step]
+        x[i + step] = c * b + s * a
+        x[i] = c * a - s * b
+    }
+    if n < 2 * step + 1 { return }
+    for k in 0..n - 2 * step {
+        let i: u64 = n - 2 * step - 1 - k
+        let a: f32 = x[i]
+        let b: f32 = x[i + step]
+        x[i + step] = c * b + s * a
+        x[i] = c * a - s * b
+    }
+}
+
+/// Spreads pulses, the more the fewer there are.
+priv fn spread(mut x: [f32], blocks: u64, pulses: u64, how: u32) {
+    let n: u64 = x.len()
+    if 2 * pulses >= n || how == 0 { return }
+    let gain: f32 = n.to_f32() / (n + [15u64, 10, 5][how.to_u64() - 1] * pulses).to_f32()
+    let turn: f32 = gain * gain / 2.0
+    let c: f32 = std.f32.cos(std.f32.PI / 2.0 * turn)
+    let s: f32 = std.f32.cos(std.f32.PI / 2.0 * (1.0 - turn))
+    let step: u64 = 0
+    if n >= 8 * blocks {
+        step = 1
+        while (step * step + step) * blocks + blocks / 4 < n { step += 1 }
+    }
+    let len: u64 = n / blocks
+    for i in 0..blocks {
+        if step > 0 { turn_pairs(mut x[i * len..(i + 1) * len], step, s, c) }
+        turn_pairs(mut x[i * len..(i + 1) * len], 1, c, s)
+    }
+}
+
+/// Reads a shape made of `pulses`. Answers which blocks have any.
+@overflow(wrap)
+priv fn read_shape(mut w: Work, mut c: Code, mut x: [f32], pulses: u64, blocks: u64, gain: f32) -> u32 {
+    let n: u64 = x.len()
+    let k: u64 = pulses
+    let i: u32 = even(mut c, w.ways[n * ROW + k] + w.ways[n * ROW + k + 1])
+    let sum: i32 = 0
+    let len: u64 = n / blocks
+    let full: u32 = 0
+    for j in 0..n {
+        let row: [u32] = w.ways[(n - j) * ROW..(n - j + 1) * ROW]
+        let minus: bool = i >= row[k + 1]
+        if minus { i -= row[k + 1] }
+        let had: u64 = k
+        while row[k] > i { k -= 1 }
+        i -= row[k]
+        let y: i32 = (had - k).to_i32()
+        sum += y * y
+        if y > 0 { full = full | 1 << (j / len).to_u32() }
+        x[j] = if minus { 0 - y } else { y }.to_f32()
+    }
+    let g: f32 = gain / std.f32.sqrt(sum.to_f32())
+    for v in mut x { v = v * g }
+    spread(mut x, blocks, pulses, w.spread)
+    if blocks > 1 { full } else { 1 }
+}
+
+/// How finely the split between two halves is told.
+@overflow(wrap)
+priv fn steps_of(n: i32, bits: i32, shift: i32, most: i32, stereo: bool) -> i32 {
+    let m: i32 = 2 * n - 1
+    if stereo && n == 2 { m -= 1 }
+    let q: i32 = std.num.min(std.num.min(bits - most - 32, (bits + m * shift) / m), 64)
+    if q < 4 { return 1 }
+    let s: i32 = [16384i32, 17866, 19483, 21247, 23170, 25267, 27554, 30048][(q & 7).to_u64()] >> (14 - (q >> 3))
+    ((s + 1) >> 1) << 1
+}
+
+/// Reads how what there is splits over two halves, out of `steps`.
+@overflow(wrap)
+priv fn read_split(mut c: Code, steps: i32, stereo: bool, n: u64, short: bool) -> i32 {
+    let q: u32 = steps.to_u32()
+    let half: u32 = q / 2
+    if stereo && n > 2 {
+        let all: u32 = 3 * (half + 1) + half
+        let at: u32 = part(c, all)
+        let x: u32 = if at < (half + 1) * 3 { at / 3 } else { half + 1 + at - (half + 1) * 3 }
+        if x <= half { chosen(mut c, 3 * x, 3 * (x + 1), all) } else { let low: u32 = x - 1 - half + (half + 1) * 3; chosen(mut c, low, low + 1, all) }
+        return x.to_i32()
+    }
+    if short || stereo { return even(mut c, q + 1).to_i32() }
+    let all: u32 = (half + 1) * (half + 1)
+    let at: u32 = part(c, all)
+    if at < (half * (half + 1)) >> 1 {
+        let x: u32 = (whole_root(8 * at + 1) - 1) >> 1
+        let low: u32 = (x * (x + 1)) >> 1
+        chosen(mut c, low, low + x + 1, all)
+        return x.to_i32()
+    }
+    let x: u32 = (2 * (q + 1) - whole_root(8 * (all - at - 1) + 1)) >> 1
+    let low: u32 = all - (((q + 1 - x) * (q + 2 - x)) >> 1)
+    chosen(mut c, low, low + q + 1 - x, all)
+    x.to_i32()
+}
+
+/// The square root, rounded down.
+priv fn whole_root(x: u32) -> u32 {
+    let r: u64 = std.f64.sqrt(x.to_f64()).to_u64()
+    if r * r > x.to_u64() { r -= 1 }
+    r.to_u32()
+}
+
+@overflow(wrap)
+priv fn read_sign(mut w: Work, mut c: Code) -> f32 {
+    if w.left < 8 { return 1.0 }
+    w.left -= 8
+    if plain(mut c, 1) == 1 { -1.0 } else { 1.0 }
+}
+
+priv const SPLIT_FULL: [u32; 16] = [0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3, 3]
+priv const JOIN_FULL: [u32; 16] = [0x00, 0x03, 0x0c, 0x0f, 0x30, 0x33, 0x3c, 0x3f, 0xc0, 0xc3, 0xcc, 0xcf, 0xf0, 0xf3, 0xfc, 0xff]
+
+/// Reads a band of one channel, or of two if there's a `y`. `under` is what it copies when it has no pulses, if there is
+/// such a thing. Answers which of its blocks have anything in them.
+@overflow(wrap)
+priv fn read_band(mut w: Work, mut c: Code, mut x: [f32], mut y: [f32], mut under: [f32], a: Ask) -> u32 {
+    let all: u64 = x.len()
+    let n: u64 = all
+    let stereo: bool = y.len() > 0
+    let copies: bool = under.len() > 0
+    let blocks: u32 = a.blocks
+    let ordered: bool = blocks == 1
+    if n == 1 {
+        x[0] = read_sign(mut w, mut c)
+        if stereo { y[0] = read_sign(mut w, mut c) }
+        if a.keep { w.kept[0] = x[0] }
+        return 1
+    }
+    let len: u64 = n / blocks.to_u64()
+    let full: u32 = a.full
+    let joins: u32 = 0
+    let halves: u64 = 0
+    if !stereo && a.whole {
+        let left: i32 = a.trade
+        if left > 0 { joins = left.to_u32() }
+        for k in 0..joins {
+            if copies { trade(mut under, n >> k.to_u64(), 1u64 << k) }
+            full = SPLIT_FULL[(full & 15).to_u64()] | SPLIT_FULL[(full >> 4).to_u64()] << 2
+        }
+        blocks = blocks >> joins
+        len = len << joins.to_u64()
+        while (len & 1) == 0 && left < 0 {
+            if copies { trade(mut under, len, blocks.to_u64()) }
+            full = full | full << blocks
+            blocks = blocks << 1
+            len = len >> 1
+            halves += 1
+            left += 1
+        }
+        if blocks > 1 && copies { reorder(mut under, len >> joins.to_u64(), (blocks << joins).to_u64(), ordered, false) }
+    }
+    let was: u32 = blocks
+    let size: i32 = a.size
+    let bits: i32 = a.bits
+    let cut: bool = false
+    if !stereo && size != -1 && n > 2 {
+        let at: u64 = COST_AT[(size + 1).to_u64() * 21 + a.band].to_u64()
+        cut = bits > COSTS[at + COSTS[at].to_u64()].to_i32() + 12
+    }
+    let got: u32 = 0
+    let flip: bool = false
+    let middle: f32 = 0.0
+    if cut || stereo {
+        if cut {
+            n = n / 2
+            size -= 1
+            if blocks == 1 { full = full & 1 | full << 1 }
+            blocks = (blocks + 1) >> 1
+        }
+        let most: i32 = WIDTHS[a.band] + size * 8
+        let steps: i32 = steps_of(n.to_i32(), bits, (most >> 1) - if stereo && n == 2 { 16 } else { 4 }, most, stereo)
+        if stereo && a.band >= w.joined { steps = 1 }
+        let told: i32 = used_finely(c)
+        let split: i32 = 0
+        if steps != 1 { split = read_split(mut c, steps, stereo, n, was > 1) * 16384 / steps }
+        else if stereo && bits > 16 && w.left > 16 { flip = seldom(mut c, 2) }
+        told = used_finely(c) - told
+        bits -= told
+        let full_before: u32 = full
+        let lower: u32 = (1u32 << blocks) - 1
+        let loud: i32 = 32767
+        let quiet: i32 = 0
+        let shift: i32 = -16384
+        if split == 0 { full = full & lower }
+        else if split == 16384 { loud = 0; quiet = 32767; full = full & lower << blocks; shift = 16384 }
+        else {
+            loud = cosine(split)
+            quiet = cosine(16384 - split)
+            shift = near((n.to_i32() - 1) << 7, louder(quiet, loud))
+        }
+        middle = loud.to_f32() / 32768.0
+        let side: f32 = quiet.to_f32() / 32768.0
+        if stereo && n == 2 {
+            // The side is at a right angle to the middle, so its direction is all there is to know.
+            let least: i32 = if split != 0 && split != 16384 { 8 } else { 0 }
+            w.left -= told + least
+            let sign: f32 = if least > 0 && plain(mut c, 1) == 1 { -1.0 } else { 1.0 }
+            let none: [f32; 0] = []
+            let b: Ask = a
+            b.bits = bits - least
+            b.full = full_before
+            if split > 8192 {
+                got = read_band(mut w, mut c, mut y, mut none, mut under, b)
+                x[0] = 0.0 - sign * y[1]
+                x[1] = sign * y[0]
+            }
+            else {
+                got = read_band(mut w, mut c, mut x, mut none, mut under, b)
+                y[0] = 0.0 - sign * x[1]
+                y[1] = sign * x[0]
+            }
+            for i in 0..2u64 {
+                let m: f32 = middle * x[i]
+                let s: f32 = side * y[i]
+                x[i] = m - s
+                y[i] = m + s
+            }
+        }
+        else {
+            if was > 1 && !stereo && (split & 0x3fff) != 0 {
+                if split > 8192 { shift -= shift >> (4 - size) }
+                else { shift = std.num.min(0, shift + (n.to_i32() << 3 >> (5 - size))) }
+            }
+            let one: i32 = std.num.max(0, std.num.min(bits, (bits - shift) / 2))
+            let two: i32 = bits - one
+            w.left -= told
+            let p: Ask = Ask { band: a.band, bits: one, blocks, trade: a.trade, size, whole: stereo, gain: if stereo { 1.0 } else { a.gain * middle }, full, keep: stereo && a.keep }
+            let q: Ask = Ask { band: a.band, bits: two, blocks, trade: a.trade, size, whole: stereo, gain: a.gain * side, full: full >> blocks }
+            let left: i32 = w.left
+            let up: u32 = if stereo { 0 } else { was >> 1 }
+            if one >= two {
+                got = read_half(mut w, mut c, mut x, mut y, mut under, p, false)
+                let over: i32 = one - (left - w.left)
+                if over > 24 && split != 0 { q.bits += over - 24 }
+                got = got | read_half(mut w, mut c, mut x, mut y, mut under, q, true) << up
+            }
+            else {
+                got = read_half(mut w, mut c, mut x, mut y, mut under, q, true) << up
+                let over: i32 = two - (left - w.left)
+                if over > 24 && split != 16384 { p.bits += over - 24 }
+                got = got | read_half(mut w, mut c, mut x, mut y, mut under, p, false)
+            }
+        }
+    }
+    else { got = read_whole(mut w, mut c, mut x, under, a.band, bits, blocks, size, a.gain, full) }
+    if stereo {
+        if n != 2 { join(mut x, mut y, middle) }
+        if flip { for v in mut y { v = 0.0 - v } }
+        return got
+    }
+    if !a.whole { return got }
+    if was > 1 { reorder(mut x, len >> joins.to_u64(), (was << joins).to_u64(), ordered, true) }
+    blocks = was
+    for _ in 0..halves {
+        blocks = blocks >> 1
+        len = len << 1
+        got = got | got >> blocks
+        trade(mut x, len, blocks.to_u64())
+    }
+    for k in 0..joins {
+        got = JOIN_FULL[(got & 15).to_u64()]
+        trade(mut x, all >> k.to_u64(), 1u64 << k)
+    }
+    blocks = blocks << joins
+    if a.keep {
+        let g: f32 = std.f32.sqrt(all.to_f32())
+        for i in 0..all { w.kept[i] = g * x[i] }
+    }
+    got & ((1u32 << blocks) - 1)
+}
+
+/// Reads the first or the `second` half of a band: of its numbers, or of its channels.
+priv fn read_half(mut w: Work, mut c: Code, mut x: [f32], mut y: [f32], mut under: [f32], a: Ask, second: bool) -> u32 {
+    let none: [f32; 0] = []
+    let nothing: [f32; 0] = []
+    if y.len() > 0 {
+        return if second { read_band(mut w, mut c, mut y, mut none, mut nothing, a) } else { read_band(mut w, mut c, mut x, mut none, mut under, a) }
+    }
+    let n: u64 = x.len() / 2
+    let from: u64 = if second { n } else { 0 }
+    if under.len() > 0 { read_band(mut w, mut c, mut x[from..from + n], mut none, mut under[from..from + n], a) }
+    else { read_band(mut w, mut c, mut x[from..from + n], mut none, mut nothing, a) }
+}
+
+/// Reads what isn't cut up any further.
+@overflow(wrap)
+priv fn read_whole(mut w: Work, mut c: Code, mut x: [f32], under: [f32], band: u64, bits: i32, blocks: u32, size: i32, gain: f32, full: u32) -> u32 {
+    let costs: [u8] = COSTS[COST_AT[(size + 1).to_u64() * 21 + band].to_u64()..]
+    // The number of pulses that costs nearest to what there is.
+    let few: u64 = 0
+    let many: u64 = costs[0].to_u64()
+    for _ in 0..6u64 {
+        let mid: u64 = (few + many + 1) / 2
+        if costs[mid].to_i32() >= bits - 1 { many = mid } else { few = mid }
+    }
+    let below: i32 = if few == 0 { -1 } else { costs[few].to_i32() }
+    let n: u64 = if bits - 1 - below <= costs[many].to_i32() - (bits - 1) { few } else { many }
+    let cost: i32 = if n == 0 { 0 } else { costs[n].to_i32() + 1 }
+    w.left -= cost
+    while w.left < 0 && n > 0 {
+        w.left += cost
+        n -= 1
+        cost = if n == 0 { 0 } else { costs[n].to_i32() + 1 }
+        w.left -= cost
+    }
+    if n > 0 { return read_shape(mut w, mut c, mut x, if n < 8 { n } else { (8 + (n & 7)) << (n / 8 - 1) }, blocks.to_u64(), gain) }
+    let every: u32 = (1u32 << blocks) - 1
+    let got: u32 = full & every
+    if got == 0 { std.slice.fill(mut x, 0.0f32); return 0 }
+    if under.len() == 0 {
+        got = every
+        for v in mut x { w.seed = next_seed(w.seed); v = (w.seed.to_i32() >> 20).to_f32() }
+    }
+    else {
+        for i in 0..x.len() {
+            w.seed = next_seed(w.seed)
+            x[i] = under[i] + if (w.seed & 0x8000) != 0 { 0.00390625 } else { -0.00390625 }
+        }
+    }
+    even_out(mut x, gain)
+    got
+}
+
+/// Makes left and right of a middle and a side.
+priv fn join(mut x: [f32], mut y: [f32], middle: f32) {
+    let both: f32 = 0.0
+    let side: f32 = 0.0
+    for i in 0..x.len() { both += x[i] * y[i]; side += y[i] * y[i] }
+    both = both * middle
+    let left: f32 = middle * middle + side - 2.0 * both
+    let right: f32 = middle * middle + side + 2.0 * both
+    if left < 6.0e-4 || right < 6.0e-4 { for i in 0..x.len() { y[i] = x[i] }; return }
+    let a: f32 = 1.0 / std.f32.sqrt(left)
+    let b: f32 = 1.0 / std.f32.sqrt(right)
+    for i in 0..x.len() {
+        let m: f32 = middle * x[i]
+        let s: f32 = y[i]
+        x[i] = a * (m - s)
+        y[i] = b * (m + s)
+    }
+}

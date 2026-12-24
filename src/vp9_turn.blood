@@ -1,0 +1,365 @@
+/// Turns waves back into dots, by which guessed squares are corrected.
+///
+/// Eight rows are done next to each other, then eight columns. Each step turns two numbers around by some angle, with
+/// the numbers here being 16384 times its cosine. They're rounded after every step, so the steps have to be just these.
+namespace bloodamp.vp9
+
+@inline(always)
+priv fn all(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+
+/// `a * c + b * s` and `a * c - b * s`, brought down again. Films with more than 8 bits need more than 32 for that, so
+/// they're multiplied in two parts.
+@inline(always) @overflow(wrap)
+priv fn sum(a: simd<i32, 8>, c: i32, b: simd<i32, 8>, s: i32, deep: bool) -> simd<i32, 8> {
+    if !deep { return (a * all(c) + b * all(s) + all(8192)) >> all(14) }
+    let low: simd<i32, 8> = ((a & all(255)) * all(c) + (b & all(255)) * all(s) + all(8192)) >> all(8)
+    ((a >> all(8)) * all(c) + (b >> all(8)) * all(s) + low) >> all(6)
+}
+/// Turns two numbers: `a * c - b * s` and `a * s + b * c`.
+@inline(always) @overflow(wrap)
+priv fn turn(a: simd<i32, 8>, b: simd<i32, 8>, c: i32, s: i32, deep: bool) -> [simd<i32, 8>; 2] { [sum(a, c, b, -s, deep), sum(a, s, b, c, deep)] }
+/// By an eighth of a circle: `(a - b)` and `(a + b)`, both times the same.
+@inline(always) @overflow(wrap)
+priv fn eighth(a: simd<i32, 8>, b: simd<i32, 8>, deep: bool) -> [simd<i32, 8>; 2] {
+    if deep { return turn(a, b, 11585, 11585, deep) }
+    [((a - b) * all(11585) + all(8192)) >> all(14), ((a + b) * all(11585) + all(8192)) >> all(14)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_4(x: [simd<i32, 8>; 4], deep: bool) -> [simd<i32, 8>; 4] {
+    let a: [simd<i32, 8>; 2] = eighth(x[0], x[2], deep)
+    let b: [simd<i32, 8>; 2] = turn(x[1], x[3], 6270, 15137, deep)
+    [a[1] + b[1], a[0] + b[0], a[0] - b[0], a[1] - b[1]]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_8(x: [simd<i32, 8>; 8], deep: bool) -> [simd<i32, 8>; 8] {
+    let e: [simd<i32, 8>; 4] = waves_4([x[0], x[2], x[4], x[6]], deep)
+    let a: [simd<i32, 8>; 2] = turn(x[1], x[7], 3196, 16069, deep)
+    let b: [simd<i32, 8>; 2] = turn(x[5], x[3], 13623, 9102, deep)
+    let c: [simd<i32, 8>; 2] = eighth(a[1] - b[1], a[0] - b[0], deep)
+    let (o0, o3) = (a[1] + b[1], a[0] + b[0])
+    [e[0] + o0, e[1] + c[1], e[2] + c[0], e[3] + o3, e[3] - o3, e[2] - c[0], e[1] - c[1], e[0] - o0]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_16(x: [simd<i32, 8>; 16], deep: bool) -> [simd<i32, 8>; 16] {
+    let e: [simd<i32, 8>; 8] = waves_8([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14]], deep)
+    let a: [simd<i32, 8>; 2] = turn(x[1], x[15], 1606, 16305, deep)
+    let b: [simd<i32, 8>; 2] = turn(x[9], x[7], 12665, 10394, deep)
+    let c: [simd<i32, 8>; 2] = turn(x[5], x[11], 7723, 14449, deep)
+    let d: [simd<i32, 8>; 2] = turn(x[13], x[3], 15679, 4756, deep)
+    let (t8, t9, t10, t11) = (a[0] + b[0], a[0] - b[0], d[0] - c[0], c[0] + d[0])
+    let (t12, t13, t14, t15) = (d[1] + c[1], d[1] - c[1], a[1] - b[1], b[1] + a[1])
+    let p: [simd<i32, 8>; 2] = turn(t14, t9, 6270, 15137, deep)
+    let q: [simd<i32, 8>; 2] = turn(t13, t10, -15137, 6270, deep)
+    // Now `p` has places 9 and 14, and `q` 10 and 13.
+    let (u9, u14, u10, u13) = (p[0], p[1], q[0], q[1])
+    let (v8, v9, v10, v11) = (t8 + t11, u9 + u10, u9 - u10, t8 - t11)
+    let (v12, v13, v14, v15) = (t15 - t12, u14 - u13, u13 + u14, t12 + t15)
+    let m: [simd<i32, 8>; 2] = eighth(v13, v10, deep)
+    let n: [simd<i32, 8>; 2] = eighth(v12, v11, deep)
+    [e[0] + v15, e[1] + v14, e[2] + m[1], e[3] + n[1], e[4] + n[0], e[5] + m[0], e[6] + v9, e[7] + v8,
+        e[7] - v8, e[6] - v9, e[5] - m[0], e[4] - n[0], e[3] - n[1], e[2] - m[1], e[1] - v14, e[0] - v15]
+}
+
+@inline(always) @overflow(wrap)
+priv fn waves_32(x: [simd<i32, 8>; 32], deep: bool) -> [simd<i32, 8>; 32] {
+    let e: [simd<i32, 8>; 16] = waves_16([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30]], deep)
+    let a: [simd<i32, 8>; 2] = turn(x[1], x[31], 804, 16364, deep)
+    let b: [simd<i32, 8>; 2] = turn(x[17], x[15], 12140, 11003, deep)
+    let c: [simd<i32, 8>; 2] = turn(x[9], x[23], 7005, 14811, deep)
+    let d: [simd<i32, 8>; 2] = turn(x[25], x[7], 15426, 5520, deep)
+    let f: [simd<i32, 8>; 2] = turn(x[5], x[27], 3981, 15893, deep)
+    let g: [simd<i32, 8>; 2] = turn(x[21], x[11], 14053, 8423, deep)
+    let h: [simd<i32, 8>; 2] = turn(x[13], x[19], 9760, 13160, deep)
+    let i: [simd<i32, 8>; 2] = turn(x[29], x[3], 16207, 2404, deep)
+    let (t16, t17, t18, t19) = (a[0] + b[0], a[0] - b[0], d[0] - c[0], c[0] + d[0])
+    let (t20, t21, t22, t23) = (f[0] + g[0], f[0] - g[0], i[0] - h[0], h[0] + i[0])
+    let (t24, t25, t26, t27) = (i[1] + h[1], i[1] - h[1], f[1] - g[1], g[1] + f[1])
+    let (t28, t29, t30, t31) = (d[1] + c[1], d[1] - c[1], a[1] - b[1], b[1] + a[1])
+    let j: [simd<i32, 8>; 2] = turn(t30, t17, 3196, 16069, deep)
+    let k: [simd<i32, 8>; 2] = turn(t29, t18, -16069, 3196, deep)
+    let l: [simd<i32, 8>; 2] = turn(t26, t21, 13623, 9102, deep)
+    let m: [simd<i32, 8>; 2] = turn(t25, t22, -9102, 13623, deep)
+    let (u17, u30, u18, u29, u21, u26, u22, u25) = (j[0], j[1], k[0], k[1], l[0], l[1], m[0], m[1])
+    let (v16, v17, v18, v19) = (t16 + t19, u17 + u18, u17 - u18, t16 - t19)
+    let (v20, v21, v22, v23) = (t23 - t20, u22 - u21, u21 + u22, t20 + t23)
+    let (v24, v25, v26, v27) = (t24 + t27, u25 + u26, u25 - u26, t24 - t27)
+    let (v28, v29, v30, v31) = (t31 - t28, u30 - u29, u29 + u30, t28 + t31)
+    let j: [simd<i32, 8>; 2] = turn(v29, v18, 6270, 15137, deep)
+    let k: [simd<i32, 8>; 2] = turn(v28, v19, 6270, 15137, deep)
+    let l: [simd<i32, 8>; 2] = turn(v27, v20, -15137, 6270, deep)
+    let m: [simd<i32, 8>; 2] = turn(v26, v21, -15137, 6270, deep)
+    let (w18, w29, w19, w28, w20, w27, w21, w26) = (j[0], j[1], k[0], k[1], l[0], l[1], m[0], m[1])
+    let (o16, o17, o18, o19) = (v16 + v23, v17 + v22, w18 + w21, w19 + w20)
+    let j: [simd<i32, 8>; 2] = eighth(w28 - w27, w19 - w20, deep)
+    let k: [simd<i32, 8>; 2] = eighth(w29 - w26, w18 - w21, deep)
+    let l: [simd<i32, 8>; 2] = eighth(v30 - v25, v17 - v22, deep)
+    let m: [simd<i32, 8>; 2] = eighth(v31 - v24, v16 - v23, deep)
+    let o: [simd<i32, 8>; 16] = [v24 + v31, v25 + v30, w26 + w29, w27 + w28, j[1], k[1], l[1], m[1], m[0], l[0], k[0], j[0], o19, o18, o17, o16]
+    let y: [simd<i32, 8>; 32] = [all(0); 32]
+    for n in 0..16u64 { y[n] = e[n] + o[n]; y[31 - n] = e[n] - o[n] }
+    y
+}
+
+/// What rises from one side instead of being the same on both.
+@inline(always) @overflow(wrap)
+priv fn rises_4(x: [simd<i32, 8>; 4], deep: bool) -> [simd<i32, 8>; 4] {
+    let v: simd<i32, 8> = x[0] - x[2] + x[3]
+    if !deep {
+        let a: simd<i32, 8> = x[0] * all(5283) + x[2] * all(15212) + x[3] * all(9929)
+        let b: simd<i32, 8> = x[0] * all(9929) - x[2] * all(5283) - x[3] * all(15212)
+        let c: simd<i32, 8> = x[1] * all(13377)
+        return [(a + c + all(8192)) >> all(14), (b + c + all(8192)) >> all(14), (v * all(13377) + all(8192)) >> all(14), (a + b - c + all(8192)) >> all(14)]
+    }
+    let a: [simd<i32, 8>; 2] = [x[0] >> all(8), x[0] & all(255)]
+    let b: [simd<i32, 8>; 2] = [x[1] >> all(8), x[1] & all(255)]
+    let c: [simd<i32, 8>; 2] = [x[2] >> all(8), x[2] & all(255)]
+    let d: [simd<i32, 8>; 2] = [x[3] >> all(8), x[3] & all(255)]
+    let p: [simd<i32, 8>; 2] = [all(0); 2]
+    let q: [simd<i32, 8>; 2] = [all(0); 2]
+    let r: [simd<i32, 8>; 2] = [all(0); 2]
+    for i in 0..2u64 {
+        p[i] = a[i] * all(5283) + c[i] * all(15212) + d[i] * all(9929)
+        q[i] = a[i] * all(9929) - c[i] * all(5283) - d[i] * all(15212)
+        r[i] = b[i] * all(13377)
+    }
+    [down(p[0] + r[0], p[1] + r[1]), down(q[0] + r[0], q[1] + r[1]), down((v >> all(8)) * all(13377), (v & all(255)) * all(13377)), down(p[0] + q[0] - r[0], p[1] + q[1] - r[1])]
+}
+/// A number in two parts, the first of which counts 256 times, brought down by 14 bits.
+@inline(always) @overflow(wrap)
+priv fn down(high: simd<i32, 8>, low: simd<i32, 8>) -> simd<i32, 8> { (high + ((low + all(8192)) >> all(8))) >> all(6) }
+
+/// Turns two pairs, and answers their sums and differences: only then they're rounded.
+@inline(always) @overflow(wrap)
+priv fn cross(a: simd<i32, 8>, b: simd<i32, 8>, c: i32, s: i32, d: simd<i32, 8>, e: simd<i32, 8>, t: i32, u: i32, deep: bool) -> [simd<i32, 8>; 4] {
+    if !deep {
+        let p: simd<i32, 8> = a * all(c) + b * all(s)
+        let q: simd<i32, 8> = a * all(s) - b * all(c)
+        let r: simd<i32, 8> = d * all(t) + e * all(u) + all(8192)
+        let w: simd<i32, 8> = d * all(u) - e * all(t) + all(8192)
+        return [(p + r) >> all(14), (q + w) >> all(14), (p - r + all(16384)) >> all(14), (q - w + all(16384)) >> all(14)]
+    }
+    let n: [simd<i32, 8>; 8] = [all(0); 8]
+    for i in 0..2u64 {
+        let f: [simd<i32, 8>; 4] = if i == 0 { [a >> all(8), b >> all(8), d >> all(8), e >> all(8)] } else { [a & all(255), b & all(255), d & all(255), e & all(255)] }
+        let p: simd<i32, 8> = f[0] * all(c) + f[1] * all(s)
+        let q: simd<i32, 8> = f[0] * all(s) - f[1] * all(c)
+        let r: simd<i32, 8> = f[2] * all(t) + f[3] * all(u)
+        let w: simd<i32, 8> = f[2] * all(u) - f[3] * all(t)
+        n[i] = p + r
+        n[2 + i] = q + w
+        n[4 + i] = p - r
+        n[6 + i] = q - w
+    }
+    [down(n[0], n[1]), down(n[2], n[3]), down(n[4], n[5]), down(n[6], n[7])]
+}
+
+@inline(always) @overflow(wrap)
+priv fn rises_8(x: [simd<i32, 8>; 8], deep: bool) -> [simd<i32, 8>; 8] {
+    let a: [simd<i32, 8>; 4] = cross(x[7], x[0], 16305, 1606, x[3], x[4], 10394, 12665, deep)
+    let b: [simd<i32, 8>; 4] = cross(x[5], x[2], 14449, 7723, x[1], x[6], 4756, 15679, deep)
+    let c: [simd<i32, 8>; 4] = cross(a[2], a[3], 15137, 6270, b[2], b[3], -6270, 15137, deep)
+    let p: [simd<i32, 8>; 2] = eighth(a[0] - b[0], a[1] - b[1], deep)
+    let q: [simd<i32, 8>; 2] = eighth(c[2], c[3], deep)
+    let none: simd<i32, 8> = all(0)
+    [a[0] + b[0], none - c[0], q[1], none - p[1], p[0], none - q[0], c[1], none - (a[1] + b[1])]
+}
+
+@inline(always) @overflow(wrap)
+priv fn rises_16(x: [simd<i32, 8>; 16], deep: bool) -> [simd<i32, 8>; 16] {
+    let a: [simd<i32, 8>; 4] = cross(x[15], x[0], 16364, 804, x[7], x[8], 11003, 12140, deep)
+    let b: [simd<i32, 8>; 4] = cross(x[13], x[2], 15893, 3981, x[5], x[10], 8423, 14053, deep)
+    let c: [simd<i32, 8>; 4] = cross(x[11], x[4], 14811, 7005, x[3], x[12], 5520, 15426, deep)
+    let d: [simd<i32, 8>; 4] = cross(x[9], x[6], 13160, 9760, x[1], x[14], 2404, 16207, deep)
+    // The upper half, turned again.
+    let e: [simd<i32, 8>; 4] = cross(a[2], a[3], 16069, 3196, c[2], c[3], -3196, 16069, deep)
+    let f: [simd<i32, 8>; 4] = cross(b[2], b[3], 9102, 13623, d[2], d[3], -13623, 9102, deep)
+    let (x0, x1, x2, x3) = (a[0] + c[0], a[1] + c[1], b[0] + d[0], b[1] + d[1])
+    let g: [simd<i32, 8>; 4] = cross(a[0] - c[0], a[1] - c[1], 15137, 6270, b[0] - d[0], b[1] - d[1], -6270, 15137, deep)
+    let h: [simd<i32, 8>; 4] = cross(e[2], e[3], 15137, 6270, f[2], f[3], -6270, 15137, deep)
+    let i: [simd<i32, 8>; 2] = eighth(x0 - x2, x1 - x3, deep)
+    let j: [simd<i32, 8>; 2] = eighth(g[2], g[3], deep)
+    let (x8, x9, x10, x11) = (e[0] + f[0], e[1] + f[1], e[0] - f[0], e[1] - f[1])
+    let k: [simd<i32, 8>; 2] = eighth(x10, x11, deep)
+    let l: [simd<i32, 8>; 2] = eighth(h[2], h[3], deep)
+    let none: simd<i32, 8> = all(0)
+    // Those that are turned over are so before they're rounded.
+    let m: simd<i32, 8> = sum(x0 - x2, -11585, x1 - x3, -11585, deep)
+    let n: simd<i32, 8> = sum(h[2], -11585, h[3], -11585, deep)
+    [x0 + x2, none - x8, h[0], none - g[0], j[1], n, k[1], m, i[0], sum(x11, 11585, x10, -11585, deep), l[0], sum(g[3], 11585, g[2], -11585, deep), g[1], none - h[1], x9, none - (x1 + x3)]
+}
+
+/// One of the kinds of waves for eight rows or columns next to each other: `x` has the first `most` of each.
+@inline(always)
+priv fn wave(mut x: [simd<i32, 8>; 32], log: u64, rising: bool, most: u64, deep: bool) {
+    match log {
+        0 => {
+            let y: [simd<i32, 8>; 4] = if rising { rises_4([x[0], x[1], x[2], x[3]], deep) } else { waves_4([x[0], x[1], x[2], x[3]], deep) }
+            for i in 0..4u64 { x[i] = y[i] }
+        },
+        1 => {
+            let y: [simd<i32, 8>; 8] = [all(0); 8]
+            for i in 0..8u64 { y[i] = x[i] }
+            y = if rising { rises_8(y, deep) } else { waves_8(y, deep) }
+            for i in 0..8u64 { x[i] = y[i] }
+        },
+        2 => {
+            let y: [simd<i32, 8>; 16] = [all(0); 16]
+            if rising { for i in 0..16u64 { y[i] = x[i] }; y = rises_16(y, deep) }
+            else if most <= 8 { for i in 0..8u64 { y[i] = x[i] }; y = waves_16(y, deep) }
+            else { for i in 0..16u64 { y[i] = x[i] }; y = waves_16(y, deep) }
+            for i in 0..16u64 { x[i] = y[i] }
+        },
+        _ => {
+            if most <= 8 {
+                let y: [simd<i32, 8>; 32] = [all(0); 32]
+                for i in 0..8u64 { y[i] = x[i] }
+                x = waves_32(y, deep)
+            }
+            else if most <= 16 {
+                let y: [simd<i32, 8>; 32] = [all(0); 32]
+                for i in 0..16u64 { y[i] = x[i] }
+                x = waves_32(y, deep)
+            }
+            else { x = waves_32(x, deep) }
+        },
+    }
+}
+@inline(never)
+priv fn wave_8(mut x: [simd<i32, 8>; 32], log: u64, rising: bool, most: u64) { wave(mut x, log, rising, most, false) }
+@inline(never)
+priv fn wave_12(mut x: [simd<i32, 8>; 32], log: u64, rising: bool, most: u64) { wave(mut x, log, rising, most, true) }
+
+@inline(always)
+priv fn halves(a: simd<i32, 8>, b: simd<i32, 8>, high: bool) -> simd<i32, 8> {
+    let p: [i32; 8] = a.to_array()
+    let q: [i32; 8] = b.to_array()
+    if high { std.simd.i32x8.from_array([p[4], p[5], p[6], p[7], q[4], q[5], q[6], q[7]]) } else { std.simd.i32x8.from_array([p[0], p[1], p[2], p[3], q[0], q[1], q[2], q[3]]) }
+}
+@inline(always)
+priv fn pairs(a: simd<i32, 8>, b: simd<i32, 8>, high: bool) -> simd<i32, 8> {
+    let p: [i32; 8] = a.to_array()
+    let q: [i32; 8] = b.to_array()
+    if high { std.simd.i32x8.from_array([p[2], p[3], q[2], q[3], p[6], p[7], q[6], q[7]]) } else { std.simd.i32x8.from_array([p[0], p[1], q[0], q[1], p[4], p[5], q[4], q[5]]) }
+}
+@inline(always)
+priv fn ones(a: simd<i32, 8>, b: simd<i32, 8>, high: bool) -> simd<i32, 8> {
+    let p: [i32; 8] = a.to_array()
+    let q: [i32; 8] = b.to_array()
+    if high { std.simd.i32x8.from_array([p[2], q[2], p[3], q[3], p[6], q[6], p[7], q[7]]) } else { std.simd.i32x8.from_array([p[0], q[0], p[1], q[1], p[4], q[4], p[5], q[5]]) }
+}
+/// Rows for columns.
+@inline(always)
+priv fn over(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
+    let a: [simd<i32, 8>; 8] = [ones(x[0], x[1], false), ones(x[0], x[1], true), ones(x[2], x[3], false), ones(x[2], x[3], true), ones(x[4], x[5], false), ones(x[4], x[5], true), ones(x[6], x[7], false), ones(x[6], x[7], true)]
+    let b: [simd<i32, 8>; 8] = [pairs(a[0], a[2], false), pairs(a[0], a[2], true), pairs(a[1], a[3], false), pairs(a[1], a[3], true), pairs(a[4], a[6], false), pairs(a[4], a[6], true), pairs(a[5], a[7], false), pairs(a[5], a[7], true)]
+    [halves(b[0], b[4], false), halves(b[1], b[5], false), halves(b[2], b[6], false), halves(b[3], b[7], false), halves(b[0], b[4], true), halves(b[1], b[5], true), halves(b[2], b[6], true), halves(b[3], b[7], true)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn short(a: simd<i32, 8>) -> simd<i16, 8> {
+    let p: [i32; 8] = a.to_array()
+    std.simd.i16x8.from_array([p[0].to_i16(), p[1].to_i16(), p[2].to_i16(), p[3].to_i16(), p[4].to_i16(), p[5].to_i16(), p[6].to_i16(), p[7].to_i16()])
+}
+
+/// Corrects a square of `4 << log` dots each way by the numbers stored for it. Of `how`, 1 says that it rises down
+/// the square and 2 that it does across.
+@overflow(wrap)
+priv fn correct(mut out: [i16], at: u64, stride: u64, log: u64, how: u8, numbers: [i32], mut c: [i32; 1024], deep: i32) {
+    if numbers.is_empty() { return }
+    let size: u64 = 4u64 << log
+    let most: i16 = (1i32 << deep).to_i16() - 1
+    let far: i32 = [4i32, 5, 6, 6][log]
+    if how == 0 && numbers.len() == 1 && numbers[0] & 1023 == 0 {
+        // All dots change by the same.
+        let v: i64 = (numbers[0] >> 10).to_i64()
+        v = (v * 11585 + 8192) >> 14
+        v = (v * 11585 + 8192) >> 14
+        let by: i16 = std.num.clamp((v + (1i64 << far.to_i64() - 1)) >> far.to_i64(), -8192, 8191).to_i16()
+        for y in 0..size { add_same(mut out, at + y * stride, size, by, most) }
+        return
+    }
+    // Each row is next to the others here, so that eight can be done at once.
+    let side: u64 = std.num.max(size, 8)
+    let low: u64 = size - 1
+    let (rows, cols) = (0u64, 0u64)
+    for n in numbers {
+        let p: u64 = (n & 1023).to_u64()
+        let (row, col) = (p >> log + 2, p & low)
+        rows |= row
+        cols |= col
+        c[col * side + row & 1023] = n >> 10
+    }
+    // As these were put together from bits, they're at least as much as the largest.
+    rows = std.num.min(rows + 1, size)
+    cols = std.num.min(cols + 1, size)
+    let t: [i32; 1024] = [0; 1024]
+    let x: [simd<i32, 8>; 32] = [all(0); 32]
+    let g: u64 = 0
+    while g < rows {
+        for k in 0..cols { x[k & 31] = std.simd.i32x8.load_slice(c, k * side + g & 1016); std.simd.i32x8.store_slice(all(0), mut c, k * side + g & 1016) }
+        for k in cols..size { x[k & 31] = all(0) }
+        if deep > 8 { wave_12(mut x, log, how & 2 == 2, cols) } else { wave_8(mut x, log, how & 2 == 2, cols) }
+        let k: u64 = 0
+        while k < size {
+            let y: [simd<i32, 8>; 8] = over([x[k & 31], x[k + 1 & 31], x[k + 2 & 31], x[k + 3 & 31], x[k + 4 & 31], x[k + 5 & 31], x[k + 6 & 31], x[k + 7 & 31]])
+            for r in 0..std.num.min(size, 8) { std.simd.i32x8.store_slice(y[r & 7], mut t, (g + r) * side + k & 1016) }
+            k += 8
+        }
+        g += 8
+    }
+    let round: simd<i32, 8> = all(1 << (far - 1))
+    g = 0
+    let tops: simd<i16, 8> = std.simd.i16x8.splat(most)
+    while g < size {
+        for k in 0..rows { x[k & 31] = std.simd.i32x8.load_slice(t, k * side + g & 1016) }
+        for k in rows..size { x[k & 31] = all(0) }
+        if deep > 8 { wave_12(mut x, log, how & 1 == 1, rows) } else { wave_8(mut x, log, how & 1 == 1, rows) }
+        for r in 0..size {
+            let v: simd<i16, 8> = short((x[r & 31] + round) >> all(far))
+            let o: u64 = at + r * stride + g
+            let v: simd<i16, 8> = std.simd.i16x8.min(std.simd.i16x8.max(std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(out, o), v), std.simd.i16x8.splat(0)), tops)
+            // Those next to a square of 4 by 4 don't change.
+            std.simd.i16x8.store_slice(v, mut out, o)
+        }
+        g += 8
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn add_same(mut out: [i16], at: u64, n: u64, by: i16, most: i16) {
+    if n >= 16 {
+        let x: u64 = 0
+        while x < n { std.simd.i16x16.store_slice(within(std.simd.i16x16.sat_add(std.simd.i16x16.load_slice(out, at + x), std.simd.i16x16.splat(by)), most), mut out, at + x); x += 16 }
+        return
+    }
+    for i in at..at + n { out[i] = std.num.clamp(out[i].to_i32() + by.to_i32(), 0, most.to_i32()).to_i16() }
+}
+@inline(always)
+priv fn within(x: simd<i16, 16>, most: i16) -> simd<i16, 16> { std.simd.i16x16.min(std.simd.i16x16.max(x, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(most)) }
+
+/// The same for pictures that nothing is lost of, which only have squares of 4 by 4.
+@overflow(wrap)
+priv fn correct_exactly(mut out: [i16], at: u64, stride: u64, numbers: [i32], deep: i32) {
+    if numbers.is_empty() { return }
+    let t: [i32; 16] = [0; 16]
+    for n in numbers { t[(n & 15).to_u64()] = n >> 10 }
+    for y in 0..4u64 { exactly_four(mut t, y * 4, 1, 2) }
+    for x in 0..4u64 { exactly_four(mut t, x, 4, 0) }
+    for y in 0..4u64 { for x in 0..4u64 { let o: u64 = at + y * stride + x; out[o] = std.num.clamp(out[o].to_i32() + t[y * 4 + x], 0, (1i32 << deep) - 1).to_i16() } }
+}
+@inline(always) @overflow(wrap)
+priv fn exactly_four(mut t: [i32; 16], at: u64, step: u64, by: i32) {
+    let (a, c, d, b) = (t[at] >> by, t[at + step] >> by, t[at + 2 * step] >> by, t[at + 3 * step] >> by)
+    a += c
+    d -= b
+    let e: i32 = (a - d) >> 1
+    b = e - b
+    c = e - c
+    t[at] = a - b
+    t[at + step] = b
+    t[at + 2 * step] = c
+    t[at + 3 * step] = d + c
+}

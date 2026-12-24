@@ -1,0 +1,106 @@
+/// Written by a program: packets that libopus made, and how it says that reading each of them ends.
+namespace bloodamp.opus
+
+priv struct Sample { what: str, channels: u32, frames: u64, loud: f64, packets: Vec<Vec<u8>>, ends: Vec<u32> }
+
+priv fn given() -> Vec<Sample> {
+    [
+        Sample { what: "speech", channels: 1, frames: 960, loud: 0.28920, ends: [541946496, 121027232, 12484671, 1204819256], packets: [
+            b"\x08\x83\x6e\xb4\x4a\x48\x60\xcc\x4e\xf2\x87\x0b\xdd\x59\x84\xb4\xba\x85\x3f\xb1\x27\xbe\x66\x9a\x3d\x99\xe0".to_vec(),
+            b"\x08\x84\xa7\xf7\x84\xaa\x44\x11\x8c\x7c\x32\x7f\xfd\x00\x04\x1d\xaa\xe1\x74\x88".to_vec(),
+            b"\x08\x94\x05\x49\x8a\x2f\xa9\xb0\xdd\x3f\x75\xd4\x99\x5b\xfe\xce\x65\x14".to_vec(),
+            b"\x08\x84\x6e\x7e\xca\x05\xf6\xc9\x25\x59\x27\xeb\x6a\x1b\x40".to_vec(),
+        ] },
+        Sample { what: "speech in stereo", channels: 2, frames: 960, loud: 0.18997, ends: [691023424, 155233728, 381146829, 44295529], packets: [
+            b"\x48\x83\x11\x72\x73\x3a\x63\x85\x9e\xf8\x07\x22\x09\xe8\xe0\x23\x59\xdd\x9b\xa4\xeb\x2c\x84\x65\x8e\x5e\xfe\xa5\xae\x5a\x3b\x1e\xaf\xb0\xc0\xae\xac\x74\x52\x62\xc9\x11\x37\xfd\x7b\x61\xfd\x32\x6c\x73\x59\x4a\x3a\x48\x51\x29\x0e\x94\x20".to_vec(),
+            b"\x48\xb3\x32\x5b\x7e\x17\x0a\x90\xf8\xc1\x00\x59\x0e\xe5\x18\xde\x36\xdb\x6e\x9e\x4f\xef\x4b\x85\x4b\xa6\xb6\xf8\x47\x44\x22\x72\x2d\xff\x39\x82\x18\x9f\x00\xe0".to_vec(),
+            b"\x48\xb1\xf4\x61\xd4\xda\x30\x7c\x25\xa9\xe4\xc9\x54\xc8\x05\x21\x9d\x49\x8c\xb2\xa6\x45\x66\xbd\x34\x03\x3e\x51\x55\x89\x3a\xd8\x85\x7b\x2e\x0b\xc1\x35\x63\x1a\x06\xc6\x1e\x80".to_vec(),
+            b"\x48\xb2\x20\x15\xf7\x01\xa5\x3c\xb3\x61\xc3\x5c\x2a\x50\x74\x5b\xec\x62\xce\x05\x00\x61\x15\xf3\x36\xd1\x26\x5c\xb1\xff\xfc\xea\xc8\x30\xb2\x35\xef\x40\x88\xee\xbe\xe2\x2f\xe1\x5f\x22\xb0".to_vec(),
+        ] },
+        Sample { what: "speech with music above it", channels: 1, frames: 960, loud: 0.28763, ends: [11357674, 1777120000, 39610112, 141049856], packets: [
+            b"\x78\x83\x3f\xdf\x88\x2a\xa9\xc2\xc6\xf2\x17\xd3\x04\xac\xe2\x38\x92\x71\xac\x1b\xe7\xd1\x37\x15\xb4\x75\x81\x99\xb8\x21\x96\xe7\xbb\xa3\x8a\x06\x6d\xf6\xea\x5e\x52\xaa\x71\xb9\xbf\x66\x13\xf5\xbc\x96\x4a\xea\x81\x57\xef\x3c\x97\x7d\xf4\x64\x5c\x00\x27\x8e\x9c\xa0\x6a\x9f\x7f\xad\xe4\x2c\x93\xe4".to_vec(),
+            b"\x78\xb5\x07\x7b\x4b\xde\xdc\x90\x7e\x3d\x04\x30\x8e\x01\x59\x17\x9d\x82\x1f\xb5\x89\x73\x97\x02\x90\x61\x65\x0b\x61\x3f\x7e\x2d\x41\x3c\x35\x71\x5e\xdc\x34\x66\xe0\x4d\x7e\xdd\x18\x55\xf8\xcf\xfd\xd0\x79\x55\x92\x38\x31".to_vec(),
+            b"\x78\xb5\x1a\x86\xb5\x2a\x17\xf7\xd5\x3a\xa4\x3a\x20\x96\xfc\x8a\x81\x3a\x85\x50\x42\x1d\xc5\x1f\x26\x48\xb9\x5d\xd5\xac\xec\x28\xc1\x8b\x47\x9c\xe0\xc9\xd1\xcb\xd4\x0f\xf8\x7e\xf3\x8f\x01\x0e\x6d\xac".to_vec(),
+            b"\x78\xb5\x20\x03\x0c\xbd\xd5\xb7\x2e\x53\xed\x6c\x4e\x19\x7b\x55\x01\xc1\xeb\x51\xa8\x63\x9d\x3d\xb3\xdd\x79\x6d\x00\xe5\x3b\xf1\x89\xc9\xdd\x99\x3b\x37\xc0\x9a\x2a\xd2\x6e\x6d\xf1\xe8\xf5\x60\x7b\xe8\x53\x4b\x6f\x05\xcf".to_vec(),
+        ] },
+        Sample { what: "music", channels: 2, frames: 480, loud: 0.24754, ends: [339217408, 431606784, 28716012, 533308416], packets: [
+            b"\xf4\x8a\x9f\xb3\x9b\x5b\x41\x0f\x2f\x7c\x5e\xa4\xea\xcb\xc2\x9d\x9b\x57\xa9\xcd\x28\x77\xa6\xdf\x99\x3c\x3d\xd0\x01\x81\x78\x67\xec\x84\x16\x17\x93\x4d\xa4\x83\x0a\xc0".to_vec(),
+            b"\xf4\xf0\x56\xb9\x45\xa4\x79\x20\x0f\x8c\xbf\xa8\x85\x6d\x94\xf1\x2c\x80\xd4\x9c\x5c\xc3\xf3\x8a\x21\x57\x2f\x58\x6f".to_vec(),
+            b"\xf4\xef\x45\x8d\xd2\xda\xed\x87\x97\x2b\x12\xbc\x6a\x2d\x80\xf7\x5f\x41\x79\x0d\x97\x2c\x2a\x5a\x96\xfa\x83\x68\x79".to_vec(),
+            b"\xf4\xef\xa1\x13\xe8\x9e\x5e\xce\x2a\x4e\x3d\x24\x09\xac\x93\x17\x07\x0d\xa6\x58\xd2\x8d\xea\x7d\xb3\x41\x6a\x75".to_vec(),
+        ] },
+        Sample { what: "music in short pieces", channels: 1, frames: 120, loud: 0.31021, ends: [16777216, 211579520, 9304905, 871079680], packets: [
+            b"\xc0\xff\xfe".to_vec(),
+            b"\xc0\x70\x4e\x15\x7c\x5f\xea\x2f\x37\x34\x0e".to_vec(),
+            b"\xc0\x7d\x7e\xa3\xd7\xd5\x14\x96\xaa\x7c".to_vec(),
+            b"\xc0\x1b\x3d\x90\x40\x68\x21\x52\xc4\xd0\x0d".to_vec(),
+        ] },
+    ]
+}
+
+/// Three packets of three channels, whose positions cut 312 frames at the start and 80 at the end.
+priv const FILE: [u8; 784] = [79, 103, 103, 83, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 228, 20, 48, 51, 1, 24, 79, 112, 117, 115, 72, 101, 97, 100, 1, 3, 56, 1, 128, 187, 0, 0, 0, 0, 1, 2, 1, 0, 2, 1, 79, 103, 103, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 60, 255, 169, 27, 1, 31, 79, 112, 117, 115, 84, 97, 103, 115, 1, 0, 0, 0, 120, 1, 0, 0, 0, 10, 0, 0, 0, 84, 73, 84, 76, 69, 61, 84, 101, 115, 116, 79, 103, 103, 83, 0, 0, 192, 3, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 2, 0, 0, 0, 246, 157, 226, 231, 2, 255, 38, 252, 169, 223, 247, 136, 105, 88, 125, 86, 7, 248, 93, 137, 21, 28, 64, 224, 31, 247, 115, 198, 161, 49, 188, 103, 239, 99, 228, 251, 155, 85, 54, 10, 199, 183, 196, 111, 178, 221, 103, 106, 147, 91, 210, 222, 125, 224, 247, 75, 164, 211, 68, 226, 161, 16, 38, 118, 154, 212, 150, 242, 201, 115, 23, 23, 17, 126, 152, 98, 9, 31, 23, 183, 45, 3, 28, 59, 252, 1, 61, 134, 56, 251, 101, 132, 196, 160, 251, 52, 118, 72, 166, 22, 188, 57, 172, 181, 184, 131, 65, 195, 126, 127, 89, 177, 63, 254, 245, 112, 56, 228, 185, 237, 203, 182, 124, 212, 144, 132, 22, 212, 18, 65, 0, 212, 102, 135, 108, 50, 50, 237, 124, 96, 149, 182, 55, 96, 124, 98, 43, 85, 143, 20, 155, 78, 134, 83, 246, 189, 99, 142, 17, 85, 5, 179, 214, 17, 244, 156, 187, 10, 72, 26, 90, 89, 84, 79, 72, 76, 243, 57, 248, 138, 120, 51, 134, 206, 199, 32, 197, 46, 169, 241, 184, 88, 140, 215, 177, 2, 36, 45, 88, 100, 247, 210, 104, 253, 254, 97, 140, 154, 121, 189, 219, 173, 21, 156, 56, 104, 179, 18, 68, 97, 160, 6, 44, 207, 18, 149, 178, 71, 234, 168, 102, 71, 139, 248, 70, 198, 184, 175, 230, 251, 83, 8, 56, 185, 134, 164, 98, 36, 5, 255, 115, 63, 16, 222, 36, 65, 187, 236, 199, 168, 174, 119, 222, 236, 147, 82, 228, 56, 79, 141, 140, 73, 177, 205, 64, 19, 240, 123, 142, 148, 76, 126, 65, 152, 157, 91, 133, 13, 217, 76, 12, 65, 32, 168, 166, 210, 134, 171, 120, 48, 79, 103, 103, 83, 0, 4, 240, 10, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0, 151, 85, 38, 38, 2, 160, 162, 252, 94, 217, 251, 2, 119, 97, 249, 105, 236, 48, 137, 216, 12, 172, 44, 245, 212, 7, 195, 56, 141, 78, 80, 215, 2, 66, 1, 38, 92, 53, 4, 71, 200, 3, 43, 115, 79, 136, 85, 204, 44, 181, 104, 216, 162, 193, 42, 164, 222, 77, 136, 2, 204, 174, 127, 225, 134, 40, 192, 140, 31, 88, 209, 155, 17, 13, 117, 13, 225, 95, 32, 106, 138, 32, 123, 51, 226, 201, 74, 226, 23, 219, 222, 125, 61, 103, 64, 198, 227, 225, 53, 17, 0, 76, 60, 248, 195, 12, 158, 203, 25, 173, 82, 96, 185, 134, 78, 245, 49, 243, 151, 110, 45, 71, 111, 172, 76, 36, 87, 199, 64, 95, 74, 0, 157, 5, 107, 78, 23, 105, 49, 9, 26, 173, 169, 237, 231, 84, 37, 196, 74, 140, 135, 107, 128, 211, 136, 97, 191, 35, 234, 206, 211, 233, 216, 171, 81, 94, 214, 252, 98, 219, 139, 167, 85, 154, 129, 80, 13, 159, 115, 54, 75, 235, 111, 9, 108, 221, 61, 194, 211, 67, 202, 85, 249, 214, 4, 30, 187, 150, 126, 36, 88, 115, 142, 91, 136, 189, 236, 42, 15, 148, 232, 29, 19, 39, 176, 20, 121, 251, 6, 234, 141, 213, 197, 89, 60, 148, 29, 96, 201, 243, 163, 135, 36, 136, 244, 14, 130, 176, 187, 60, 152, 13, 233, 44, 158, 41, 169, 152, 184, 154, 41, 110, 166, 175, 42, 99, 9, 33, 31, 66, 35, 229, 111, 51, 74, 44, 58, 248, 193, 64, 41, 77, 12, 209, 213, 142, 148, 201, 247, 41, 237, 96, 50, 235, 120, 107, 39, 22, 221, 233, 164, 58, 56, 232, 95, 183, 157, 109, 167, 233, 191, 141, 198, 17, 153, 218, 188, 70, 82, 153, 131, 212, 34, 23, 221, 107, 17, 254, 127, 221, 242, 71, 25, 1, 112, 168, 169, 62, 206]
+
+test "each packet leaves the reader as it should, and makes the sound it's for" {
+    for s in given() {
+        let d: Decoder = plain_decoder(s.channels)?
+        for i in 0..s.packets.len() {
+            let out: Vec<f32> = []
+            assert d.feed(s.packets[i], mut out) == s.frames
+            assert out.len() == s.frames * s.channels.to_u64()
+            assert d.ending() == s.ends[i]
+            // The last is as loud as libopus makes it.
+            if i < 3 { continue }
+            let sum: f64 = 0.0
+            for x in out { sum += (x * x).to_f64() }
+            let loud: f64 = std.f64.sqrt(sum / out.len().to_f64())
+            assert std.f64.abs(loud - s.loud) < 0.0001
+        }
+        assert d.bad == 0
+    }
+}
+
+test "damaged packets do no harm" {
+    for s in given() {
+        let d: Decoder = plain_decoder(s.channels)?
+        for i in 0..s.packets.len() {
+            for k in 0..s.packets[i].len() {
+                let p: Vec<u8> = s.packets[i].clone()
+                p[k] = p[k] ^ 0x55
+                let out: Vec<f32> = []
+                let n: u64 = d.feed(p, mut out)
+                assert out.len() == n * s.channels.to_u64()
+                for x in out { assert x >= -4.0 && x <= 4.0 }
+            }
+        }
+    }
+}
+
+test "a packet that ends too soon is refused, but its time still passes" {
+    let d: Decoder = plain_decoder(1)?
+    let out: Vec<f32> = []
+    // Two frames of 20 ms, the first of them longer than the packet.
+    assert d.feed([0x9au8, 200, 1, 2, 3], mut out) == 1920
+    assert d.bad == 1
+    assert d.feed([], mut out) == 0
+    // More than 120 ms.
+    assert d.feed([0x1bu8, 3, 1, 1, 1], mut out) == 0
+    assert out.len() == 1920
+}
+
+test "an Ogg file is as long as its positions say, and sounds the same after a jump" {
+    let body: bloodamp.ogg.Body = bloodamp.ogg.read(FILE)?
+    let f: File = open(body)?
+    assert f.info.frames == 2488
+    assert f.info.title == "Test"
+    assert f.info.format.channels == 3
+    let all: Vec<f32> = []
+    while f.next(body.data, mut all) > 0 {}
+    assert all.len() == 2488 * 3
+    assert f.pos == 2488
+    f.seek(1500)
+    let rest: Vec<f32> = []
+    while f.next(body.data, mut rest) > 0 {}
+    assert rest.len() == 988 * 3
+    for i in 0..rest.len() { assert std.f32.abs(rest[i] - all[1500 * 3 + i]) < 0.0001 }
+}

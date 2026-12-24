@@ -1,0 +1,64 @@
+/// Turns pictures into what's shown: 8 bits for each dot, and half as much colour each way.
+namespace bloodamp.vp9
+
+/// Which way of mixing colours each of the numbers for that in a picture stands for, as H.273 has them.
+priv const MIXES: [u32; 8] = [2, 6, 1, 6, 7, 9, 2, 1]
+
+@overflow(wrap)
+priv fn show(mut f: Frame, curve: u32, mut s: bloodamp.h265.Shades, mut p: bloodamp.vp8.Picture) needs { std.tasks.Tasks } {
+    let k: Kind = f.kind
+    let mix: u32 = MIXES[(f.tone & 7).to_u64()]
+    if k.half[0] == 1 && k.half[1] == 1 {
+        bloodamp.h265.show(mut f.y, mut f.c, [f.stride, f.rows], k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p)
+        return
+    }
+    // Colours are brought down to half as many first.
+    let (from, rows) = (f.stride >> k.half[0], f.rows >> k.half[1])
+    let to: u64 = f.stride / 2
+    let c: Vec<i16> = std.Vec.filled(f.stride * f.rows / 2 + SPARE, 0i16)
+    if f.tone != 7 {
+        std.tasks.par_for_chunks_mut(mut c[..], to * 32, |r, mut out| {
+            let y: u64 = 0
+            while (y + 1) * to <= out.len() {
+                let row: u64 = r * 32 + y
+                let plane: u64 = row / (f.rows / 2)
+                if plane < 2 { fewer(mut out, y * to, f.c, plane * from * rows + (row - plane * (f.rows / 2)) * (if k.half[1] == 1 { from } else { 2 * from }), if k.half[1] == 1 { 0 } else { from }, k.half[0] == 0, (k.w + 1) / 2) }
+                y += 1
+            }
+        })
+        bloodamp.h265.show(mut f.y, mut c, [f.stride, f.rows], k.w, k.h, k.deep, curve, mix, f.full, mut s, mut p)
+        return
+    }
+    // Green, blue and red, all of them as finely.
+    let y: Vec<i16> = std.Vec.filled(f.y.len(), 0i16)
+    let size: u64 = f.stride * f.rows
+    std.tasks.par_for_chunks_mut(mut y[..], f.stride * 32, |r, mut out| {
+        for i in 0..out.len() {
+            let at: u64 = r * f.stride * 32 + i
+            if at < size { out[i] = ((f.y[at].to_i32() * 11720 + f.c[at].to_i32() * 1183 + f.c[size + at].to_i32() * 3483 + 8192) >> 14).to_i16() }
+        }
+    })
+    let middle: i32 = 1 << (k.deep - 1)
+    std.tasks.par_for_chunks_mut(mut c[..], to * 32, |r, mut out| {
+        for i in 0..out.len() {
+            let at: u64 = r * to * 32 + i
+            let plane: u64 = at / (size / 4)
+            if plane > 1 { continue }
+            let at: u64 = at - plane * (size / 4)
+            let q: u64 = (at / to) * 2 * f.stride + at % to * 2
+            let o: i32 = f.c[plane * size + q].to_i32() - y[q].to_i32()
+            out[i] = (middle + ((o * (if plane == 0 { 8829 } else { 10404 }) + 8192) >> 14)).to_i16()
+        }
+    })
+    bloodamp.h265.show(mut y, mut c, [f.stride, f.rows], k.w, k.h, k.deep, curve, 1, true, mut s, mut p)
+}
+
+/// One row of a colour from two rows (`down` apart), or from twice as many across, or both.
+@overflow(wrap)
+priv fn fewer(mut out: [i16], at: u64, c: [i16], from: u64, down: u64, across: bool, n: u64) {
+    for x in 0..n {
+        let i: u64 = from + (if across { 2 * x } else { x })
+        let next: u64 = if across { i + 1 } else { i }
+        out[at + x] = (c[i].to_i32() + c[next].to_i32() + c[i + down].to_i32() + c[next + down].to_i32() + 2 >> 2).to_i16()
+    }
+}

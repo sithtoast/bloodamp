@@ -1,0 +1,380 @@
+/// The music half of Opus: how loud each of 21 bands is, and their shapes, turned into sound.
+namespace bloodamp.opus
+
+/// What's needed to turn a block's frequencies into sound.
+priv struct Swing {
+    /// Half as many as there are frequencies.
+    half: u64 = 0,
+    roots: Vec<f32> = [],
+    twist: Vec<f32> = [],
+}
+
+/// An echo that makes voices and instruments clearer.
+@derive(Copy)
+priv struct Echo { lag: u64 = 0, gain: f32 = 0.0, kind: u64 = 0 }
+
+/// What one frame has to know about those before it.
+@derive(Copy)
+priv struct Known {
+    loud: [[f32; 21]; 2] = [[0.0; 21]; 2],
+    /// The last loudness, the one before, and how loud it gets when nothing plays.
+    before: [[f32; 21]; 2] = [[-28.0; 21]; 2],
+    earlier: [[f32; 21]; 2] = [[-28.0; 21]; 2],
+    hush: [[f32; 21]; 2] = [[0.0; 21]; 2],
+    seed: u32 = 0,
+    lost: u64 = 0,
+    echo: Echo = Echo {},
+    echo_before: Echo = Echo {},
+    last: [f32; 2] = [0.0; 2],
+    pitch: u64 = 100,
+    filters: [[f32; 24]; 2] = [[0.0; 24]; 2],
+}
+
+priv struct Music {
+    outer: u64,
+    known: Known = Known {},
+    /// The last 2048 samples of each channel, and 120 that still need the next frame.
+    past: [Vec<f32>; 2] = [std.Vec.filled(2168, 0.0f32), std.Vec.filled(2168, 0.0f32)],
+    lines: [Vec<f32>; 2] = [std.Vec.filled(960, 0.0f32), std.Vec.filled(960, 0.0f32)],
+    /// Shapes of bands, for higher ones to copy.
+    copies: [Vec<f32>; 2] = [std.Vec.filled(960, 0.0f32), std.Vec.filled(960, 0.0f32)],
+    work: Work = Work { ways: count_ways() },
+    swings: [Swing; 4] = [swing(60), swing(120), swing(240), swing(480)],
+    slope: Vec<f32> = bloodamp.vorbis.slopes(120),
+}
+
+/// Forgets what came before.
+priv fn forget(mut m: Music) {
+    m.known = Known {}
+    for p in mut m.past { std.slice.fill(mut p, 0.0f32) }
+}
+
+priv fn swing(half: u64) -> Swing {
+    let s: Swing = Swing { half }
+    let n: f64 = half.to_f64()
+    for i in 0..half {
+        let (a, b) = std.f64.sin_cos(2.0 * std.f64.PI * i.to_f64() / n)
+        s.roots.push(b.to_f32())
+        s.roots.push(a.to_f32())
+        let (c, d) = std.f64.sin_cos(2.0 * std.f64.PI * (i.to_f64() + 0.125) / (4.0 * n))
+        s.twist.push(d.to_f32())
+        s.twist.push(c.to_f32())
+    }
+    s
+}
+
+/// Turns frequencies, `step` apart in `x`, into sound. The first 120 samples are added to what's in `out`.
+priv fn turn_block(s: Swing, x: [f32], step: u64, slope: [f32], mut out: [f32]) {
+    let q: u64 = s.half
+    let n: u64 = 2 * q
+    let z: [f32; 960] = [0.0; 960]
+    for i in 0..q {
+        let a: f32 = 0.0 - x[(n - 1 - 2 * i) * step]
+        let b: f32 = 0.0 - x[2 * i * step]
+        z[2 * i] = a * s.twist[2 * i] - b * s.twist[2 * i + 1]
+        z[2 * i + 1] = a * s.twist[2 * i + 1] + b * s.twist[2 * i]
+    }
+    // A Fourier transform, by one factor of its size after the other.
+    let stride: u64 = 1
+    let left: u64 = q
+    while left > 1 {
+        let r: u64 = if left % 5 == 0 { 5 } else if left % 3 == 0 { 3 } else if left % 4 == 0 { 4 } else { 2 }
+        let m: u64 = left / r
+        let y: [f32; 960] = [0.0; 960]
+        for p in 0..m {
+            for k in 0..r {
+                let to: u64 = 2 * stride * (r * p + k)
+                for j in 0..r {
+                    let w: u64 = (q / r * j * k + stride * p * k) % q * 2
+                    let c: f32 = s.roots[w]
+                    let d: f32 = s.roots[w + 1]
+                    let from: u64 = 2 * stride * (p + m * j)
+                    for i in 0..stride {
+                        let a: f32 = z[from + 2 * i]
+                        let b: f32 = z[from + 2 * i + 1]
+                        y[to + 2 * i] += a * c - b * d
+                        y[to + 2 * i + 1] += a * d + b * c
+                    }
+                }
+            }
+        }
+        z = y
+        left = m
+        stride = stride * r
+    }
+    let f: [f32; 960] = [0.0; 960]
+    for i in 0..q {
+        let a: f32 = z[2 * i]
+        let b: f32 = z[2 * i + 1]
+        f[2 * i] = 0.0 - (a * s.twist[2 * i] - b * s.twist[2 * i + 1])
+        f[n - 1 - 2 * i] = a * s.twist[2 * i + 1] + b * s.twist[2 * i]
+    }
+    let flat: u64 = q - 60
+    for j in 0..flat {
+        out[q + 59 - j] = f[q - 1 - j]
+        out[q + 60 + j] = f[q + j]
+    }
+    for k in 0..60u64 {
+        let a: f32 = f[59 - k]
+        out[k] -= slope[k] * a
+        out[119 - k] += slope[119 - k] * a
+        let b: f32 = f[n - 60 + k]
+        out[n + 119 - k] = slope[k] * b
+        out[n + k] = slope[119 - k] * b
+    }
+}
+
+priv const ECHO_KINDS: [f32; 9] = [0.306640625, 0.2170410156, 0.1296386719, 0.4638671875, 0.2680664062, 0.0, 0.7998046875, 0.1000976562, 0.0]
+
+/// Adds an echo to `n` samples from `at` on, fading from `a` to `b` over the first 120 if there's a `slope`.
+priv fn echo(mut x: [f32], at: u64, n: u64, a: Echo, b: Echo, slope: [f32]) {
+    let g: [f32; 3] = [0.0; 3]
+    let h: [f32; 3] = [0.0; 3]
+    for i in 0..3u64 { g[i] = a.gain * ECHO_KINDS[a.kind * 3 + i]; h[i] = b.gain * ECHO_KINDS[b.kind * 3 + i] }
+    if a.gain == 0.0 && b.gain == 0.0 { return }
+    for i in 0..slope.len() {
+        let f: f32 = slope[i] * slope[i]
+        let p: u64 = at + i - a.lag
+        let q: u64 = at + i - b.lag
+        x[at + i] += (1.0 - f) * (g[0] * x[p] + g[1] * (x[p - 1] + x[p + 1]) + g[2] * (x[p - 2] + x[p + 2]))
+            + f * (h[0] * x[q] + h[1] * (x[q - 1] + x[q + 1]) + h[2] * (x[q - 2] + x[q + 2]))
+    }
+    if b.gain == 0.0 { return }
+    for i in slope.len()..n {
+        let q: u64 = at + i - b.lag
+        x[at + i] += h[0] * x[q] + h[1] * (x[q - 1] + x[q + 1]) + h[2] * (x[q - 2] + x[q + 2])
+    }
+}
+
+/// Takes away what the encoder did to make high sounds louder, and gives the sound out.
+priv fn give(mut m: Music, n: u64, mut out: [f32], at: u64) {
+    for k in 0..m.outer {
+        let last: f32 = m.known.last[k]
+        for i in 0..n {
+            let y: f32 = m.past[k][2048 - n + i] + last + 1.0e-30
+            last = 0.85000610 * y
+            out[(at + i) * m.outer + k] = y / 32768.0
+        }
+        m.known.last[k] = last
+    }
+}
+
+/// Turns the frequencies of all channels into sound, in `blocks`.
+priv fn turn_all(mut m: Music, n: u64, blocks: u64) {
+    let each: u64 = n / blocks
+    let s: u64 = match each { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+    for k in 0..m.outer {
+        let t: [f32; 1080] = [0.0; 1080]
+        for b in 0..blocks { turn_block(m.swings[s], m.lines[k][b..n], blocks, m.slope, mut t[b * each..(b + 1) * each + 120]) }
+        for i in 0..2048 - n { m.past[k][i] = m.past[k][i + n] }
+        for i in 0..n { m.past[k][2048 - n + i] = t[i] + if i < 120 { m.past[k][2048 + i] } else { 0.0 } }
+        for i in 0..120u64 { m.past[k][2048 + i] = t[n + i] }
+    }
+}
+
+priv fn power_of_2(x: f32) -> f32 { std.f32.exp2(x) }
+
+/// Makes a channel's bands as loud as they should be.
+priv fn set_loudness(mut x: [f32], loud: [f32; 21], from: u64, to: u64, size: u64, n: u64, silent: bool) {
+    if silent { std.slice.fill(mut x[..n], 0.0f32); return }
+    std.slice.fill(mut x[..BANDS[from].to_u64() << size], 0.0f32)
+    for i in from..to {
+        let g: f32 = power_of_2(std.num.min(loud[i] + USUAL[i].to_f32() / 16.0, 32.0))
+        for j in BANDS[i].to_u64() << size..BANDS[i + 1].to_u64() << size { x[j] = x[j] * g }
+    }
+    std.slice.fill(mut x[BANDS[to].to_u64() << size..n], 0.0f32)
+}
+
+/// Decodes a frame of 120 samples doubled `size` times, with `channels`, of the bands `from` up to `to`.
+@overflow(wrap)
+priv fn play(mut m: Music, mut c: Code, from: u64, to: u64, channels: u64, size: u64, mut out: [f32], at: u64) {
+    let n: u64 = 120u64 << size
+    let blocks: u64 = 1u64 << size
+    if c.size <= 1 { play_on(mut m, from, to, n, size, mut out, at); return }
+    let o: Known = m.known
+    if channels == 1 { for i in 0..21u64 { o.loud[0][i] = std.num.max(o.loud[0][i], o.loud[1][i]) } }
+    let bits: i32 = (c.size * 8).to_i32()
+    let told: i32 = used(c)
+    let silent: bool = told >= bits || (told == 1 && seldom(mut c, 15))
+    if silent { c.total += bits - used(c) }
+    let echo_now: Echo = Echo {}
+    if from == 0 && used(c) + 16 <= bits && seldom(mut c, 1) {
+        let octave: u32 = even(mut c, 6)
+        echo_now.lag = ((16u32 << octave) + plain(mut c, 4 + octave) - 1).to_u64()
+        echo_now.gain = 0.09375 * (plain(mut c, 3) + 1).to_f32()
+        if used(c) + 2 <= bits { echo_now.kind = pick_of(mut c, [2u8, 1, 0], 2).to_u64() }
+    }
+    let short: bool = size > 0 && used(c) + 3 <= bits && seldom(mut c, 3)
+    let alone: bool = used(c) + 3 <= bits && seldom(mut c, 3)
+    read_loudness(mut c, mut o.loud, from, to, channels, size, alone)
+    let trades: [i32; 21] = read_trades(mut c, from, to, short, size)
+    m.work.spread = if used(c) + 4 <= bits { pick_of(mut c, SPREADS, 5) } else { 2 }
+    let each: i32 = channels.to_i32()
+    let most: [i32; 21] = [0; 21]
+    let more: [i32; 21] = [0; 21]
+    for i in 0..21u64 { most[i] = (MOST[21 * (2 * size + channels - 1) + i].to_i32() + 64) * each * (wide(i) << size.to_i32()) >> 2 }
+    let rare: u32 = 6
+    let total: i32 = bits << 3
+    for i in from..to {
+        let w: i32 = each * wide(i) << size.to_i32()
+        let step: i32 = std.num.min(w << 3, std.num.max(48, w))
+        let now: u32 = rare
+        while used_finely(c) + (now.to_i32() << 3) < total && more[i] < most[i] {
+            if !seldom(mut c, now) { break }
+            more[i] += step
+            total -= step
+            now = 1
+        }
+        if more[i] > 0 { rare = std.num.max(2, rare - 1) }
+    }
+    let trim: i32 = if used_finely(c) + 48 <= total { pick_of(mut c, TRIMS, 7).to_i32() } else { 5 }
+    let left: i32 = (bits << 3) - used_finely(c) - 1
+    let saved: i32 = if short && size >= 2 && left >= (size.to_i32() + 2) << 3 { 8 } else { 0 }
+    let s: Shares = read_shares(mut c, from, to, more, most, trim, left - saved, channels, size)
+    read_fine(mut c, mut o.loud, s, from, to, channels)
+    m.work.seed = o.seed
+    let full: [[u32; 21]; 2] = read_bands(mut m, mut c, s, trades, from, to, channels, size, short, (bits << 3) - saved)
+    let fills: bool = saved > 0 && plain(mut c, 1) == 1
+    read_finest(mut c, mut o.loud, s, from, to, channels)
+    if fills { fill_gaps(mut m, full, s, o, from, to, channels, size) }
+    if silent { for k in 0..channels { o.loud[k] = [-28.0; 21] } }
+    for k in 0..channels { set_loudness(mut m.lines[k], o.loud[k], from, to, size, n, silent) }
+    if m.outer == 2 && channels == 1 { for i in 0..n { m.lines[1][i] = m.lines[0][i] } }
+    if m.outer == 1 && channels == 2 { for i in 0..n { m.lines[0][i] = (m.lines[0][i] + m.lines[1][i]) / 2.0 } }
+    turn_all(mut m, n, if short { blocks } else { 1 })
+    o.echo.lag = std.num.max(o.echo.lag, 15)
+    o.echo_before.lag = std.num.max(o.echo_before.lag, 15)
+    let then: Echo = echo_now
+    then.lag = std.num.max(then.lag, 15)
+    for k in 0..m.outer {
+        echo(mut m.past[k], 2048 - n, 120, o.echo_before, o.echo, m.slope)
+        if size > 0 { echo(mut m.past[k], 2168 - n, n - 120, o.echo, then, m.slope) }
+    }
+    o.echo_before = if size > 0 { echo_now } else { o.echo }
+    o.echo = echo_now
+    if channels == 1 { o.loud[1] = o.loud[0] }
+    for k in 0..2u64 {
+        for i in 0..21u64 {
+            if short { o.before[k][i] = std.num.min(o.before[k][i], o.loud[k][i]) }
+            else {
+                o.earlier[k][i] = o.before[k][i]
+                o.before[k][i] = o.loud[k][i]
+                o.hush[k][i] = std.num.min(o.hush[k][i] + blocks.to_f32() * 0.001, o.loud[k][i])
+            }
+            if i < from || i >= to { o.loud[k][i] = 0.0; o.before[k][i] = -28.0; o.earlier[k][i] = -28.0 }
+        }
+    }
+    o.seed = c.range
+    o.lost = 0
+    m.known = o
+    give(mut m, n, mut out, at)
+}
+
+/// Reads the shapes of all bands. Answers which of their blocks have anything in them.
+@overflow(wrap)
+priv fn read_bands(mut m: Music, mut c: Code, s: Shares, trades: [i32; 21], from: u64, to: u64, channels: u64, size: u64, short: bool, total: i32) -> [[u32; 21]; 2] {
+    let full: [[u32; 21]; 2] = [[0; 21]; 2]
+    let two: bool = channels == 2
+    let apart: bool = s.apart
+    let start: u64 = BANDS[from].to_u64() << size
+    let blocks: u32 = if short { 1u32 << size.to_u32() } else { 1 }
+    let source: u64 = 0
+    let renew: bool = true
+    let spare: i32 = s.left
+    m.work.joined = s.joined
+    for i in from..to {
+        let at: u64 = BANDS[i].to_u64() << size
+        let n: u64 = wide(i).to_u64() << size
+        let told: i32 = used_finely(c)
+        if i != from { spare -= told }
+        m.work.left = total - told - 1
+        let bits: i32 = 0
+        if i < s.coded { bits = std.num.max(0, std.num.min(16383, std.num.min(m.work.left + 1, s.shape[i] + spare / std.num.min(3u64, s.coded - i).to_i32()))) }
+        if (at >= n + start || i == from + 1) && (renew || source == 0) { source = i }
+        if i == from + 1 {
+            // The first band can be too narrow to copy from.
+            let one: u64 = wide(from).to_u64() << size
+            if n > one { for k in 0..channels { for j in 0..n - one { m.copies[k][at + j] = m.copies[k][at + one - n + j] } } }
+        }
+        let x_full: u32 = (1u32 << blocks) - 1
+        let y_full: u32 = x_full
+        let copies: bool = source != 0 && (m.work.spread != 3 || blocks > 1 || trades[i] < 0)
+        let low_at: u64 = start
+        if copies {
+            let top: u64 = BANDS[source].to_u64() << size
+            if top > start + n { low_at = top - n }
+            let a: u64 = source - 1
+            while BANDS[a].to_u64() << size > low_at { a -= 1 }
+            let b: u64 = source
+            while b < i && BANDS[b].to_u64() << size < low_at + n { b += 1 }
+            x_full = full[0][a]
+            y_full = full[channels - 1][a]
+            for j in a + 1..b { x_full = x_full | full[0][j]; y_full = y_full | full[channels - 1][j] }
+        }
+        if apart && i == s.joined {
+            apart = false
+            for j in start..at { m.copies[0][j] = (m.copies[0][j] + m.copies[1][j]) / 2.0 }
+        }
+        let a: Ask = Ask { band: i, bits, blocks, trade: trades[i], size: size.to_i32(), keep: true }
+        let none: [f32; 0] = []
+        if apart || !two {
+            for k in 0..channels {
+                let b: Ask = a
+                if two { b.bits = bits / 2 }
+                b.full = if two { if k == 0 { x_full } else { y_full } } else { x_full | y_full }
+                full[k][i] = read_one(mut m.work, mut c, mut m.lines[k][at..at + n], mut none, m.copies[k], copies, low_at, b)
+                for j in 0..n { m.copies[k][at + j] = m.work.kept[j] }
+            }
+        }
+        else {
+            a.full = x_full | y_full
+            let right: [f32; 176] = [0.0; 176]
+            full[0][i] = read_one(mut m.work, mut c, mut m.lines[0][at..at + n], mut right[..n], m.copies[0], copies, low_at, a)
+            for j in 0..n { m.lines[1][at + j] = right[j] }
+            full[1][i] = full[0][i]
+            for j in 0..n { m.copies[0][at + j] = m.work.kept[j] }
+        }
+        spare += s.shape[i] + told
+        renew = bits > n.to_i32() << 3
+    }
+    full
+}
+
+/// Reads one band, with what it can copy from `at` on in `copies`.
+priv fn read_one(mut w: Work, mut c: Code, mut x: [f32], mut y: [f32], copies: [f32], any: bool, at: u64, a: Ask) -> u32 {
+    let under: [f32; 176] = [0.0; 176]
+    let n: u64 = if any { x.len() } else { 0 }
+    for i in 0..n { under[i] = copies[at + i] }
+    read_band(mut w, mut c, mut x, mut y, mut under[..n], a)
+}
+
+/// Puts some noise where a sudden sound left short blocks with nothing in them.
+@overflow(wrap)
+priv fn fill_gaps(mut m: Music, full: [[u32; 21]; 2], s: Shares, o: Known, from: u64, to: u64, channels: u64, size: u64) {
+    let seed: u32 = m.work.seed
+    let blocks: u64 = 1u64 << size
+    for i in from..to {
+        let w: u64 = wide(i).to_u64()
+        let at: u64 = BANDS[i].to_u64() << size
+        let depth: i32 = (1 + s.shape[i]) / (w << size).to_i32()
+        let most: f32 = 0.5 * power_of_2(-0.125 * depth.to_f32())
+        for k in 0..channels {
+            let a: f32 = o.before[k][i]
+            let b: f32 = o.earlier[k][i]
+            if channels == 1 { a = std.num.max(a, o.before[1][i]); b = std.num.max(b, o.earlier[1][i]) }
+            let r: f32 = 2.0 * power_of_2(0.0 - std.num.max(o.loud[k][i] - std.num.min(a, b), 0.0))
+            if size == 3 { r = r * 1.41421356 }
+            r = std.num.min(most, r) / std.f32.sqrt((w << size).to_f32())
+            let any: bool = false
+            for b in 0..blocks {
+                if (full[k][i] >> b.to_u32() & 1) == 1 { continue }
+                for j in 0..w {
+                    seed = next_seed(seed)
+                    m.lines[k][at + (j << size) + b] = if (seed & 0x8000) != 0 { r } else { 0.0 - r }
+                }
+                any = true
+            }
+            if any { even_out(mut m.lines[k][at..at + (w << size)], 1.0) }
+        }
+    }
+}

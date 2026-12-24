@@ -5,7 +5,7 @@ namespace bloodamp.h265
 priv const SIDE: u64 = 33
 
 /// What each colour becomes, as 16 times brightness, blue and red, for every 32nd of the 1024 steps each has.
-priv struct Shades { of: Tone = Tone {}, ready: bool = false, table: Vec<i16> = [] }
+pub struct Shades { priv of: Tone = Tone {}, priv ready: bool = false, priv table: Vec<i16> = [] }
 
 /// Whether a film has colours that have to be brought down.
 priv fn is_wide(t: Tone) -> bool { t.curve == 16 || t.curve == 18 || t.matrix == 9 || t.matrix == 10 }
@@ -178,4 +178,21 @@ priv fn tint(mut out: [u8], t: [i16], f: Frame, top: u64, w: u64, y0: u64, c0: u
             out[y * w + x] = ((low * (32 - (l & 31)) >> 5) + (high * (l & 31) >> 5) + 8192 >> 14).to_u8()
         }
     }
+}
+
+/// Room for such a table, for those who make pictures in other ways.
+pub fn shades() -> Shades { Shades {} }
+
+/// Whether colours of this kind have to be brought down, as H.273 numbers them.
+pub fn needs_shades(curve: u32, matrix: u32) -> bool { is_wide(Tone { curve, matrix }) }
+
+/// Makes what's shown of a picture whose colours are half as many each way. `whole` says how many dots there are from
+/// one row to the next, and rows.
+pub fn show(mut y: Vec<i16>, mut c: Vec<i16>, whole: [u64; 2], w: u64, h: u64, deep: i32, curve: u32, matrix: u32, full: bool, mut s: Shades, mut p: bloodamp.vp8.Picture) needs { std.tasks.Tasks } {
+    let f: Frame = Frame { stride: whole[0], rows: whole[1], w, h, deep: [deep; 2], tone: Tone { curve, matrix, full } }
+    f.y = std.mem.replace(mut y, [])
+    f.c = std.mem.replace(mut c, [])
+    tone_down(f, mut s, mut p)
+    y = std.mem.replace(mut f.y, [])
+    c = std.mem.replace(mut f.c, [])
 }

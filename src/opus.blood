@@ -1,0 +1,385 @@
+/// Opus sound: RFC 6716, with the corrections of RFC 8251, and RFC 7845 for how files hold it.
+///
+/// A frame is speech, music, or speech with the highest sounds as music. It always comes out at 48 kHz.
+namespace bloodamp.opus
+
+pub const RATE: u32 = 48000
+
+priv const SPEECH: u32 = 1
+priv const BOTH: u32 = 2
+priv const MUSIC: u32 = 3
+
+/// The most samples a packet has for each channel.
+priv const PACKET: u64 = 5760
+
+/// One or two channels that are packed together.
+priv struct Stream {
+    channels: u64,
+    code: Code = Code {},
+    /// A bit of music for when a stream goes from speech to music or back.
+    extra: Code = Code {},
+    speech: Speech,
+    music: Music,
+    /// What the last frame was, and whether music for the next came with it.
+    mode: u32 = 0,
+    ready: bool = false,
+    said: Vec<f32> = std.Vec.filled(5760, 0.0f32),
+    fade: Vec<f32> = std.Vec.filled(960, 0.0f32),
+    /// The state of both readers after the last frame, for checks.
+    end: u32 = 0,
+}
+
+/// How a packet's frames are made.
+@derive(Copy)
+priv struct Manner {
+    mode: u32 = 0,
+    /// Samples in a frame.
+    len: u64 = 0,
+    /// How high it goes: 8, 12, 16, 24 or 48.
+    khz: u64 = 48,
+    channels: u64 = 1,
+}
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    priv streams: Vec<Stream>,
+    /// Which channel of the streams each of ours is. 255 is none.
+    priv places: Vec<u8>,
+    priv gain: f32 = 1.0,
+    /// How much of the start isn't meant to be heard.
+    pub skip: u64 = 0,
+    priv sound: Vec<f32>,
+    pub bad: u64 = 0,
+}
+
+priv struct Broken {}
+
+priv fn stream(channels: u64) -> Stream {
+    Stream { channels, speech: Speech { outer: channels }, music: Music { outer: channels } }
+}
+
+priv fn manner(first: u8) -> Manner {
+    let b: u32 = first.to_u32()
+    let channels: u64 = if (b & 4) != 0 { 2 } else { 1 }
+    let n: u64 = (b >> 3 & 3).to_u64()
+    if b >= 128 { return Manner { mode: MUSIC, len: 120u64 << n, khz: [8u64, 16, 24, 48][(b >> 5 & 3).to_u64()], channels } }
+    if b >= 96 { return Manner { mode: BOTH, len: 480u64 << (n & 1), khz: if (b & 16) != 0 { 48 } else { 24 }, channels } }
+    Manner { mode: SPEECH, len: [480u64, 960, 1920, 2880][n], khz: [8u64, 12, 16][(b >> 5).to_u64()], channels }
+}
+
+/// How many bytes a frame has, as one or two bytes at `at` say.
+priv fn length(p: [u8], mut at: u64) -> u64 fails { Broken } {
+    if at >= p.len() { fail Broken {} }
+    let n: u64 = p[at].to_u64()
+    at += 1
+    if n < 252 { return n }
+    if at >= p.len() { fail Broken {} }
+    at += 1
+    p[at - 1].to_u64() * 4 + n
+}
+
+/// Finds the frames in a packet: where each starts and ends. Those of several streams tell their own length, but for the
+/// last. `at` ends up behind them.
+priv fn frames(p: [u8], mut at: u64, own: bool) -> Vec<(u64, u64)> fails { Broken } {
+    if at >= p.len() { fail Broken {} }
+    let first: u8 = p[at]
+    let len: u64 = manner(first).len
+    at += 1
+    let sizes: Vec<u64> = []
+    let end: u64 = p.len()
+    let count: u64 = 1
+    let same: bool = false
+    match first & 3 {
+        0 => {},
+        1 => { count = 2; same = true },
+        2 => { count = 2; sizes.push(length(p, mut at)?) },
+        _ => {
+            if at >= p.len() { fail Broken {} }
+            let how: u8 = p[at]
+            at += 1
+            count = (how & 63).to_u64()
+            if count == 0 || count * len > PACKET { fail Broken {} }
+            if (how & 64) != 0 {
+                loop {
+                    if at >= end { fail Broken {} }
+                    let n: u64 = p[at].to_u64()
+                    at += 1
+                    let less: u64 = std.num.min(n, 254)
+                    if at + less > end { fail Broken {} }
+                    end -= less
+                    if n < 255 { break }
+                }
+            }
+            same = (how & 128) == 0
+            if !same { for _ in 1..count { sizes.push(length(p, mut at)?) } }
+        },
+    }
+    if own {
+        let n: u64 = length(p, mut at)?
+        if same { sizes.clear(); for _ in 0..count { sizes.push(n) } } else { sizes.push(n) }
+    }
+    else if same {
+        if at > end || (end - at) % count != 0 { fail Broken {} }
+        let n: u64 = (end - at) / count
+        for _ in 0..count { sizes.push(n) }
+    }
+    else {
+        let sum: u64 = at
+        for n in sizes { sum += n }
+        if sum > end { fail Broken {} }
+        sizes.push(end - sum)
+    }
+    let r: Vec<(u64, u64)> = []
+    for n in sizes {
+        if at + n > end || n > 1275 { fail Broken {} }
+        r.push((at, at + n))
+        at += n
+    }
+    // What fills a packet up comes after all of its frames.
+    if own { at += p.len() - end } else { at = p.len() }
+    r
+}
+
+/// Fades from `a` to `b` over 120 samples, into `out`.
+priv fn cross(a: [f32], b: [f32], slope: [f32], channels: u64, mut out: [f32]) {
+    for i in 0..120u64 {
+        let f: f32 = slope[i] * slope[i]
+        for k in 0..channels { out[i * channels + k] = (1.0 - f) * a[i * channels + k] + f * b[i * channels + k] }
+    }
+}
+
+/// How many bands of music there are for sounds of `khz`.
+priv fn bands(khz: u64) -> u64 { match khz { 8 => 13, 12 | 16 => 17, 24 => 19, _ => 21 } }
+
+/// Decodes a frame into `out`, the channels side by side, or makes one up if `p` has less than two bytes.
+@overflow(wrap)
+priv fn Stream.frame(mut s: Stream, p: [u8], h: Manner, mut out: [f32]) {
+    let n: u64 = h.len
+    let k: u64 = s.channels
+    std.slice.fill(mut out[..n * k], 0.0f32)
+    let lost: bool = p.len() < 2
+    if lost && s.mode == 0 { return }
+    let mode: u32 = if lost { s.mode } else { h.mode }
+    if lost && n > 960 && mode != SPEECH {
+        let less: Manner = h
+        less.len = 960
+        for i in 0..n / 960 { s.frame(p, less, mut out[i * 960 * k..(i + 1) * 960 * k]) }
+        return
+    }
+    let five: Manner = h
+    five.len = std.num.min(240, n)
+    // Speech and music don't fit together. Without a bit of music for that, go on with the last for a moment.
+    let moves: bool = !lost && s.mode > 0 && ((mode == MUSIC && s.mode != MUSIC && !s.ready) || (mode != MUSIC && s.mode == MUSIC))
+    let old: [f32; 480] = [0.0; 480]
+    if moves && mode == MUSIC { s.frame([], five, mut old) }
+    if lost { s.code.size = 0 } else { begin(mut s.code, p) }
+    let said: u64 = 0
+    if mode != MUSIC {
+        if s.mode == MUSIC { quieten(mut s.speech) }
+        if !lost { s.speech.khz = if mode == SPEECH { h.khz } else { 16 } }
+        let inner: u64 = if lost { s.speech.inner } else { h.channels }
+        let ms: u64 = std.num.max(10, n / 48)
+        while said < n { said += talk(mut s.speech, mut s.code, lost, said == 0, inner, ms, mut s.said, said) }
+    }
+    let extra: u64 = 0
+    let before: bool = false
+    if !lost && mode != MUSIC && used(s.code) + 17 + (if mode == BOTH { 20 } else { 0 }) <= (8 * p.len()).to_i32() {
+        if mode == SPEECH || seldom(mut s.code, 12) {
+            before = seldom(mut s.code, 1)
+            extra = if mode == BOTH { even(mut s.code, 256).to_u64() + 2 } else { p.len() - ((used(s.code) + 7) >> 3).to_u64() }
+            if extra > p.len() || ((p.len() - extra) * 8).to_i32() < used(s.code) { extra = 0; s.code.size = 0 } else { s.code.size = p.len() - extra }
+        }
+    }
+    let from: u64 = if mode == MUSIC { 0 } else { 17 }
+    let to: u64 = bands(h.khz)
+    if extra > 0 { moves = false; begin(mut s.extra, p[p.len() - extra..]) }
+    if moves && mode != MUSIC { let size: u64 = s.code.size; s.frame([], five, mut old); s.code.size = size }
+    let fade: [f32; 480] = [0.0; 480]
+    let rest: u32 = 0
+    if extra > 0 && before { play(mut s.music, mut s.extra, 0, to, h.channels, 1, mut fade, 0); rest = s.extra.range }
+    if mode != SPEECH {
+        if mode != s.mode && s.mode > 0 && !s.ready { forget(mut s.music) }
+        let len: u64 = std.num.min(n, 960)
+        let size: u64 = match len { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+        if lost { play_on(mut s.music, from, to, len, size, mut out, 0) }
+        else { play(mut s.music, mut s.code, from, to, h.channels, size, mut out, 0) }
+    }
+    else if s.mode == BOTH && !(extra > 0 && before && s.ready) {
+        // Silence lets the last music fade out.
+        begin(mut s.extra, [0xffu8, 0xff])
+        play(mut s.music, mut s.extra, 0, to, h.channels, 0, mut out, 0)
+    }
+    if mode != MUSIC { for i in 0..n * k { out[i] += s.said[i] } }
+    if extra > 0 && !before {
+        forget(mut s.music)
+        begin(mut s.extra, p[p.len() - extra..])
+        play(mut s.music, mut s.extra, 0, to, h.channels, 1, mut fade, 0)
+        rest = s.extra.range
+        let end: [f32; 240] = [0.0; 240]
+        for i in 0..120 * k { end[i] = out[(n - 120) * k + i] }
+        cross(end, fade[120 * k..], s.music.slope, k, mut out[(n - 120) * k..])
+    }
+    if extra > 0 && before {
+        for i in 0..120 * k { out[i] = fade[i] }
+        let now: [f32; 240] = [0.0; 240]
+        for i in 0..120 * k { now[i] = out[120 * k + i] }
+        cross(fade[120 * k..], now, s.music.slope, k, mut out[120 * k..])
+    }
+    if moves {
+        let at: u64 = if n >= 240 { 120 } else { 0 }
+        for i in 0..at * k { out[i] = old[i] }
+        let now: [f32; 240] = [0.0; 240]
+        for i in 0..120 * k { now[i] = out[at * k + i] }
+        cross(old[at * k..], now, s.music.slope, k, mut out[at * k..])
+    }
+    s.end = if lost { 0 } else { s.code.range ^ rest }
+    s.mode = mode
+    s.ready = extra > 0 && !before
+}
+
+/// Starts speech anew.
+priv fn quieten(mut s: Speech) {
+    s.voices = [Voice {}, Voice {}]
+    s.follows = [0; 2]
+    s.middle = [0; 2]
+    s.side = [0; 2]
+    s.alone = false
+}
+
+/// The order surround channels come in, for ours.
+priv fn order(channels: u64, k: u64) -> u64 {
+    match channels {
+        3 => [0u64, 2, 1][k],
+        5 => [0u64, 2, 1, 3, 4][k],
+        6 => [0u64, 2, 1, 5, 3, 4][k],
+        7 => [0u64, 2, 1, 6, 5, 3, 4][k],
+        8 => [0u64, 2, 1, 7, 5, 6, 3, 4][k],
+        _ => k,
+    }
+}
+
+pub fn is_head(p: [u8]) -> bool { p.len() >= 19 && p[..8].eq(b"OpusHead") && p[8] < 16 }
+
+/// Gets ready for packets, as an `OpusHead` says.
+pub fn decoder(p: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    if !is_head(p) { fail bloodamp.pcm.Error { why: "its Opus header is broken" } }
+    let channels: u64 = p[9].to_u64()
+    let family: u8 = p[18]
+    let few: bool = family == 0 && channels <= 2
+    if channels == 0 || (!few && (family == 0 || p.len() < 21 + channels)) { fail bloodamp.pcm.Error { why: "its Opus header is broken" } }
+    if channels > 8 || family > 1 { fail bloodamp.pcm.Error { why: "it has an unusual number of channels" } }
+    let count: u64 = if few { 1 } else { p[19].to_u64() }
+    let pairs: u64 = if few { channels - 1 } else { p[20].to_u64() }
+    if count == 0 || pairs > count || count + pairs > 16 { fail bloodamp.pcm.Error { why: "its Opus header is broken" } }
+    let d: Decoder = Decoder {
+        info: bloodamp.pcm.Info { kind: "Opus", format: bloodamp.pcm.Format { rate: RATE, channels: channels.to_u32() } },
+        streams: [],
+        places: [],
+        skip: p[10].to_u64() | p[11].to_u64() << 8,
+        sound: std.Vec.filled(PACKET * (count + pairs), 0.0f32),
+    }
+    for i in 0..count { d.streams.push(stream(if i < pairs { 2 } else { 1 })) }
+    for k in 0..channels {
+        let from: u8 = if few { k.to_u8() } else { p[21 + order(channels, k)] }
+        d.places.push(if from.to_u64() < count + pairs { from } else { 255 })
+    }
+    let loud: i32 = (p[16].to_u32() | p[17].to_u32() << 8).to_i16().to_i32()
+    d.gain = std.f64.pow(10.0, loud.to_f64() / 5120.0).to_f32()
+    d
+}
+
+/// The same for sound that comes without one.
+pub fn plain_decoder(channels: u32) -> Decoder fails { bloodamp.pcm.Error } {
+    let p: Vec<u8> = std.bytes.of_str("OpusHead")
+    for b in [1u8, channels.to_u8(), 0, 0, 0, 0, 0, 0, 0, 0, 0] { p.push(b) }
+    decoder(p)?
+}
+
+/// How many samples a packet has for each channel, or 0 if it's broken.
+pub fn samples(p: [u8]) -> u64 {
+    if p.is_empty() { return 0 }
+    let n: u64 = match p[0] & 3 { 0 => 1, 1 | 2 => 2, _ => if p.len() > 1 { (p[1] & 63).to_u64() } else { 0 } }
+    let all: u64 = n * manner(p[0]).len
+    if all > PACKET { 0 } else { all }
+}
+
+/// Decodes a packet and adds its sound to `out`. Answers how many samples that is for each channel.
+pub fn Decoder.feed(mut d: Decoder, p: [u8], mut out: Vec<f32>) -> u64 {
+    try { d.packet(p, mut out)? } catch { Broken {} => { d.bad += 1; d.missing(samples(p), mut out) } }
+}
+
+/// The next packet doesn't follow the last.
+pub fn Decoder.cut(mut d: Decoder) {
+    for s in mut d.streams { quieten(mut s.speech); forget(mut s.music); s.mode = 0; s.ready = false }
+}
+
+/// How a check of the decoder can tell that it read a packet right.
+pub fn Decoder.ending(d: Decoder) -> u32 { d.streams[0].end }
+
+priv fn Decoder.packet(mut d: Decoder, p: [u8], mut out: Vec<f32>) -> u64 fails { Broken } {
+    let n: u64 = samples(p)
+    if n == 0 { fail Broken {} }
+    // All of it has to be right before any stream changes.
+    let parts: Vec<Vec<(u64, u64)>> = []
+    let firsts: Vec<u8> = []
+    let at: u64 = 0
+    for i in 0..d.streams.len() {
+        if at >= p.len() { fail Broken {} }
+        firsts.push(p[at])
+        let f: Vec<(u64, u64)> = frames(p, mut at, i + 1 < d.streams.len())?
+        if f.len() * manner(firsts[i]).len != n { fail Broken {} }
+        parts.push(f)
+    }
+    let from: u64 = 0
+    for i in 0..d.streams.len() {
+        let h: Manner = manner(firsts[i])
+        let k: u64 = d.streams[i].channels
+        for (a, b) in parts[i] {
+            d.streams[i].frame(p[a..b], h, mut d.sound[from..from + h.len * k])
+            from += h.len * k
+        }
+    }
+    d.give(n, mut out)
+    n
+}
+
+/// Makes up `n` samples.
+priv fn Decoder.missing(mut d: Decoder, n: u64, mut out: Vec<f32>) -> u64 {
+    if n == 0 { return 0 }
+    let from: u64 = 0
+    for s in mut d.streams {
+        let k: u64 = s.channels
+        let left: u64 = n
+        while left > 0 {
+            let len: u64 = if left >= 960 { 960 } else if left >= 480 { 480 } else if left >= 240 { 240 } else { 120 }
+            s.frame([], Manner { len }, mut d.sound[from..from + len * k])
+            from += len * k
+            left -= len
+        }
+    }
+    d.give(n, mut out)
+    n
+}
+
+/// Keeps damaged sound from hurting anyone.
+priv fn limit(x: f32) -> f32 { if x > 4.0 { 4.0 } else if x < -4.0 { -4.0 } else if x == x { x } else { 0.0 } }
+
+/// Puts the channels of all streams in their places.
+priv fn Decoder.give(mut d: Decoder, n: u64, mut out: Vec<f32>) {
+    let channels: u64 = d.places.len()
+    let base: u64 = out.len()
+    for _ in 0..n * channels { out.push(0.0) }
+    for k in 0..channels {
+        let c: u64 = d.places[k].to_u64()
+        if c == 255 { continue }
+        let from: u64 = 0
+        for s in d.streams {
+            if c < s.channels {
+                for i in 0..n { out[base + i * channels + k] = limit(d.sound[from + i * s.channels + c] * d.gain) }
+                break
+            }
+            c -= s.channels
+            from += n * s.channels
+        }
+    }
+}
