@@ -32,6 +32,6 @@ with open(sys.argv[1], "r+b") as f:
     f.seek(at); assert f.read(2) == b"\3\0", "not a console program"
     f.seek(at); f.write(b"\2\0")
 PY
-cp "$work/bloodamp.exe" "$work/bloodamp-console.exe" THIRD-PARTY.md "$dir/app/"
+cp "$work/bloodamp.exe" "$work/bloodamp-console.exe" LICENSE PATENTS-AV1.txt THIRD-PARTY.md "$dir/app/"
 cp licenses/* "$dir/app/licenses/"
 echo "Built $dir/app/bloodamp.exe"
