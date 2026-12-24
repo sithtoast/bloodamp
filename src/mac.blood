@@ -11,6 +11,10 @@ pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
 @repr(C) @derive(Copy)
 pub struct Rect { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
 
+/// An object, and the class above its own that is to answer.
+@repr(C) @derive(Copy)
+pub struct Above { pub o: u64 = 0, pub class: u64 = 0 }
+
 /// Sound in 32-bit floats, interleaved.
 @repr(C) @derive(Copy)
 pub struct Format {
@@ -70,6 +74,8 @@ pub shareable extern service Api {
     @target(os: "macos")
     fn tell_three(o: u64, sel: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend";
     @target(os: "macos")
+    fn tell_above(o: Above, sel: u64, a: u64) = "objc_msgSendSuper";
+    @target(os: "macos")
     fn frame_for(o: u64, sel: u64, move content: Rect) -> Rect = "objc_msgSend";
     @target(os: "macos")
     fn move_to(o: u64, sel: u64, move frame: Rect, show: u64, smoothly: u64) = "objc_msgSend";
@@ -83,6 +89,8 @@ pub shareable extern service Api {
     fn new_event(o: u64, sel: u64, kind: u64, move at: Point, flags: u64, time: f64, window: u64, context: u64, sub: i16, a: i64, b: i64) -> u64 = "objc_msgSend";
 
     /// What macOS calls when something happens in the window. All are in `bloodamp.cocoa`.
+    @target(os: "macos") @c_symbol("bloodamp_mac_any")
+    fn on_any() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @target(os: "macos") @c_symbol("bloodamp_mac_event")
     fn on_event() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @target(os: "macos") @c_symbol("bloodamp_mac_change")

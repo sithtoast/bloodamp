@@ -1,9 +1,3 @@
 #!/bin/sh
-# Builds ./bloodamp, or whatever -o names. On macOS it uses the `blood` in the path or in ~/.blood/bin, and
-# Xcode's Command Line Tools.
-cd "$(dirname "$0")/.." || exit 1
-if [ "$(uname)" = Darwin ]; then
-    export PATH="$PATH:$HOME/.blood/bin"
-    exec blood build bloodamp.main -o ./bloodamp "$@"
-fi
-exec tools/env blood build bloodamp.main -o ./bloodamp "$@"
+# Builds ./bloodamp, or whatever -o names.
+cd "$(dirname "$0")/.." && exec tools/env blood build bloodamp.main -o ./bloodamp "$@"

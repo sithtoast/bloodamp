@@ -18,6 +18,7 @@ priv const CLOSE: u64 = 8
 priv const DRAG: u64 = 9
 priv const DROP: u64 = 10
 priv const WHEEL: u64 = 11
+priv const SCREEN: u64 = 12
 
 /// Titled, with the three buttons, and resizable. And the mark of one that has a screen of its own.
 priv const STYLE: u64 = 15
@@ -79,18 +80,20 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return 0 }
     let c: u64 = bloodamp.mac.Api.new_class(bloodamp.mac.Api.class(c"NSView"), c"BloodampView", 0)
     if c == 0 { return 0 }
-    for name in [c"to", c"from", c"window", c"layer", c"wanted"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
+    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
     let event: u64 = bloodamp.mac.Api.on_event().raw()
     for name in [c"keyDown:", c"mouseDown:", c"mouseUp:", c"mouseMoved:", c"mouseDragged:", c"mouseExited:", c"scrollWheel:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), event, c"v@:@")
     }
     let change: u64 = bloodamp.mac.Api.on_change().raw()
-    for name in [c"windowDidResize:", c"windowDidChangeBackingProperties:", c"windowDidChangeOcclusionState:", c"windowDidEnterFullScreen:", c"windowDidExitFullScreen:"] {
+    for name in [c"windowDidResize:", c"windowDidChangeBackingProperties:", c"windowDidChangeOcclusionState:", c"windowWillEnterFullScreen:", c"windowWillExitFullScreen:",
+        c"windowDidEnterFullScreen:", c"windowDidExitFullScreen:", c"windowDidFailToEnterFullScreen:", c"windowDidFailToExitFullScreen:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), change, c"v@:@")
     }
     let close: u64 = bloodamp.mac.Api.on_close().raw()
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"windowShouldClose:"), close, c"B@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"applicationShouldTerminate:"), close, c"Q@:@")
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"bloodampQuit:"), close, c"v@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingEntered:"), bloodamp.mac.Api.on_drag().raw(), c"Q@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingExited:"), bloodamp.mac.Api.on_drag_over().raw(), c"v@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"performDragOperation:"), bloodamp.mac.Api.on_drop().raw(), c"B@:@")
@@ -105,11 +108,22 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     c
 }
 
+/// The class of the program itself, which sees every key before the window does.
+priv fn app_class() -> u64 needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let above: u64 = bloodamp.mac.Api.class(c"NSApplication")
+    let c: u64 = bloodamp.mac.Api.new_class(above, c"BloodampApplication", 0)
+    if c == 0 { return above }
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"sendEvent:"), bloodamp.mac.Api.on_any().raw(), c"v@:@")
+    bloodamp.mac.Api.finish_class(c)
+    c
+}
+
 /// Makes the window, on the program's first thread. Answers the view in it, or 0.
 pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return 0 }
     let pool: u64 = bloodamp.mac.Api.pool()
-    let app: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSApplication"), bloodamp.mac.Api.sel(c"sharedApplication"))
+    let app: u64 = bloodamp.mac.Api.ask(app_class(), bloodamp.mac.Api.sel(c"sharedApplication"))
     // A program with a place in the Dock and a menu, though it isn't in a bundle.
     let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"setActivationPolicy:"), 0)
     let alloc: u64 = bloodamp.mac.Api.sel(c"alloc")
@@ -185,7 +199,8 @@ priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     let bar: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     let main: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     entry(main, "Hide Bloodamp", c"hide:", "h")
-    entry(main, "Quit Bloodamp", c"terminate:", "q")
+    // Not `terminate:`, which would end the program before it can say how it went.
+    entry(main, "Quit Bloodamp", c"bloodampQuit:", "q")
     let window: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     let name: u64 = bloodamp.mac.text("Window")
     let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setTitle:"), name)
@@ -250,11 +265,17 @@ pub fn on_order(view: u64, what: u64, o: u64) {
             let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"activateIgnoringOtherApps:"), 1)
             tell_size(view)
         }
-        else if what == bloodamp.mac.Api.sel(c"bloodampSize:") { set_size(window, value & 0xffff_ffff, value >> 32) }
+        else if what == bloodamp.mac.Api.sel(c"bloodampSize:") { if field(view, c"changing") == 0 { set_size(window, value & 0xffff_ffff, value >> 32) } }
         else if what == bloodamp.mac.Api.sel(c"bloodampFull:") {
             // While it's still on its way in or out it can't turn round. `on_change` sees to that then.
-            let _ = bloodamp.mac.Api.set_field(view, c"wanted", 1 + value)
-            if is_full(window) != (value != 0) { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"toggleFullScreen:"), 0) }
+            if field(view, c"changing") != 0 { let _ = bloodamp.mac.Api.set_field(view, c"wanted", 1 + value) }
+            else if is_full(window) != (value != 0) {
+                let _ = bloodamp.mac.Api.set_field(view, c"asked", 1)
+                let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"toggleFullScreen:"), 0)
+                let _ = bloodamp.mac.Api.set_field(view, c"asked", 0)
+                // By now it's on its way, unless the system won't have it.
+                if field(view, c"changing") == 0 { tell_screen(view) }
+            }
         }
         else if what == bloodamp.mac.Api.sel(c"bloodampPointer:") {
             // It comes back by itself when it moves, and stays where it isn't over the picture.
@@ -267,6 +288,8 @@ pub fn on_order(view: u64, what: u64, o: u64) {
             let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setDelegate:"), 0)
             let _ = bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"close"))
             let app: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSApplication"), bloodamp.mac.Api.sel(c"sharedApplication"))
+            // The system has been waiting for this, and ends the program here.
+            if field(view, c"leaving") != 0 { let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"replyToApplicationShouldTerminate:"), 1) }
             let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"stop:"), 0)
             // It only notices after another event.
             let e: u64 = bloodamp.mac.Api.new_event(bloodamp.mac.Api.class(c"NSEvent"), bloodamp.mac.Api.sel(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"),
@@ -304,21 +327,41 @@ priv fn set_size(window: u64, w: u64, h: u64) needs { bloodamp.mac.Api } {
     bloodamp.mac.Api.move_to(window, bloodamp.mac.Api.sel(c"setFrame:display:animate:"), bloodamp.mac.Rect { x, y, w: r.w, h: r.h }, 1, 0)
 }
 
+/// Everything that happens to the program. While a window is on its way in or out of a screen of its own, the system
+/// throws away the keys that are pressed, so those go to the player from here.
+@target(os: "macos")
+@c_fn("bloodamp_mac_any")
+pub fn on_any(app: u64, what: u64, e: u64) {
+    provide { bloodamp.mac.Api } {
+        if bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"type")) == 10 {
+            let view: u64 = bloodamp.mac.Api.ask(app, bloodamp.mac.Api.sel(c"delegate"))
+            if view != 0 && field(view, c"changing") != 0 && !has_command(e) { press(view, e); return }
+        }
+        bloodamp.mac.Api.tell_above(bloodamp.mac.Above { o: app, class: bloodamp.mac.Api.class(c"NSApplication") }, what, e)
+    }
+}
+
+/// Keys with Command are for the menu.
+priv fn has_command(e: u64) -> bool needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return false }
+    (bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"modifierFlags")) & COMMAND) != 0
+}
+
+priv fn press(view: u64, e: u64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let text: u64 = bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"characters"))
+    if text == 0 || bloodamp.mac.Api.text_len(text) == 0 { return }
+    let c: u32 = (bloodamp.mac.Api.tell(text, bloodamp.mac.Api.sel(c"characterAtIndex:"), 0) & 0xffff).to_u32()
+    if letter(c) is .Some(sym) { say(view, [KEY, sym.to_u64(), 0, 0]) }
+}
+
 /// Keys and the mouse.
 @target(os: "macos")
 @c_fn("bloodamp_mac_event")
 pub fn on_event(view: u64, what: u64, e: u64) {
     provide { bloodamp.mac.Api } {
         let kind: u64 = bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"type"))
-        if kind == 10 {
-            // Those with Command are for the menu.
-            if (bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"modifierFlags")) & COMMAND) != 0 { return }
-            let text: u64 = bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"characters"))
-            if text == 0 || bloodamp.mac.Api.text_len(text) == 0 { return }
-            let c: u32 = (bloodamp.mac.Api.tell(text, bloodamp.mac.Api.sel(c"characterAtIndex:"), 0) & 0xffff).to_u32()
-            if letter(c) is .Some(sym) { say(view, [KEY, sym.to_u64(), 0, 0]) }
-            return
-        }
+        if kind == 10 { if !has_command(e) { press(view, e) }; return }
         if kind == 9 { say(view, [LEAVE, 0, 0, 0]); return }
         let k: f64 = bloodamp.mac.Api.ask_f64(field(view, c"window"), bloodamp.mac.Api.sel(c"backingScaleFactor"))
         let p: bloodamp.mac.Point = bloodamp.mac.Api.ask_point(e, bloodamp.mac.Api.sel(c"locationInWindow"))
@@ -359,7 +402,7 @@ pub fn letter(c: u32) -> Option<u32> {
     })
 }
 
-/// The window's size, density, or whether it can be seen.
+/// The window's size, density, whether it can be seen, or whether it has a screen of its own.
 @target(os: "macos")
 @c_fn("bloodamp_mac_change")
 pub fn on_change(view: u64, what: u64, note: u64) {
@@ -369,14 +412,30 @@ pub fn on_change(view: u64, what: u64, note: u64) {
             say(view, [SEEN, bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"occlusionState")) >> 1 & 1, 0, 0])
             return
         }
-        if what == bloodamp.mac.Api.sel(c"windowDidEnterFullScreen:") || what == bloodamp.mac.Api.sel(c"windowDidExitFullScreen:") {
+        let enters: bool = what == bloodamp.mac.Api.sel(c"windowWillEnterFullScreen:")
+        if enters || what == bloodamp.mac.Api.sel(c"windowWillExitFullScreen:") {
+            let _ = bloodamp.mac.Api.set_field(view, c"changing", 1)
+            // The player knows of what it asked for itself, but not of the green button.
+            if field(view, c"asked") == 0 { say(view, [SCREEN, if enters { 1 } else { 0 }, 0, 0]) }
+            return
+        }
+        if what != bloodamp.mac.Api.sel(c"windowDidResize:") && what != bloodamp.mac.Api.sel(c"windowDidChangeBackingProperties:") {
+            // It's there, or it's back where it was because that failed.
+            let there: bool = what == bloodamp.mac.Api.sel(c"windowDidEnterFullScreen:") || what == bloodamp.mac.Api.sel(c"windowDidExitFullScreen:")
             let wanted: u64 = field(view, c"wanted")
+            let _ = bloodamp.mac.Api.set_field(view, c"changing", 0)
+            let _ = bloodamp.mac.Api.set_field(view, c"wanted", 0)
             // It has been asked for the opposite on the way. That has to wait until all of this is over.
-            if wanted != 0 && (wanted == 2) != (what == bloodamp.mac.Api.sel(c"windowDidEnterFullScreen:")) { order(view, c"bloodampFull:", number(wanted - 1)) }
-            else { let _ = bloodamp.mac.Api.set_field(view, c"wanted", 0) }
+            if there && wanted != 0 && (wanted == 2) != is_full(window) { order(view, c"bloodampFull:", number(wanted - 1)) } else { tell_screen(view) }
         }
         tell_size(view)
     }
+}
+
+/// Tells the player whether the window has a screen of its own.
+priv fn tell_screen(view: u64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    say(view, [SCREEN, if is_full(field(view, c"window")) { 1 } else { 0 }, 0, 0])
 }
 
 priv fn tell_size(view: u64) needs { bloodamp.mac.Api } {
@@ -386,12 +445,17 @@ priv fn tell_size(view: u64) needs { bloodamp.mac.Api } {
     say(view, [SIZE, (r.w * k + 0.5).to_u64(), (r.h * k + 0.5).to_u64(), k.to_bits()])
 }
 
-/// Closing is up to the player, and so is quitting: neither happens right away.
+/// Closing is up to the player, and so is quitting: neither happens right away. When it's the system that wants the
+/// program to quit, as it does when the user logs out, the answer is "later", since a no would keep the user in.
 @target(os: "macos")
 @c_fn("bloodamp_mac_close")
 pub fn on_close(view: u64, what: u64, from: u64) -> u64 {
-    provide { bloodamp.mac.Api } { say(view, [CLOSE, 0, 0, 0]) }
-    0
+    provide { bloodamp.mac.Api } {
+        say(view, [CLOSE, 0, 0, 0])
+        if what != bloodamp.mac.Api.sel(c"applicationShouldTerminate:") { return 0 }
+        let _ = bloodamp.mac.Api.set_field(view, c"leaving", 1)
+    }
+    2
 }
 
 @target(os: "macos")
@@ -499,6 +563,7 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
                 out.push(.Expose)
             },
             SEEN => out.push(.Seen { on: a != 0 }),
+            SCREEN => out.push(.Full { on: a != 0 }),
             CLOSE => out.push(.Close),
             DRAG => out.push(.Drag { on: a != 0 }),
             DROP => { d.take_files(a); out.push(.Drop) },
@@ -575,11 +640,18 @@ pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u6
     let base: u64 = bloodamp.mac.Api.surface_at(d.surfaces[n])
     let row: u64 = bloodamp.mac.Api.surface_row(d.surfaces[n])
     for j in now.t..now.b {
-        // The screen wants to hear that they're solid.
-        d.row.clear()
-        for p in px[j * stride + now.l..j * stride + now.r] { d.row.push(p | 0xff00_0000) }
-        let _ = bloodamp.mac.Api.copy_dots(base + j * row + now.l * 4, d.row, (now.r - now.l) * 4)
+        let wide: u64 = now.r - now.l
+        if d.row.len() < wide { d.row = std.Vec.filled(wide, 0u32) }
+        solid(px[j * stride + now.l..j * stride + now.r], mut d.row)
+        let _ = bloodamp.mac.Api.copy_dots(base + j * row + now.l * 4, d.row, wide * 4)
     }
+}
+
+/// Copies dots to the start of `to`. The screen wants to hear that they're solid.
+pub fn solid(from: [u32], mut to: [u32]) {
+    let n: u64 = std.num.min(from.len(), to.len())
+    let a: [u32] = from[0..n]
+    for i in 0..n { to[i] = a[i] | 0xff00_0000 }
 }
 
 /// One that isn't on the screen, or the one that was there longest ago.

@@ -46,7 +46,7 @@ STREAMS, PICTURES = (".264", ".h264", ".jsv", ".avc", ".26l", ".jvt"), (".yuv", 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 files = sorted(glob.glob(os.path.join(sys.argv[1], "*.zip"))) if len(sys.argv) > 1 else []
 if not files: sys.exit(__doc__)
-files = [f for f in files if not os.path.basename(f).startswith(OTHERS) and (len(sys.argv) == 2 or any(x in f for x in sys.argv[2:]))]
+files = [f for f in files if not os.path.basename(f).lower().startswith(tuple(x.lower() for x in OTHERS)) and (len(sys.argv) == 2 or any(x in f for x in sys.argv[2:]))]
 
 with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     # The decoder and a small program around it, as a project of its own.
