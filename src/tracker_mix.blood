@@ -1,0 +1,214 @@
+/// Turning voices into sound: each reads its sample at its own speed and is added to the mix.
+namespace bloodamp.tracker
+
+/// Volume changes are spread over this many frames, as a sudden one clicks.
+priv const RAMP: u64 = 64
+priv const PHASES: u64 = 1024
+
+/// One sounding note.
+@derive(Copy)
+pub struct Voice {
+    pub on: bool = false,
+    /// Counted from 1.
+    pub sample: u64 = 0,
+    pub ins: u64 = 0,
+    pub owner: u64 = 0,
+    /// The place in the sample, with 32 bits of fraction, and which layout of it.
+    pub pos: u64 = 0,
+    pub held: bool = false,
+    /// The note in the pattern, and after the instrument's map.
+    pub note: u8 = 0,
+    pub key: u8 = 0,
+    pub period: f64 = 0.0,
+    pub vol: i32 = 0,
+    pub chan_vol: i32 = 64,
+    pub pan: i32 = 128,
+    pub vol_swing: f32 = 1.0,
+    pub released: bool = false,
+    pub fading: bool = false,
+    pub fade: i32 = 65536,
+    pub at_volume: i32 = 0,
+    pub at_panning: i32 = 0,
+    pub at_pitch: i32 = 0,
+    pub vib_pos: i32 = 0,
+    pub vib_depth: i32 = 0,
+    pub cutoff: i32 = 127,
+    pub resonance: i32 = 0,
+    /// Only for this tick: what vibrato, arpeggio, tremolo and the like add.
+    pub bend: f64 = 0.0,
+    pub semis: f64 = 0.0,
+    pub swell: i32 = 0,
+    pub sway: i32 = 0,
+    pub mute: bool = false,
+    /// Plays to the sides: the right is the left turned over.
+    pub side: bool = false,
+    pub fade_by: i32 = 0,
+    /// It's only fading out so that it doesn't click.
+    pub dying: bool = false,
+    pub step: u64 = 0,
+    pub left: f32 = 0.0,
+    pub right: f32 = 0.0,
+    pub to_left: f32 = 0.0,
+    pub to_right: f32 = 0.0,
+    pub ramp: u64 = 0,
+    pub filter: bool = false,
+    pub gain: f32 = 0.0,
+    pub back_1: f32 = 0.0,
+    pub back_2: f32 = 0.0,
+    pub y: [f32; 4] = [0.0; 4],
+}
+
+/// Eight weights for each of 1024 places between two samples, three times over: the second and third
+/// are for samples played faster than they were recorded, and leave out what would turn into noise.
+pub fn weights() -> Vec<f32> {
+    let t: Vec<f32> = Vec.with_capacity(PHASES * 24)
+    for i in 0..PHASES * 3 {
+        let p: u64 = i % PHASES
+        let share: f64 = [1.0f64, 0.77, 0.5][i / PHASES]
+        let row: [f64; 8] = [0.0; 8]
+        let sum: f64 = 0.0
+        for k in 0..8u64 {
+            let x: f64 = k.to_f64() - 3.0 - p.to_f64() / PHASES.to_f64()
+            let a: f64 = std.f64.PI * x * share
+            let sinc: f64 = if x.abs() < 1e-9 { 1.0 } else { std.f64.sin(a) / a }
+            let c: f64 = std.f64.cos(std.f64.PI * x / 8.0)
+            row[k] = sinc * c * c
+            sum += row[k]
+        }
+        for k in 0..8u64 { t.push((row[k] / sum).to_f32()) }
+    }
+    t
+}
+
+/// Sets how loud a voice is from now on.
+pub fn Voice.aim(mut v: Voice, left: f32, right: f32) {
+    if v.to_left == left && v.to_right == right { return }
+    v.to_left = left
+    v.to_right = right
+    v.ramp = RAMP
+}
+
+/// Makes a voice that has just started begin at its volume.
+pub fn Voice.jump_to(mut v: Voice, left: f32, right: f32) {
+    v.left = left
+    v.right = right
+    v.to_left = left
+    v.to_right = right
+    v.ramp = 0
+}
+
+/// Goes back to the loop's start if it's past the end, or stops.
+@inline
+priv fn Voice.wrap(mut v: Voice, w: Wave) {
+    let at: u64 = v.pos >> 32
+    if at < w.end { return }
+    if w.jump == 0 { v.on = false; return }
+    v.pos -= ((at - w.end) / w.jump + 1) * w.jump << 32
+}
+
+/// Moves a voice on without making any sound.
+pub fn Voice.skip(mut v: Voice, s: Sample, frames: u64) {
+    if !v.on { return }
+    if v.dying { v.on = false; return }
+    v.pos += v.step * frames
+    if v.held { v.wrap(s.held) } else { v.wrap(s.wave) }
+    v.left = v.to_left
+    v.right = v.to_right
+    v.ramp = 0
+}
+
+/// Adds a voice to the mix.
+pub fn Voice.mix(mut v: Voice, s: Sample, table: [f32], mut out: [f32]) {
+    if v.held { v.mix_wave(s.held, table, mut out) } else { v.mix_wave(s.wave, table, mut out) }
+}
+
+priv fn Voice.mix_wave(mut v: Voice, w: Wave, tables: [f32], mut out: [f32]) {
+    // A note can be stopped on the very tick it starts, before it has a pitch.
+    if v.step == 0 { v.on = false; return }
+    let pick: u64 = if v.step < 5100273664 { 0 } else if v.step < 6442450944 { 1 } else { 2 }
+    let table: [f32] = tables[pick * PHASES * 8..(pick + 1) * PHASES * 8]
+    let frames: u64 = out.len() / 2
+    let done: u64 = 0
+    while v.on && done < frames {
+        v.wrap(w)
+        if !v.on { return }
+        if v.ramp == 0 && v.dying { v.on = false; return }
+        let n: u64 = std.num.min(frames - done, ((w.end << 32) - v.pos + v.step - 1) / v.step)
+        let dl: f32 = 0.0
+        let dr: f32 = 0.0
+        if v.ramp > 0 {
+            n = std.num.min(n, v.ramp)
+            dl = (v.to_left - v.left) / v.ramp.to_f32()
+            dr = (v.to_right - v.right) / v.ramp.to_f32()
+        }
+        if v.ramp > 0 || v.filter || v.left != 0.0 || v.right != 0.0 {
+            if w.right.is_empty() {
+                if v.filter { filtered(w.left, table, v.pos, v.step, v.left, v.right, dl, dr, v.gain, v.back_1, v.back_2, mut v.y[0..2], mut out[done * 2..(done + n) * 2]) }
+                else { plain(w.left, table, v.pos, v.step, v.left, v.right, dl, dr, mut out[done * 2..(done + n) * 2]) }
+            }
+            else if v.filter {
+                filtered(w.left, table, v.pos, v.step, v.left, 0.0, dl, 0.0, v.gain, v.back_1, v.back_2, mut v.y[0..2], mut out[done * 2..(done + n) * 2])
+                filtered(w.right, table, v.pos, v.step, 0.0, v.right, 0.0, dr, v.gain, v.back_1, v.back_2, mut v.y[2..4], mut out[done * 2..(done + n) * 2])
+            }
+            else {
+                plain(w.left, table, v.pos, v.step, v.left, 0.0, dl, 0.0, mut out[done * 2..(done + n) * 2])
+                plain(w.right, table, v.pos, v.step, 0.0, v.right, 0.0, dr, mut out[done * 2..(done + n) * 2])
+            }
+        }
+        v.pos += n * v.step
+        done += n
+        if v.ramp > 0 {
+            v.ramp -= n
+            v.left += dl * n.to_f32()
+            v.right += dr * n.to_f32()
+            if v.ramp == 0 { v.left = v.to_left; v.right = v.to_right }
+        }
+    }
+}
+
+/// The sound at `pos`, from the eight samples around it.
+@inline(always)
+@overflow(wrap)
+priv fn sound(d: [f32], table: [f32], pos: u64) -> f32 {
+    let at: u64 = (pos >> 32) - 3
+    let p: u64 = ((pos >> 22) & 1023) * 8
+    let x: [f32] = d[at..at + 8]
+    let k: [f32] = table[p..p + 8]
+    x[0] * k[0] + x[1] * k[1] + x[2] * k[2] + x[3] * k[3] + x[4] * k[4] + x[5] * k[5] + x[6] * k[6] + x[7] * k[7]
+}
+
+@overflow(wrap)
+priv fn plain(d: [f32], table: [f32], from: u64, step: u64, left: f32, right: f32, dl: f32, dr: f32, mut out: [f32]) {
+    let pos: u64 = from
+    let l: f32 = left
+    let r: f32 = right
+    for i in 0..out.len() / 2 {
+        let x: f32 = sound(d, table, pos)
+        out[i * 2] += x * l
+        out[i * 2 + 1] += x * r
+        l += dl
+        r += dr
+        pos += step
+    }
+}
+
+@overflow(wrap)
+priv fn filtered(d: [f32], table: [f32], from: u64, step: u64, left: f32, right: f32, dl: f32, dr: f32, gain: f32, b1: f32, b2: f32, mut y: [f32], mut out: [f32]) {
+    let pos: u64 = from
+    let l: f32 = left
+    let r: f32 = right
+    let y1: f32 = y[0]
+    let y2: f32 = y[1]
+    for i in 0..out.len() / 2 {
+        let x: f32 = sound(d, table, pos) * gain + y1 * b1 + y2 * b2
+        y2 = y1
+        y1 = std.num.clamp(x, -4.0, 4.0)
+        out[i * 2] += y1 * l
+        out[i * 2 + 1] += y1 * r
+        l += dl
+        r += dr
+        pos += step
+    }
+    y[0] = y1
+    y[1] = y2
+}

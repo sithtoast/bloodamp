@@ -1,0 +1,147 @@
+/// Ogg, the wrapping around Vorbis and some FLAC files: pages in, packets out.
+namespace bloodamp.ogg
+
+@derive(Copy)
+pub struct Packet {
+    /// Where it is in the body.
+    pub at: u32,
+    pub len: u32,
+    /// The position at the end of this packet, or -1 if the file doesn't say.
+    pub granule: i64,
+    /// Whether it's the last of its stream.
+    pub last: bool,
+    /// Which stream it belongs to, for files made by joining others end to end.
+    pub link: u32,
+}
+
+/// The packets of the music in a file, without the wrapping.
+pub struct Body {
+    pub data: Vec<u8> = [],
+    pub packets: Vec<Packet> = [],
+    /// Places where something was missing or damaged.
+    pub bad: u64 = 0,
+}
+
+priv fn crc_table() -> [u32; 256] {
+    let t: [u32; 256] = [0; 256]
+    for i in 0..256 {
+        let c: u32 = i.to_u32() << 24
+        for _ in 0..8 { c = if (c & 0x8000_0000) != 0 { (c << 1) ^ 0x04c1_1db7 } else { c << 1 } }
+        t[i] = c
+    }
+    t
+}
+priv const CRC: [u32; 256] = crc_table()
+
+/// The checksum of a page, whose own checksum counts as zeros.
+@overflow(wrap)
+priv fn crc(d: [u8]) -> u32 {
+    let c: u32 = 0
+    for i in 0..d.len() {
+        let b: u8 = if i >= 22 && i < 26 { 0 } else { d[i] }
+        c = (c << 8) ^ CRC[((c >> 24) ^ b.to_u32()).to_u64()]
+    }
+    c
+}
+
+pub fn is_ogg(d: [u8]) -> bool { d.len() >= 27 && d[0..4].eq(b"OggS") }
+
+/// The length of the page at `at`, or 0 if there's no sound one there.
+priv fn page_len(d: [u8], at: u64) -> u64 {
+    if d.len() - at < 27 || d[at] != 'O' || !d[at..at + 5].eq(b"OggS\x00") { return 0 }
+    let head: u64 = 27 + d[at + 26].to_u64()
+    if d.len() - at < head { return 0 }
+    let len: u64 = head
+    for s in d[at + 27..at + head] { len += s.to_u64() }
+    if d.len() - at < len || crc(d[at..at + len]) != std.bytes.load_u32_le(d, at + 22) { return 0 }
+    len
+}
+
+/// Whether a stream that starts with `first` is music we can play.
+priv fn wanted(first: [u8]) -> bool { is_vorbis(first) || is_flac(first) }
+pub fn is_vorbis(first: [u8]) -> bool { first.len() >= 7 && first[0..7].eq(b"\x01vorbis") }
+pub fn is_flac(first: [u8]) -> bool { first.len() >= 13 && first[0..5].eq(b"\x7fFLAC") && first[9..13].eq(b"fLaC") }
+
+pub fn read(d: [u8]) -> Body fails { bloodamp.pcm.Error } {
+    let b: Body = Body {}
+    b.data.reserve(d.len())
+    let serial: u32 = 0
+    let found: bool = false
+    let other: str = ""
+    let link: u32 = 0
+    // Whether the current stream has got past its first page, or ended.
+    let begun: bool = false
+    let ended: bool = false
+    let page: u32 = 0
+    // Where the unfinished packet starts, if there is one.
+    let open: Option<u64> = .None
+    let at: u64 = 0
+    let lost: bool = false
+    while d.len() - at >= 27 {
+        let len: u64 = page_len(d, at)
+        if len == 0 {
+            if !lost { b.bad += 1; lost = true }
+            at += 1
+            continue
+        }
+        lost = false
+        let p: [u8] = d[at..at + len]
+        at += len
+        let flags: u8 = p[5]
+        let segments: u64 = p[26].to_u64()
+        let body: [u8] = p[27 + segments..]
+        let id: u32 = std.bytes.load_u32_le(p, 14)
+        let seq: u32 = std.bytes.load_u32_le(p, 18)
+        if (flags & 2) != 0 {
+            // A stream that starts before ours has begun is playing alongside it: a video, say.
+            if wanted(body) && (!found || begun || ended) {
+                if found { link += 1 }
+                if open is .Some(from) { b.data.truncate(from); open = .None }
+                found = true
+                begun = false
+                ended = false
+                serial = id
+                page = seq
+            }
+            else if body.len() >= 8 {
+                if body[0..8].eq(b"OpusHead") { other = "Opus" } else if body[0..8].eq(b"Speex   ") { other = "Speex" }
+            }
+        }
+        if !found || ended || id != serial { continue }
+        if (flags & 2) == 0 { begun = true }
+        let skipping: bool = false
+        if seq != page {
+            b.bad += 1
+            if open is .Some(from) { b.data.truncate(from); open = .None }
+        }
+        page = seq.wrapping_add(1)
+        if (flags & 1) != 0 { skipping = open.is_none() }
+        else if open is .Some(from) { b.data.truncate(from); open = .None }
+        let off: u64 = 0
+        let newest: Option<u64> = .None
+        for k in 0..segments {
+            let n: u64 = p[27 + k].to_u64()
+            if !skipping {
+                let from: u64 = open ?? b.data.len()
+                let to: u64 = b.data.len()
+                b.data.resize_u8(to + n, 0)
+                b.data.copy_from_slice(to, body, off, n)
+                open = .Some(from)
+                if n < 255 {
+                    newest = .Some(b.packets.len())
+                    b.packets.push(Packet { at: from.to_u32(), len: (b.data.len() - from).to_u32(), granule: -1, last: false, link })
+                    open = .None
+                }
+            }
+            else if n < 255 { skipping = false }
+            off += n
+        }
+        if newest is .Some(i) {
+            b.packets[i].granule = std.bytes.load_u64_le(p, 6).to_i64()
+            b.packets[i].last = (flags & 4) != 0
+        }
+        if (flags & 4) != 0 { ended = true }
+    }
+    if !found { fail bloodamp.pcm.Error { why: if other.is_empty() { "there's no Vorbis or FLAC in it" } else { "it's $other, which isn't supported yet" } } }
+    b
+}

@@ -1,0 +1,35 @@
+/// Reads numbers from the top bit of each byte down, as FLAC and MP3 store them.
+/// Reading past the end gives zeros, so callers can check their position afterwards.
+namespace bloodamp.bits
+
+/// The bits from bit position `at` on, at the top of the word. At least 57 are real.
+@inline(always)
+pub fn peek(d: [u8], at: u64) -> u64 {
+    let i: u64 = at >> 3
+    if i < d.len() && d.len() - i >= 8 { return std.bytes.load_u64_be(d, i) << (at & 7) }
+    near_end(d, i) << (at & 7)
+}
+
+@cold
+priv fn near_end(d: [u8], i: u64) -> u64 {
+    let w: u64 = 0
+    for k in 0..8 { w = (w << 8) | (if i + k < d.len() { d[i + k].to_u64() } else { 0 }) }
+    w
+}
+
+/// The next `n` bits, 0 to 56 of them.
+@inline(always)
+pub fn read(d: [u8], mut at: u64, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let v: u64 = peek(d, at) >> (64 - n)
+    at += n
+    v
+}
+
+/// The next `n` bits, 1 to 56 of them, as a signed number.
+@inline(always)
+pub fn read_signed(d: [u8], mut at: u64, n: u64) -> i64 {
+    let v: i64 = peek(d, at).to_i64() >> (64 - n).to_i64()
+    at += n
+    v
+}

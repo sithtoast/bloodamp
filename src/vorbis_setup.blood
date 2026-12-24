@@ -1,0 +1,369 @@
+/// Vorbis headers: everything a file says about how its sound is coded.
+namespace bloodamp.vorbis
+
+/// Reads numbers from the bottom bit of each byte up. Past the end it reads zeros.
+@inline(always)
+pub fn peek(d: [u8], at: u64) -> u64 {
+    let i: u64 = at >> 3
+    if i < d.len() && d.len() - i >= 8 { return std.bytes.load_u64_le(d, i) >> (at & 7) }
+    near_end(d, i) >> (at & 7)
+}
+
+@cold
+priv fn near_end(d: [u8], i: u64) -> u64 {
+    let w: u64 = 0
+    for k in 0..8u64 { if i + k < d.len() { w |= d[i + k].to_u64() << (k * 8) } }
+    w
+}
+
+/// The next `n` bits, 0 to 56 of them.
+@inline(always)
+pub fn read(d: [u8], mut at: u64, n: u64) -> u64 {
+    let v: u64 = peek(d, at) & ((1u64 << n) - 1)
+    at += n
+    v
+}
+
+/// How many bits it takes to write `x`.
+pub fn width(x: u64) -> u64 { 64 - x.leading_zeros() }
+
+priv fn broken() -> bloodamp.pcm.Error { bloodamp.pcm.Error { why: "its Vorbis headers are damaged" } }
+
+priv const FAST_BITS: u64 = 10
+priv const NOTHING: i32 = -2147483648
+
+/// A Huffman code, and maybe a list of numbers for each entry.
+pub struct Book {
+    pub dims: u64,
+    pub entries: u64,
+    /// By the next ten bits: entry * 64 + length, or -1 - node if the code is longer.
+    priv fast: Vec<i32> = [],
+    /// Two branches for each node: entry, or -1 - node.
+    priv nodes: Vec<i32> = [],
+    /// `dims` numbers for every entry, or none.
+    pub values: Vec<f32> = [],
+}
+
+/// The entry coded at `at`, or -1 past the end.
+@inline
+pub fn Book.next(b: Book, d: [u8], mut at: u64) -> i64 {
+    let bits: u64 = peek(d, at)
+    let e: i32 = b.fast[bits & 1023]
+    if e >= 0 {
+        at += (e & 63).to_u64()
+        return if at > d.len() * 8 { -1 } else { (e >> 6).to_i64() }
+    }
+    b.longer(e, bits >> FAST_BITS, d, mut at)
+}
+
+priv fn Book.longer(b: Book, e: i32, bits: u64, d: [u8], mut at: u64) -> i64 {
+    at += FAST_BITS
+    let rest: u64 = bits
+    let node: i32 = e
+    while node < 0 {
+        if node == NOTHING { at = d.len() * 8 + 1; return -1 }
+        node = b.nodes[(-1 - node).to_u64() * 2 + (rest & 1)]
+        rest = rest >> 1
+        at += 1
+    }
+    if at > d.len() * 8 { -1 } else { node.to_i64() }
+}
+
+/// Gives every entry its code word: the lowest one of its length that's still free.
+priv fn Book.build(mut b: Book, lengths: [u8]) fails { bloodamp.pcm.Error } {
+    b.nodes = [NOTHING, NOTHING]
+    let free: [u64; 34] = [0; 34]
+    let used: u64 = 0
+    let only: u64 = 0
+    for i in 0..lengths.len() {
+        let len: u64 = lengths[i].to_u64()
+        if len == 0 { continue }
+        used += 1
+        only = i
+        let word: u64 = free[len]
+        if (word >> len) != 0 { fail broken() }
+        for k in 0..len {
+            let j: u64 = len - k
+            if (free[j] & 1) != 0 { if j == 1 { free[1] += 1 } else { free[j] = free[j - 1] << 1 }; break }
+            free[j] += 1
+        }
+        let above: u64 = word
+        for j in len + 1..33u64 {
+            if (free[j] >> 1) != above { break }
+            above = free[j]
+            free[j] = free[j - 1] << 1
+        }
+        let node: u64 = 0
+        for k in 0..len {
+            let side: u64 = node * 2 + ((word >> (len - 1 - k)) & 1)
+            if k + 1 == len { b.nodes[side] = i.to_i32(); break }
+            if b.nodes[side] == NOTHING {
+                b.nodes[side] = -1 - (b.nodes.len() / 2).to_i32()
+                b.nodes.push(NOTHING)
+                b.nodes.push(NOTHING)
+            }
+            let to: i32 = b.nodes[side]
+            if to >= 0 { fail broken() }
+            node = (-1 - to).to_u64()
+        }
+    }
+    // A book with one entry still spends a bit on it, whatever the bit is.
+    if used == 1 && lengths[only] == 1 { b.nodes[0] = only.to_i32(); b.nodes[1] = only.to_i32() }
+    b.fast = Vec.with_capacity(1024)
+    for bits in 0..1024u64 {
+        let node: i32 = -1
+        let len: u64 = 0
+        while node < 0 && node != NOTHING && len < FAST_BITS {
+            node = b.nodes[(-1 - node).to_u64() * 2 + ((bits >> len) & 1)]
+            len += 1
+        }
+        b.fast.push(if node >= 0 { node * 64 + len.to_i32() } else { node })
+    }
+}
+
+/// Vorbis's own way to write a fraction.
+priv fn unpack(x: u64) -> f64 {
+    let v: f64 = (x & 0x1f_ffff).to_f64() * std.f64.exp2(((x >> 21) & 1023).to_f64() - 788.0)
+    if (x >> 31) != 0 { - v } else { v }
+}
+
+/// The most numbers for each dimension that `entries` has room for.
+priv fn roots(entries: u64, dims: u64) -> u64 {
+    let r: u64 = 1
+    while fits(r + 1, entries, dims) { r += 1 }
+    r
+}
+
+priv fn fits(r: u64, entries: u64, dims: u64) -> bool {
+    let p: u64 = 1
+    for _ in 0..dims { p *= r; if p > entries { return false } }
+    true
+}
+
+priv fn read_book(d: [u8], mut at: u64, mut room: u64) -> Book fails { bloodamp.pcm.Error } {
+    if read(d, mut at, 24) != 0x564342 { fail broken() }
+    let dims: u64 = read(d, mut at, 16)
+    let entries: u64 = read(d, mut at, 24)
+    // The same limit as the reference decoder, and one on the total: a small file can ask for a lot.
+    if entries == 0 || width(dims) + width(entries) > 24 || entries * (dims + 1) > room { fail broken() }
+    room -= entries * (dims + 1)
+    let lengths: Vec<u8> = Vec.with_capacity(entries)
+    if read(d, mut at, 1) == 1 {
+        let len: u64 = read(d, mut at, 5) + 1
+        while lengths.len() < entries {
+            let n: u64 = read(d, mut at, width(entries - lengths.len()))
+            if len > 32 || n > entries - lengths.len() { fail broken() }
+            for _ in 0..n { lengths.push(len.to_u8()) }
+            len += 1
+        }
+    } else {
+        let sparse: bool = read(d, mut at, 1) == 1
+        if at + entries > d.len() * 8 { fail broken() }
+        for _ in 0..entries { lengths.push(if sparse && read(d, mut at, 1) == 0 { 0 } else { read(d, mut at, 5).to_u8() + 1 }) }
+    }
+    let b: Book = Book { dims, entries }
+    b.build(lengths)?
+    let kind: u64 = read(d, mut at, 4)
+    if kind == 0 { return b }
+    if kind > 2 || dims == 0 { fail broken() }
+    let least: f64 = unpack(read(d, mut at, 32))
+    let step: f64 = unpack(read(d, mut at, 32))
+    let bits: u64 = read(d, mut at, 4) + 1
+    let running: bool = read(d, mut at, 1) == 1
+    let count: u64 = if kind == 1 { roots(entries, dims) } else { entries * dims }
+    if at + count * bits > d.len() * 8 { fail broken() }
+    let list: Vec<f32> = Vec.with_capacity(count)
+    for _ in 0..count { list.push((read(d, mut at, bits).to_f64() * step).to_f32()) }
+    b.values = Vec.with_capacity(entries * dims)
+    for e in 0..entries {
+        let last: f64 = 0.0
+        let div: u64 = 1
+        for k in 0..dims {
+            let i: u64 = if kind == 1 { e / div % count } else { e * dims + k }
+            let v: f32 = (list[i].to_f64() + least + last).to_f32()
+            b.values.push(v)
+            if running { last = v.to_f64() }
+            if kind == 1 { div *= count }
+        }
+    }
+    b
+}
+
+/// A curve of straight lines, in decibels, that a channel's sound is scaled by.
+pub struct Floor {
+    pub parts: Vec<u64> = [],
+    pub dims: [u64; 16] = [0; 16],
+    pub sub: [u64; 16] = [0; 16],
+    pub master: [u64; 16] = [0; 16],
+    /// Eight books for each class, -1 for none.
+    pub books: [i32; 128] = [-1; 128],
+    pub step: u64 = 1,
+    pub x: Vec<u64> = [],
+    /// The points from left to right, and for each its nearest neighbours among those before it.
+    pub order: Vec<u64> = [],
+    pub low: Vec<u64> = [],
+    pub high: Vec<u64> = [],
+}
+
+priv fn read_floor(d: [u8], mut at: u64, books: [Book]) -> Floor fails { bloodamp.pcm.Error } {
+    let kind: u64 = read(d, mut at, 16)
+    if kind == 0 { fail bloodamp.pcm.Error { why: "it's Vorbis from before 2001, which isn't supported" } }
+    if kind != 1 { fail broken() }
+    let f: Floor = Floor {}
+    let parts: u64 = read(d, mut at, 5)
+    let classes: u64 = 0
+    for _ in 0..parts {
+        let c: u64 = read(d, mut at, 4)
+        f.parts.push(c)
+        classes = std.num.max(classes, c + 1)
+    }
+    for c in 0..classes {
+        f.dims[c] = read(d, mut at, 3) + 1
+        f.sub[c] = read(d, mut at, 2)
+        if f.sub[c] > 0 {
+            f.master[c] = read(d, mut at, 8)
+            if f.master[c] >= books.len() { fail broken() }
+        }
+        for k in 0..(1u64 << f.sub[c]) {
+            let b: i32 = read(d, mut at, 8).to_i32() - 1
+            if b >= books.len().to_i32() { fail broken() }
+            f.books[c * 8 + k] = b
+        }
+    }
+    f.step = read(d, mut at, 2) + 1
+    let bits: u64 = read(d, mut at, 4)
+    f.x = [0, 1u64 << bits]
+    for c in f.parts { for _ in 0..f.dims[c] { f.x.push(read(d, mut at, bits)) } }
+    if f.x.len() > 65 { fail broken() }
+    for i in 0..f.x.len() { f.order.push(i) }
+    let keys: Vec<u64> = f.x.clone()
+    f.order.sort_by { a, b => keys[a].cmp(keys[b]) }
+    for i in 1..f.order.len() { if keys[f.order[i]] == keys[f.order[i - 1]] { fail broken() } }
+    for i in 0..f.x.len() {
+        let lo: u64 = 0
+        let hi: u64 = 1
+        for k in 0..i {
+            if f.x[k] < f.x[i] && f.x[k] > f.x[lo] { lo = k }
+            if f.x[k] > f.x[i] && f.x[k] < f.x[hi] { hi = k }
+        }
+        f.low.push(lo)
+        f.high.push(hi)
+    }
+    f
+}
+
+/// How the detail under the curve is coded.
+pub struct Residue {
+    pub kind: u64,
+    pub begin: u64,
+    pub end: u64,
+    pub size: u64,
+    pub classes: u64,
+    pub class_book: u64,
+    /// For each class, a book for each of the eight passes, or -1.
+    pub books: Vec<i32> = [],
+}
+
+priv fn read_residue(d: [u8], mut at: u64, books: [Book]) -> Residue fails { bloodamp.pcm.Error } {
+    let kind: u64 = read(d, mut at, 16)
+    let begin: u64 = read(d, mut at, 24)
+    let end: u64 = read(d, mut at, 24)
+    let size: u64 = read(d, mut at, 24) + 1
+    let classes: u64 = read(d, mut at, 6) + 1
+    let class_book: u64 = read(d, mut at, 8)
+    if kind > 2 || class_book >= books.len() || books[class_book].dims == 0 { fail broken() }
+    let r: Residue = Residue { kind, begin, end, size, classes, class_book }
+    let uses: Vec<u64> = []
+    for _ in 0..classes {
+        let low: u64 = read(d, mut at, 3)
+        uses.push(low | (if read(d, mut at, 1) == 1 { read(d, mut at, 5) << 3 } else { 0 }))
+    }
+    for u in uses {
+        for k in 0..8u64 {
+            if ((u >> k) & 1) == 0 { r.books.push(-1); continue }
+            let b: u64 = read(d, mut at, 8)
+            if b >= books.len() || books[b].values.is_empty() { fail broken() }
+            r.books.push(b.to_i32())
+        }
+    }
+    r
+}
+
+/// Which floor and residue each channel uses, and which channels are stored as a difference.
+pub struct Mapping {
+    pub pairs: Vec<(u64, u64)> = [],
+    pub mux: Vec<u64> = [],
+    pub floors: Vec<u64> = [],
+    pub residues: Vec<u64> = [],
+}
+
+priv fn read_mapping(d: [u8], mut at: u64, channels: u64, floors: u64, residues: u64) -> Mapping fails { bloodamp.pcm.Error } {
+    if read(d, mut at, 16) != 0 { fail broken() }
+    let m: Mapping = Mapping {}
+    let subs: u64 = if read(d, mut at, 1) == 1 { read(d, mut at, 4) + 1 } else { 1 }
+    if read(d, mut at, 1) == 1 {
+        let bits: u64 = width(channels - 1)
+        for _ in 0..read(d, mut at, 8) + 1 {
+            let a: u64 = read(d, mut at, bits)
+            let b: u64 = read(d, mut at, bits)
+            if a == b || a >= channels || b >= channels { fail broken() }
+            m.pairs.push((a, b))
+        }
+    }
+    if read(d, mut at, 2) != 0 { fail broken() }
+    for _ in 0..channels {
+        let s: u64 = if subs > 1 { read(d, mut at, 4) } else { 0 }
+        if s >= subs { fail broken() }
+        m.mux.push(s)
+    }
+    for _ in 0..subs {
+        let _ = read(d, mut at, 8)
+        let f: u64 = read(d, mut at, 8)
+        let r: u64 = read(d, mut at, 8)
+        if f >= floors || r >= residues { fail broken() }
+        m.floors.push(f)
+        m.residues.push(r)
+    }
+    m
+}
+
+/// What a stream's three headers say.
+pub struct Setup {
+    pub channels: u64 = 0,
+    pub rate: u32 = 0,
+    /// The two block sizes, short first.
+    pub sizes: [u64; 2] = [0, 0],
+    pub books: Vec<Book> = [],
+    pub floors: Vec<Floor> = [],
+    pub residues: Vec<Residue> = [],
+    pub mappings: Vec<Mapping> = [],
+    /// (long, mapping)
+    pub modes: Vec<(bool, u64)> = [],
+}
+
+pub fn read_setup(first: [u8], third: [u8]) -> Setup fails { bloodamp.pcm.Error } {
+    if first.len() < 30 || std.bytes.load_u32_le(first, 7) != 0 || third.len() < 8 || !third[0..7].eq(b"\x05vorbis") { fail broken() }
+    let s: Setup = Setup { channels: first[11].to_u64(), rate: std.bytes.load_u32_le(first, 12) }
+    let _ = bloodamp.pcm.check(bloodamp.pcm.Format { rate: s.rate, channels: s.channels.to_u32() })?
+    let small: u64 = (first[28] & 15).to_u64()
+    let large: u64 = (first[28] >> 4).to_u64()
+    if small < 6 || large > 13 || small > large || (first[29] & 1) == 0 { fail broken() }
+    s.sizes = [1u64 << small, 1u64 << large]
+    let d: [u8] = third
+    let at: u64 = 56
+    let room: u64 = 8_000_000
+    for _ in 0..read(d, mut at, 8) + 1 { s.books.push(read_book(d, mut at, mut room)?) }
+    for _ in 0..read(d, mut at, 6) + 1 { if read(d, mut at, 16) != 0 { fail broken() } }
+    for _ in 0..read(d, mut at, 6) + 1 { s.floors.push(read_floor(d, mut at, s.books)?) }
+    for _ in 0..read(d, mut at, 6) + 1 { s.residues.push(read_residue(d, mut at, s.books)?) }
+    for _ in 0..read(d, mut at, 6) + 1 { s.mappings.push(read_mapping(d, mut at, s.channels, s.floors.len(), s.residues.len())?) }
+    for _ in 0..read(d, mut at, 6) + 1 {
+        let long: bool = read(d, mut at, 1) == 1
+        if read(d, mut at, 32) != 0 { fail broken() }
+        let m: u64 = read(d, mut at, 8)
+        if m >= s.mappings.len() { fail broken() }
+        s.modes.push((long, m))
+    }
+    if read(d, mut at, 1) != 1 || at > d.len() * 8 { fail broken() }
+    s
+}

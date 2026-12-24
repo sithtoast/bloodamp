@@ -1,0 +1,159 @@
+/// Song titles: ID3 (MP3), Vorbis comments (FLAC) and INFO lists (WAV).
+namespace bloodamp.tags
+
+/// Text without control characters, which could otherwise steer the terminal.
+pub fn clean(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in raw.chars() {
+        if c == 0 { break }
+        if c >= 32 && c != 127 && !(c >= 128 && c < 160) { let _ = out.push_scalar(c) }
+    }
+    (out.to_str() ?? "").trim()
+}
+
+priv fn latin1(d: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in d { let _ = out.push_scalar(b.to_u32()) }
+    clean(out.to_str() ?? "")
+}
+
+priv fn utf16(d: [u8], big: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop (i: u64 = 0) {
+        if i + 2 > d.len() { break }
+        let u: u32 = unit(d, i, big)
+        if u == 0 { break }
+        if u >= 0xd800 && u < 0xdc00 && i + 4 <= d.len() {
+            let v: u32 = unit(d, i + 2, big)
+            if v >= 0xdc00 && v < 0xe000 { let _ = out.push_scalar(0x10000 + ((u - 0xd800) << 10) + (v - 0xdc00)) }
+            continue(i + 4)
+        }
+        if u < 0xd800 || u >= 0xe000 { let _ = out.push_scalar(u) }
+        continue(i + 2)
+    }
+    clean(out.to_str() ?? "")
+}
+
+priv fn unit(d: [u8], i: u64, big: bool) -> u32 {
+    (if big { std.bytes.load_u16_be(d, i) } else { std.bytes.load_u16_le(d, i) }).to_u32()
+}
+
+/// An ID3v2 text field: a byte naming the encoding, then the text.
+priv fn id3_text(d: [u8]) -> str {
+    if d.len() < 2 { return "" }
+    let t: [u8] = d[1..]
+    match d[0] {
+        0 => latin1(t),
+        1 => if t.len() >= 2 && t[0] == 0xfe && t[1] == 0xff { utf16(t[2..], true) }
+             else if t.len() >= 2 && t[0] == 0xff && t[1] == 0xfe { utf16(t[2..], false) }
+             else { utf16(t, false) },
+        2 => utf16(t, true),
+        _ => clean(std.text.from_utf8_lossy(t)),
+    }
+}
+
+priv fn synchsafe(d: [u8], at: u64) -> u64 {
+    ((d[at] & 127).to_u64() << 21) | ((d[at + 1] & 127).to_u64() << 14) | ((d[at + 2] & 127).to_u64() << 7) | (d[at + 3] & 127).to_u64()
+}
+
+/// The length of the ID3v2 tag at the start of `d`, or 0.
+pub fn id3v2_len(d: [u8]) -> u64 {
+    if d.len() < 10 || !d[0..3].eq(b"ID3") || d[3] == 0xff || d[4] == 0xff { return 0 }
+    let foot: u64 = if d[3] >= 4 && (d[5] & 16) != 0 { 10 } else { 0 }
+    std.num.min(10 + synchsafe(d, 6) + foot, d.len())
+}
+
+priv fn set(mut i: bloodamp.pcm.Info, id: [u8], move text: str) {
+    if text.is_empty() { return }
+    if id.eq(b"TIT2") || id.eq(b"TT2") { i.title = text }
+    else if id.eq(b"TPE1") || id.eq(b"TP1") { i.artist = text }
+    else if id.eq(b"TALB") || id.eq(b"TAL") { i.album = text }
+}
+
+/// Undoes "unsynchronisation": a zero put after every 0xff.
+priv fn resync(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len())
+    for i in 0..d.len() { if !(d[i] == 0 && i > 0 && d[i - 1] == 0xff) { out.push(d[i]) } }
+    out
+}
+
+/// Reads the ID3v2 tag at the start of `file`.
+pub fn read_id3v2(file: [u8], mut i: bloodamp.pcm.Info) {
+    let len: u64 = id3v2_len(file)
+    if len <= 10 { return }
+    let version: u8 = file[3]
+    let whole: Vec<u8> = if version < 4 && (file[5] & 128) != 0 { resync(file[10..len]) } else { file[10..len].to_vec() }
+    let d: [u8] = whole
+    let skip: u64 = 0
+    if version >= 3 && (file[5] & 64) != 0 && d.len() >= 4 {
+        skip = if version == 3 { 4 + std.bytes.load_u32_be(d, 0).to_u64() } else { synchsafe(d, 0) }
+    }
+    let name: u64 = if version == 2 { 3 } else { 4 }
+    let head: u64 = if version == 2 { 6 } else { 10 }
+    loop (at: u64 = skip) {
+        if at + head > d.len() || d[at] == 0 { break }
+        let size: u64 = if version == 2 { std.bytes.load_u24_be(d, at + 3).to_u64() }
+            else if version == 3 { std.bytes.load_u32_be(d, at + 4).to_u64() }
+            else { synchsafe(d, at + 4) }
+        let from: u64 = at + head
+        if size > d.len() - from { break }
+        if d[at] == 'T' && size < 4096 { set(mut i, d[at..at + name], id3_text(d[from..from + size])) }
+        continue(from + size)
+    }
+}
+
+/// Whether `d` ends with an ID3v1 tag, which is always 128 bytes.
+pub fn has_id3v1(d: [u8]) -> bool { d.len() >= 128 && d[d.len() - 128..d.len() - 125].eq(b"TAG") }
+
+/// Fills in what's still missing from an ID3v1 tag.
+pub fn read_id3v1(d: [u8], mut i: bloodamp.pcm.Info) {
+    if !has_id3v1(d) { return }
+    let t: [u8] = d[d.len() - 128..]
+    if i.title.is_empty() { i.title = latin1(t[3..33]) }
+    if i.artist.is_empty() { i.artist = latin1(t[33..63]) }
+    if i.album.is_empty() { i.album = latin1(t[63..93]) }
+}
+
+/// Reads the body of a Vorbis comment block.
+pub fn read_vorbis(d: [u8], mut i: bloodamp.pcm.Info) {
+    if d.len() < 8 { return }
+    let vendor: u64 = std.bytes.load_u32_le(d, 0).to_u64()
+    if vendor > d.len() - 8 { return }
+    let count: u64 = std.bytes.load_u32_le(d, 4 + vendor).to_u64()
+    loop (at: u64 = 8 + vendor, n: u64 = 0) {
+        if n >= count || at + 4 > d.len() { break }
+        let len: u64 = std.bytes.load_u32_le(d, at).to_u64()
+        if len > d.len() - at - 4 { break }
+        let entry: [u8] = d[at + 4..at + 4 + len]
+        if named(entry, "title=") { i.title = clean(std.text.from_utf8_lossy(entry[6..])) }
+        if named(entry, "artist=") { i.artist = clean(std.text.from_utf8_lossy(entry[7..])) }
+        if named(entry, "album=") { i.album = clean(std.text.from_utf8_lossy(entry[6..])) }
+        continue(at + 4 + len, n + 1)
+    }
+}
+
+priv fn named(entry: [u8], name: str) -> bool {
+    if entry.len() < name.len() { return false }
+    for k in 0..name.len() {
+        let c: u8 = entry[k]
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != name.byte(k) { return false }
+    }
+    true
+}
+
+/// Reads the body of a WAV file's LIST chunk.
+pub fn read_riff_list(d: [u8], mut i: bloodamp.pcm.Info) {
+    if d.len() < 4 || !d[0..4].eq(b"INFO") { return }
+    loop (at: u64 = 4) {
+        if at + 8 > d.len() { break }
+        let len: u64 = std.bytes.load_u32_le(d, at + 4).to_u64()
+        if len > d.len() - at - 8 { break }
+        let id: [u8] = d[at..at + 4]
+        let raw: [u8] = d[at + 8..at + 8 + len]
+        let text: str = if raw.is_valid_utf8() { clean(std.text.from_utf8_lossy(raw)) } else { latin1(raw) }
+        if id.eq(b"INAM") { i.title = text }
+        else if id.eq(b"IART") { i.artist = text }
+        else if id.eq(b"IPRD") { i.album = text }
+        continue(at + 8 + len + (len & 1))
+    }
+}

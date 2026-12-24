@@ -1,0 +1,84 @@
+/// WAV files: 8 to 32-bit whole numbers and 32 or 64-bit floats.
+namespace bloodamp.wav
+
+priv const BLOCK: u64 = 4096
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    priv float: bool,
+    /// Bytes in one sample, and in one of every channel.
+    priv width: u64,
+    priv frame: u64,
+    priv data: u64,
+    /// The next frame to give.
+    pub pos: u64 = 0,
+}
+
+pub fn is_wav(d: [u8]) -> bool {
+    d.len() >= 12 && (d[0..4].eq(b"RIFF") || d[0..4].eq(b"RF64")) && d[8..12].eq(b"WAVE")
+}
+
+pub fn open(d: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: "WAV", format: bloodamp.pcm.Format { rate: 0, channels: 0 } }
+    let tag: u16 = 0
+    let data: u64 = 0
+    let size: u64 = 0
+    loop (at: u64 = 12) {
+        if at + 8 > d.len() { break }
+        let said: u64 = std.bytes.load_u32_le(d, at + 4).to_u64()
+        let from: u64 = at + 8
+        // A recorder that was cut off, or a file over 4 GB, leaves a size that can't be right.
+        let len: u64 = std.num.min(said, d.len() - from)
+        let id: [u8] = d[at..at + 4]
+        let body: [u8] = d[from..from + len]
+        if id.eq(b"fmt ") && len >= 16 {
+            tag = std.bytes.load_u16_le(body, 0)
+            info.format.channels = std.bytes.load_u16_le(body, 2).to_u32()
+            info.format.rate = std.bytes.load_u32_le(body, 4)
+            info.bits = std.bytes.load_u16_le(body, 14).to_u32()
+            if tag == 0xfffe && len >= 26 { tag = std.bytes.load_u16_le(body, 24) }
+        }
+        else if id.eq(b"data") && data == 0 {
+            data = from
+            size = if said == 0 && at + 8 + 8 > d.len() { 0 } else if said == 0xffff_ffff { d.len() - from } else { len }
+        }
+        else if id.eq(b"LIST") { bloodamp.tags.read_riff_list(body, mut info) }
+        continue(from + len + (len & 1))
+    }
+    if info.format.channels == 0 || data == 0 { fail bloodamp.pcm.Error { why: "it isn't a complete WAV file" } }
+    let _ = bloodamp.pcm.check(info.format)?
+    let float: bool = tag == 3
+    let known: bool = if float { info.bits == 32 || info.bits == 64 } else { tag == 1 && (info.bits == 8 || info.bits == 16 || info.bits == 24 || info.bits == 32) }
+    if !known { fail bloodamp.pcm.Error { why: "it's a kind of WAV that isn't supported (type $tag, ${info.bits} bits)" } }
+    let width: u64 = info.bits.to_u64() / 8
+    let frame: u64 = width * info.format.channels.to_u64()
+    info.frames = size / frame
+    info.kbps = (info.format.rate.to_u64() * frame * 8 / 1000).to_u32()
+    Decoder { info, float, width, frame, data }
+}
+
+/// Adds the next few thousand frames to `out`. Answers how many, 0 at the end.
+pub fn Decoder.next(mut w: Decoder, d: [u8], mut out: Vec<f32>) -> u64 {
+    let n: u64 = std.num.min(BLOCK, w.info.frames - w.pos)
+    let from: u64 = w.data + w.pos * w.frame
+    let raw: [u8] = d[from..from + n * w.frame]
+    let count: u64 = n * w.info.format.channels.to_u64()
+    if w.float {
+        if w.width == 4 { for i in 0..count { out.push(sane(std.f32.from_bits(std.bytes.load_u32_le(raw, i * 4)))) } }
+        else { for i in 0..count { out.push(sane(std.f64.from_bits(std.bytes.load_u64_le(raw, i * 8)).to_f32())) } }
+    } else {
+        match w.width {
+            1 => for i in 0..count { out.push((raw[i].to_i32() - 128).to_f32() / 128.0) },
+            2 => for i in 0..count { out.push(std.bytes.load_i16_le(raw, i * 2).to_f32() / 32768.0) },
+            3 => for i in 0..count { out.push(std.bytes.load_i24_le(raw, i * 3).to_f32() / 8388608.0) },
+            _ => for i in 0..count { out.push(std.bytes.load_i32_le(raw, i * 4).to_f32() / 2147483648.0) },
+        }
+    }
+    w.pos += n
+    n
+}
+
+/// A float file can hold anything; what isn't a number is silence.
+priv fn sane(x: f32) -> f32 { if x >= -16.0 && x <= 16.0 { x } else { 0.0 } }
+
+pub fn Decoder.seek(mut w: Decoder, frame: u64) { w.pos = std.num.min(frame, w.info.frames) }

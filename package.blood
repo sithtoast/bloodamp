@@ -1,0 +1,7 @@
+/// `bloodamp`: plays music files from a terminal. Everything, decoders included, is Blood.
+Package {
+    name: "bloodamp"
+    version: "0.1.0"
+    entry: "bloodamp.main"
+    caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock]
+}

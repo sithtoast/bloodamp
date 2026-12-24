@@ -1,0 +1,1218 @@
+/// Playing tracker music: following the score, tick by tick.
+namespace bloodamp.tracker
+
+/// Song length is found by playing silently, and no real song is longer than this.
+priv const LONGEST: u64 = 3 * 3600 * 48000
+
+/// A channel of the score: the note it's playing and what its effects remember.
+@derive(Copy)
+priv struct Chan {
+    v: Voice = Voice {},
+    cell: Cell = Cell {},
+    ins: u64 = 0,
+    note: u8 = 0,
+    vol: i32 = 64,
+    pan: i32 = 128,
+    /// The tick a delayed note starts on, or 0.
+    late: u64 = 0,
+    side: bool = false,
+    /// For FastTracker, the volume and place of the last sample started.
+    was_vol: i32 = 0,
+    was_pan: i32 = 128,
+    memory: [u8; 32] = [0; 32],
+    /// The last argument of any effect: S3M shares it between many.
+    last: u8 = 0,
+    target: f64 = 0.0,
+    vib_speed: i32 = 0,
+    vib_depth: i32 = 0,
+    vib_pos: i32 = 0,
+    vib_wave: u8 = 0,
+    trem_speed: i32 = 0,
+    trem_depth: i32 = 0,
+    trem_pos: i32 = 0,
+    trem_wave: u8 = 0,
+    pan_speed: i32 = 0,
+    pan_depth: i32 = 0,
+    pan_pos: i32 = 0,
+    pan_wave: u8 = 0,
+    pan_noise: i32 = 0,
+    retrig: u64 = 0,
+    tremor: u64 = 0,
+    stepped: bool = false,
+    high: u64 = 0,
+    loop_row: u64 = 0,
+    loops: u8 = 0,
+    nna: u8 = 255,
+    macro: u64 = 0,
+    cutoff: i32 = 127,
+    resonance: i32 = 0,
+}
+
+pub struct State {
+    order: u64 = 0,
+    row: u64 = 0,
+    tick: u64 = 0,
+    speed: u64,
+    tempo: u64,
+    /// The Amiga had already started timing the first tick when a row set the tempo.
+    tempo_next: u64 = 0,
+    main: i32,
+    chans: Vec<Chan> = [],
+    /// Notes that go on after their channel has moved on to another.
+    ghosts: Vec<Voice> = [],
+    /// Rows already played, a bit for each.
+    seen: Vec<u64>,
+    /// Where the score says to go after this row.
+    jump: Option<u64> = .None,
+    to_row: Option<u64> = .None,
+    loop_to: Option<u64> = .None,
+    /// How many times to play this row again, and ticks to add to it.
+    again: u64 = 0,
+    extra: u64 = 0,
+    repeat: u64 = 0,
+    /// FastTracker starts the next pattern where the last loop began.
+    stray: u64 = 0,
+    seed: u32 = 1,
+    over: bool = false,
+    all_row: u64 = 0,
+    all_loops: u8 = 0,
+    /// How things stood each time this pattern looped.
+    turns: Vec<u64> = [],
+}
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    priv m: Module,
+    priv s: State,
+    priv table: Vec<f32>,
+    priv block: Vec<f32> = [],
+    priv from: u64 = 0,
+    pub pos: u64 = 0,
+}
+
+priv fn fresh(m: Module) -> State {
+    let s: State = State { speed: m.speed, tempo: m.tempo, main: m.main, seen: std.Vec.filled((m.orders.len() + 1) * 4, 0u64) }
+    for c in 0..m.channels {
+        let x: Chan = Chan { vol: m.vols[c], pan: m.pans[c], side: m.lettered() && (m.sides >> c & 1) != 0 }
+        s.chans.push(x)
+    }
+    s.settle_order(m, 0)
+    s
+}
+
+/// How long it plays, found by doing so silently.
+priv fn duration(m: Module) -> u64 {
+    let s: State = fresh(m)
+    let frames: u64 = 0
+    while frames < LONGEST && s.step(m) {
+        let n: u64 = s.length()
+        s.skip(m, n)
+        frames += n
+    }
+    frames
+}
+
+pub fn open(move m: Module) -> Decoder fails { bloodamp.pcm.Error } {
+    if m.patterns.is_empty() || m.samples.is_empty() { fail bloodamp.pcm.Error { why: "it has no music in it" } }
+    let frames: u64 = duration(m)
+    if m.amiga && frames > 600 * RATE.to_u64() {
+        // The first ProTrackers had no tempo, only speed. Such a song seems to go on forever.
+        m.refreshes = true
+        let other: u64 = duration(m)
+        if other < frames { frames = other } else { m.refreshes = false }
+    }
+    if frames == 0 { fail bloodamp.pcm.Error { why: "it has no music in it" } }
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info {
+        kind: m.label.clone(), format: bloodamp.pcm.Format { rate: RATE, channels: 2 }, frames: std.num.min(frames, LONGEST), title: m.title.clone(),
+        note: "${m.channels} channels",
+    }
+    let start: State = fresh(m)
+    Decoder { info, m, s: start, table: weights() }
+}
+
+/// Adds the next tick's sound to `out`. Answers how much that is, 0 at the end.
+pub fn Decoder.next(mut p: Decoder, mut out: Vec<f32>) -> u64 {
+    while p.pos < p.info.frames {
+        if !p.s.step(p.m) { return 0 }
+        let n: u64 = p.s.length()
+        // After a seek: silently most of the way, then for real, so that filters have settled.
+        if p.pos + n + 24000 < p.from { p.s.skip(p.m, n); p.pos += n; continue }
+        p.block.clear()
+        for _ in 0..n * 2 { p.block.push(0.0) }
+        p.s.mix(p.m, p.table, mut p.block)
+        let skip: u64 = if p.from > p.pos { std.num.min(p.from - p.pos, n) } else { 0 }
+        let give: u64 = std.num.min(n, p.info.frames - p.pos)
+        p.pos += n
+        if skip >= give { continue }
+        for x in p.block[skip * 2..give * 2] { out.push(if x > 4.0 { 4.0 } else if x < -4.0 { -4.0 } else { x }) }
+        p.pos = std.num.min(p.pos, p.info.frames)
+        return give - skip
+    }
+    0
+}
+
+/// Plays to `frame` without making the sound, so everything is as it would have been.
+pub fn Decoder.seek(mut p: Decoder, frame: u64) {
+    p.s = fresh(p.m)
+    p.pos = 0
+    p.from = std.num.min(frame, p.info.frames)
+    while p.pos < p.from {
+        if p.pos + 24000 >= p.from { break }
+        if !p.s.step(p.m) { return }
+        let n: u64 = p.s.length()
+        if p.pos + n > p.from { break }
+        p.s.skip(p.m, n)
+        p.pos += n
+    }
+}
+
+/// Where the next sound given starts.
+pub fn Decoder.place(p: Decoder) -> u64 { std.num.max(p.pos, p.from) }
+
+/// Frames in a tick.
+priv fn State.length(s: State) -> u64 { RATE.to_u64() * 5 / (s.tempo * 2) }
+
+priv fn State.skip(mut s: State, m: Module, n: u64) {
+    for i in 0..s.chans.len() { if s.chans[i].v.on { s.chans[i].v.skip(m.samples[s.chans[i].v.sample - 1], n) } }
+    for i in 0..s.ghosts.len() { if s.ghosts[i].on { s.ghosts[i].skip(m.samples[s.ghosts[i].sample - 1], n) } }
+}
+
+priv fn State.mix(mut s: State, m: Module, table: [f32], mut out: [f32]) {
+    for i in 0..s.chans.len() { if s.chans[i].v.on { s.chans[i].v.mix(m.samples[s.chans[i].v.sample - 1], table, mut out) } }
+    for i in 0..s.ghosts.len() { if s.ghosts[i].on { s.ghosts[i].mix(m.samples[s.ghosts[i].sample - 1], table, mut out) } }
+}
+
+priv fn State.random(mut s: State) -> u32 {
+    s.seed = s.seed.wrapping_mul(1103515245).wrapping_add(12345)
+    (s.seed >> 16) & 0x7fff
+}
+
+/// Whether two of the letters' formats are meant: S3M and IT work alike, as do MOD and XM.
+priv fn Module.lettered(m: Module) -> bool { m.kind == .S3m || m.kind == .It }
+
+/// Goes to `order`, or the next one after it that is a pattern. The end leads back to the start.
+priv fn State.settle_order(mut s: State, m: Module, order: u64) {
+    s.order = order
+    let turned: bool = false
+    loop {
+        if s.order >= m.orders.len() || (m.lettered() && m.orders[s.order] == 255) {
+            if turned { s.over = true; return }
+            turned = true
+            s.order = if s.order >= m.restart && m.restart < m.orders.len() { m.restart } else { 0 }
+            continue
+        }
+        if m.lettered() && m.orders[s.order] == 254 { s.order += 1; continue }
+        return
+    }
+}
+
+priv fn State.rows(s: State, m: Module) -> u64 {
+    let p: u64 = m.orders[s.order].to_u64()
+    if p < m.patterns.len() { m.patterns[p].rows } else { 64 }
+}
+
+/// Loops in several channels can keep each other going. True once they stand as they have before.
+priv fn State.stuck(mut s: State) -> bool {
+    let h: u64 = (s.row + 1) * 65536 + s.all_row * 256 + s.all_loops.to_u64()
+    for i in 0..s.chans.len() { h = (h.wrapping_mul(1099511628211) ^ s.chans[i].loops.to_u64()).wrapping_mul(1099511628211) ^ s.chans[i].loop_row }
+    for x in s.turns { if x == h { return true } }
+    s.turns.push(h)
+    false
+}
+
+/// Moves to the next row.
+priv fn State.advance(mut s: State, m: Module) {
+    let was: u64 = s.row
+    if s.loop_to is .Some(r) {
+        if s.stuck() { s.over = true; return }
+        for k in r..was + 1 { s.seen[s.order * 4 + k / 64] &= ~(1u64 << (k % 64)) }
+        s.row = r
+    }
+    else if s.jump.is_some() || s.to_row.is_some() {
+        s.settle_order(m, s.jump ?? s.order + 1)
+        s.turns.clear()
+        s.all_row = 0
+        s.row = s.to_row ?? 0
+        // ProTracker goes a row too far when it's also holding the row it leaves.
+        if m.amiga && s.again > 0 && s.row < 63 { s.row += 1 }
+        for i in 0..s.chans.len() { s.chans[i].loop_row = 0 }
+    }
+    else {
+        s.row += 1
+        if s.row >= s.rows(m) {
+            s.settle_order(m, s.order + 1)
+            s.turns.clear()
+            s.all_row = 0
+            s.row = s.stray
+            for i in 0..s.chans.len() { s.chans[i].loop_row = 0 }
+        }
+    }
+    if !s.over && s.row >= s.rows(m) { s.row = 0 }
+    if s.loop_to.is_none() && s.row != was + 1 { s.stray = 0 }
+    s.loop_to = .None
+    s.jump = .None
+    s.to_row = .None
+}
+
+/// Plays one tick of the score. False at the end of the song.
+priv fn State.step(mut s: State, m: Module) -> bool {
+    if s.over { return false }
+    if s.tempo_next > 0 { s.tempo = s.tempo_next; s.tempo_next = 0 }
+    if s.tick == 0 && s.repeat == 0 {
+        let word: u64 = s.order * 4 + s.row / 64
+        let bit: u64 = 1u64 << (s.row % 64)
+        // Coming back to a row that has been played is where the song starts over.
+        if (s.seen[word] & bit) != 0 { s.over = true; return false }
+        s.seen[word] |= bit
+        s.again = 0
+        s.extra = 0
+    }
+    let first: bool = s.tick == 0 && s.repeat == 0
+    let p: u64 = m.orders[s.order].to_u64()
+    for i in 0..s.chans.len() {
+        let c: Chan = s.chans[i]
+        if first { c.cell = if p < m.patterns.len() { m.patterns[p].cells[s.row * m.channels + i] } else { Cell {} } }
+        // FastTracker leaves these as they were until something else sets the pitch or volume.
+        if m.kind != .Xm { c.v.swell = 0; c.v.mute = false }
+        // Between two rows of vibrato, only ProTracker goes back to the plain note.
+        if !((m.kind == .Xm || m.kind == .Mod && !m.amiga) && first && (c.cell.fx == VIBRATO || c.cell.fx == VIBRATO_VOL)) { c.v.bend = 0.0 }
+        c.v.semis = 0.0
+        c.v.sway = 0
+        if first {
+            c.late = if c.cell.fx == (if m.lettered() { SPECIAL } else { EXTRA }) && (c.cell.arg >> 4) == 13 { (c.cell.arg & 15).to_u64() } else { 0 }
+            if m.lettered() && c.cell.fx == SPECIAL && c.cell.arg == 0xd0 { c.late = 1 }
+            if c.late == 0 { if m.kind == .Xm { s.xm_note(m, i, mut c, false) } else { s.note(m, i, mut c) } }
+        }
+        else if c.late > 0 && s.tick == c.late {
+            if m.kind != .Xm { s.note(m, i, mut c); s.column(m, mut c, true) }
+            else { s.xm_note(m, i, mut c, true); if c.cell.vol == V_SET || c.cell.vol == V_PAN { s.column(m, mut c, true) } }
+        }
+        if !(first && c.late > 0) { s.column(m, mut c, first) }
+        s.effect(m, i, mut c, first)
+        s.chans[i] = c
+    }
+    // Only now is the song's volume settled for this tick.
+    for i in 0..s.chans.len() {
+        let v: Voice = s.chans[i].v
+        if !v.on { continue }
+        s.shape(m, mut v)
+        s.chans[i].v = v
+    }
+    for i in 0..s.ghosts.len() {
+        let v: Voice = s.ghosts[i]
+        if !v.on || v.dying { continue }
+        s.shape(m, mut v)
+        s.ghosts[i] = v
+    }
+    let kept: u64 = 0
+    for i in 0..s.ghosts.len() { if s.ghosts[i].on { let v: Voice = s.ghosts[i]; s.ghosts[kept] = v; kept += 1 } }
+    s.ghosts.truncate(kept)
+    s.tick += 1
+    if s.tick >= s.speed + s.extra {
+        s.tick = 0
+        if s.repeat < s.again { s.repeat += 1 } else { s.repeat = 0; s.advance(m) }
+    }
+    true
+}
+
+/// ProTracker's periods for the notes of an octave, four times as fine, for each of 16 tunings.
+priv const PERIODS: [u16; 192] = [
+    1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016, 960, 907,
+    1700, 1604, 1514, 1430, 1348, 1274, 1202, 1134, 1070, 1010, 954, 900,
+    1688, 1592, 1504, 1418, 1340, 1264, 1194, 1126, 1064, 1004, 948, 894,
+    1676, 1582, 1492, 1408, 1330, 1256, 1184, 1118, 1056, 996, 940, 888,
+    1664, 1570, 1482, 1398, 1320, 1246, 1176, 1110, 1048, 990, 934, 882,
+    1652, 1558, 1472, 1388, 1310, 1238, 1168, 1102, 1040, 982, 926, 874,
+    1640, 1548, 1460, 1378, 1302, 1228, 1160, 1094, 1032, 974, 920, 868,
+    1628, 1536, 1450, 1368, 1292, 1220, 1150, 1086, 1026, 968, 914, 862,
+    1814, 1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016, 960,
+    1800, 1700, 1604, 1514, 1430, 1350, 1272, 1202, 1134, 1070, 1010, 954,
+    1788, 1688, 1592, 1504, 1418, 1340, 1264, 1194, 1126, 1064, 1004, 948,
+    1774, 1676, 1582, 1492, 1408, 1330, 1256, 1184, 1118, 1056, 996, 940,
+    1762, 1664, 1570, 1482, 1398, 1320, 1246, 1176, 1110, 1048, 988, 934,
+    1750, 1652, 1558, 1472, 1388, 1310, 1238, 1168, 1102, 1040, 982, 926,
+    1736, 1640, 1548, 1460, 1378, 1302, 1228, 1160, 1094, 1032, 974, 920,
+    1724, 1628, 1536, 1450, 1368, 1292, 1220, 1150, 1086, 1026, 968, 914,
+]
+
+/// The three octaves ProTracker plays, for samples that aren't tuned.
+priv const PLAIN: [u16; 36] = [
+    856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
+    428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
+    214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+]
+
+/// The period of a note on a sample: small is high. In linear files it counts 64ths of a semitone.
+priv fn period(m: Module, key: u8, rate: f64) -> f64 {
+    let up: f64 = (key.to_f64() - 61.0) / 12.0
+    if m.linear { return 4608.0 - up * 768.0 - std.f64.log2(rate / 8363.0) * 768.0 }
+    if m.kind == .It { return 1712.0 * 8363.0 / rate * std.f64.exp2(- up) }
+    if m.kind == .Xm {
+        // In steps of a sixteenth of a semitone, evenly between the notes of the table.
+        let at: i64 = std.num.max(std.f64.round((up * 12.0 + std.f64.log2(rate / 8363.0) * 12.0 + 72.0) * 16.0).to_i64(), 0)
+        let k: u64 = at.to_u64() / 16
+        let f: f64 = (at & 15).to_f64() / 16.0
+        let this: f64 = PERIODS[k % 12].to_f64()
+        let then: f64 = if k % 12 == 11 { 856.0 } else { PERIODS[k % 12 + 1].to_f64() }
+        return std.f64.trunc((this + (then - this) * f) * std.f64.exp2(6.0 - (k / 12).to_f64()))
+    }
+    // The old programs read these from tables, which weren't quite even.
+    let n: u64 = key.to_u64() - 1
+    let exact: f64 = if m.kind == .Mod { std.f64.log2(rate / 8363.0) * 96.0 } else { 0.0 }
+    let near: f64 = std.f64.round(exact)
+    let fine: i64 = near.to_i64() & 15
+    if m.kind == .Mod && fine == 0 && n >= 48 && n < 84 { return PLAIN[n - 48].to_f64() * 4.0 }
+    let p: f64 = PERIODS[fine.to_u64() * 12 + n % 12].to_f64() * std.f64.exp2(5.0 - (n / 12).to_f64())
+    if m.kind == .Mod { if (exact - near).abs() > 0.01 { p * std.f64.exp2((near - exact) / 96.0) } else { std.f64.trunc(p) } } else { std.f64.trunc(p * 8363.0 / rate) }
+}
+
+priv fn hertz(m: Module, p: f64) -> f64 {
+    if m.linear { return 8363.0 * std.f64.exp2((4608.0 - p) / 768.0) }
+    (if m.kind == .Mod { 14187580.0 } else { 14317456.0 }) / std.num.max(p, 1.0)
+}
+
+priv fn bend_to(m: Module, mut v: Voice, p: f64) {
+    if m.linear { v.period = std.num.clamp(p, -4000.0, 12000.0); return }
+    let lo: f64 = if m.amiga_limits { 452.0 } else { 4.0 }
+    let hi: f64 = if m.amiga_limits { 3424.0 } else { 65535.0 }
+    // Above what the format allows, some notes stop instead.
+    if m.kind == .S3m && p <= 0.0 { v.on = false }
+    v.period = std.num.clamp(p, lo, hi)
+}
+
+/// Which sample an instrument plays for a note, and at which note.
+priv fn lookup(m: Module, ins: u64, note: u8) -> (u64, u8) {
+    if ins == 0 || note == 0 || note > 120 { return (0, note) }
+    if m.instruments.is_empty() { return (if ins <= m.samples.len() { ins } else { 0 }, note) }
+    if ins > m.instruments.len() { return (0, note) }
+    let i: Instrument = m.instruments[ins - 1]
+    let s: u64 = i.samples[note.to_u64() - 1].to_u64()
+    (if s <= m.samples.len() { s } else { 0 }, i.notes[note.to_u64() - 1])
+}
+
+/// Lets the key go.
+priv fn release(m: Module, mut v: Voice) {
+    if m.kind == .Xm {
+        v.released = true
+        v.fading = true
+        if v.ins == 0 || !m.instruments[v.ins - 1].volume.on { v.vol = 0; v.mute = false; v.swell = 0 }
+        return
+    }
+    if !v.on { return }
+    v.released = true
+    if v.held {
+        // Go on from the same place in the sample's other layout.
+        v.held = false
+        let s: Sample = m.samples[v.sample - 1]
+        let l: Loop = s.held_loop
+        let at: u64 = (v.pos >> 32) - std.num.min(PAD, v.pos >> 32)
+        if at >= l.to {
+            let n: u64 = l.to - l.from
+            let turn: u64 = (at - l.from) % (if l.both { n * 2 - 1 } else { n })
+            at = l.from + (if turn < n { turn } else { n * 2 - 1 - turn })
+        }
+        v.pos = ((at + PAD) << 32) | (v.pos & 0xffff_ffff)
+    }
+    if v.ins == 0 || v.ins > m.instruments.len() { return }
+    let e: Envelope = m.instruments[v.ins - 1].volume
+    if !e.on || e.looped { v.fading = true }
+}
+
+/// Puts a voice among the ones that play on without a channel.
+priv fn State.haunt(mut s: State, move v: Voice) {
+    if s.ghosts.len() >= 256 { let _ = s.ghosts.swap_remove(0) ?? Voice {} }
+    s.ghosts.push(v)
+}
+
+/// Stops a voice without a click.
+priv fn State.hush(mut s: State, mut v: Voice) {
+    if !v.on { return }
+    let g: Voice = v
+    g.aim(0.0, 0.0)
+    g.dying = true
+    if g.ramp > 0 { s.haunt(g) }
+    v.on = false
+}
+
+/// Starts, changes or ends a note, as this row says.
+priv fn State.note(mut s: State, m: Module, ch: u64, mut c: Chan) {
+    let cell: Cell = c.cell
+    let glide: bool = cell.fx == GLIDE || cell.fx == GLIDE_VOL || cell.vol == V_GLIDE
+    let changed: bool = cell.ins > 0 && cell.ins.to_u64() != c.ins
+    if cell.ins > 0 { c.ins = cell.ins.to_u64() }
+    if cell.note >= FADE {
+        if cell.note == OFF { release(m, mut c.v) }
+        else if cell.note == CUT { s.hush(mut c.v) }
+        else { c.v.fading = true }
+        return
+    }
+    if cell.note == 0 {
+        if cell.ins == 0 { return }
+        let (smp, _) = lookup(m, c.ins, c.note)
+        if m.kind == .It && (!c.v.on || (changed && smp != c.v.sample)) && c.note > 0 { s.strike(m, ch, mut c, c.note, true); return }
+        if m.kind == .S3m && smp > 0 && smp != c.v.sample && c.v.on { s.strike(m, ch, mut c, c.note, true); return }
+        if smp == 0 { return }
+        if c.v.on { refresh(m, mut c) }
+        return
+    }
+    c.note = cell.note
+    if glide && c.v.on && !(m.kind == .It && c.v.fade == 0) {
+        let (smp, key) = lookup(m, c.ins, cell.note)
+        if smp > 0 {
+            let rate: f64 = m.samples[(if m.kind == .Mod { c.v.sample } else { smp }) - 1].rate
+            c.target = period(m, key, rate)
+            if m.lettered() && smp != c.v.sample && cell.ins > 0 {
+                c.v.sample = smp
+                c.v.held = m.samples[smp - 1].holds && !c.v.released
+                c.v.pos = PAD << 32
+                if m.samples[smp - 1].frames == 0 { c.v.on = false }
+            }
+        }
+        if cell.ins > 0 {
+            refresh(m, mut c)
+            if m.kind == .It && m.linked && c.v.ins > 0 {
+                c.v.at_volume = 0
+                c.v.at_panning = 0
+                c.v.at_pitch = 0
+                c.v.released = false
+                c.v.fading = false
+                c.v.fade = 65536
+            }
+        }
+        return
+    }
+    s.strike(m, ch, mut c, cell.note, cell.ins > 0)
+}
+
+/// What naming an instrument does to a note that's already playing.
+priv fn refresh(m: Module, mut c: Chan) {
+    let v: Sample = m.samples[c.v.sample - 1]
+    let (smp, _) = lookup(m, c.ins, if c.note > 0 { c.note } else { MIDDLE })
+    if smp > 0 { v = m.samples[smp - 1] }
+    c.v.vol = v.vol
+}
+
+/// FastTracker's rules for a row's note and instrument, which it treats as separate things: a note
+/// starts a sample, and an instrument brings back the volume and starts the envelopes over.
+priv fn State.xm_note(mut s: State, m: Module, ch: u64, mut c: Chan, late: bool) {
+    let cell: Cell = c.cell
+    let named: bool = cell.ins > 0
+    if named { c.ins = cell.ins.to_u64() }
+    if !late && !(cell.fx == EXTRA && cell.arg == 0x90) {
+        if cell.fx == GLIDE || cell.fx == GLIDE_VOL || cell.vol == V_GLIDE {
+            if cell.note == OFF { release(m, mut c.v) }
+            else if cell.note > 0 && c.v.sample > 0 { c.target = period(m, cell.note, m.samples[c.v.sample - 1].rate) }
+            if named { c.xm_volume(); if cell.note != OFF { c.xm_restart(m) } }
+            return
+        }
+        if cell.fx == KEY_OFF && cell.arg == 0 {
+            release(m, mut c.v)
+            if named { c.xm_volume() }
+            return
+        }
+        if cell.note == 0 {
+            if named { c.xm_volume(); c.xm_restart(m) }
+            return
+        }
+    }
+    if cell.note == OFF { release(m, mut c.v) } else { s.xm_strike(m, ch, mut c, cell.note, !late) }
+    if named { c.xm_volume() }
+    if late || (named && cell.note != OFF) { c.xm_restart(m) }
+}
+
+/// Brings back the volume and place of the last sample started.
+priv fn Chan.xm_volume(mut c: Chan) {
+    c.v.vol = c.was_vol
+    c.v.mute = false
+    c.v.swell = 0
+    c.pan = c.was_pan
+    c.v.pan = c.was_pan
+}
+
+/// Starts envelopes and the like over.
+priv fn Chan.xm_restart(mut c: Chan, m: Module) {
+    if (c.vib_wave & 4) == 0 { c.vib_pos = 0 }
+    if (c.trem_wave & 4) == 0 { c.trem_pos = 0 }
+    c.retrig = 0
+    c.tremor = 0
+    c.v.released = false
+    c.v.fading = false
+    if c.v.ins == 0 { return }
+    c.v.at_volume = 0
+    c.v.at_panning = 0
+    c.v.fade = 65536
+    c.v.fade_by = m.instruments[c.v.ins - 1].fade * 2
+    c.v.vib_pos = 0
+    c.v.vib_depth = 0
+}
+
+/// Starts a sample the way FastTracker does. With no note it's the last one again.
+priv fn State.xm_strike(mut s: State, m: Module, ch: u64, mut c: Chan, given: u8, tuned: bool) {
+    let note: u8 = if given > 0 { given } else { c.note }
+    if note == 0 { return }
+    c.note = note
+    let (smp, _) = lookup(m, c.ins, note)
+    let old: Voice = c.v
+    if smp == 0 {
+        s.hush(mut old)
+        // An instrument that isn't there is silent, but still counts as one.
+        c.v.on = false
+        c.v.sample = 0
+        c.v.ins = 0
+        c.was_vol = 0
+        c.was_pan = 128
+        return
+    }
+    let q: Sample = m.samples[smp - 1]
+    let real: i32 = note.to_i32() - 12 + q.lift
+    if real >= 120 { return }
+    s.hush(mut old)
+    let v: Voice = old
+    v.on = q.frames > 0
+    v.sample = smp
+    v.ins = c.ins
+    v.owner = ch
+    v.pos = PAD << 32
+    v.note = note
+    v.key = note
+    v.dying = false
+    v.left = 0.0
+    v.right = 0.0
+    v.ramp = 0
+    c.was_vol = q.vol
+    c.was_pan = q.pan
+    if real > 0 {
+        let rate: f64 = if tuned && c.cell.fx == EXTRA && (c.cell.arg >> 4) == 5 { 8363.0 * std.f64.exp2(q.lift.to_f64() / 12.0 + ((c.cell.arg & 15).to_f64() - 8.0) / 96.0) } else { q.rate }
+        v.period = period(m, note, rate)
+    }
+    c.v = v
+}
+
+/// Starts a note.
+priv fn State.strike(mut s: State, m: Module, ch: u64, mut c: Chan, note: u8, named: bool) {
+    let (smp, key) = lookup(m, c.ins, note)
+    if smp == 0 || m.samples[smp - 1].frames == 0 {
+        if m.kind != .It || smp > 0 { s.hush(mut c.v) }
+        return
+    }
+    let old: Voice = c.v
+    if old.on && m.kind == .It && !m.instruments.is_empty() && old.ins > 0 {
+        s.make_way(m, ch, mut old, c.nna, c.ins, note, smp)
+        old.on = false
+    }
+    else { s.hush(mut old) }
+    let sample: Sample = m.samples[smp - 1]
+    let v: Voice = Voice { on: true, sample: smp, ins: if m.instruments.is_empty() { 0 } else { c.ins }, owner: ch, pos: PAD << 32, note, key, chan_vol: c.vol, pan: c.pan, side: c.side }
+    v.held = sample.holds
+    v.period = period(m, key, sample.rate)
+    if !m.lettered() && old.sample > 0 && !named {
+        // Without an instrument, the note goes on under the last one's volume and envelopes.
+        v.vol = old.vol
+        v.at_volume = old.at_volume
+        v.at_panning = old.at_panning
+        v.fade = old.fade
+        v.fading = old.fading
+        v.released = old.released
+        v.vib_pos = old.vib_pos
+        v.vib_depth = old.vib_depth
+    }
+    else { v.vol = if named || old.sample == 0 { sample.vol } else { old.vol } }
+    if named {
+        if m.kind == .It {
+            if sample.pan >= 0 { c.pan = sample.pan; c.side = false }
+            if v.ins > 0 && m.instruments[v.ins - 1].pan >= 0 { c.pan = m.instruments[v.ins - 1].pan; c.side = false }
+        }
+        v.pan = c.pan
+    }
+    v.side = c.side
+    if m.kind == .It && v.ins > 0 {
+        let i: Instrument = m.instruments[v.ins - 1]
+        v.pan = std.num.clamp(v.pan + (note.to_i32() - 1 - i.pan_middle) * i.pan_spread / 2, 0, 256)
+        if i.pan_swing > 0 { v.pan = std.num.clamp(v.pan + (s.random().to_i32() - 16384) * i.pan_swing * 4 / 16384, 0, 256) }
+        if i.vol_swing > 0 { v.vol_swing = 1.0 + (s.random().to_f32() / 16384.0 - 1.0) * i.vol_swing.to_f32() / 100.0 }
+        if i.cutoff >= 0 { c.cutoff = i.cutoff }
+        if i.resonance >= 0 { c.resonance = i.resonance }
+        // Some envelopes carry on from note to note.
+        if old.sample > 0 && old.ins == v.ins {
+            if i.volume.carry { v.at_volume = old.at_volume }
+            if i.panning.carry { v.at_panning = old.at_panning }
+            if i.pitch.carry { v.at_pitch = old.at_pitch }
+        }
+    }
+    v.cutoff = c.cutoff
+    v.resonance = c.resonance
+    c.target = v.period
+    c.v = v
+    if (c.vib_wave & 4) == 0 { c.vib_pos = 0 }
+    if (c.trem_wave & 4) == 0 { c.trem_pos = 0 }
+    c.retrig = 0
+    c.tremor = 0
+}
+
+/// What to do with an older note because the new one is the same, or 255. That's for the older note's
+/// instrument to say.
+priv fn clash(m: Module, v: Voice, ch: u64, ins: u64, note: u8, smp: u64) -> u8 {
+    if !v.on || v.dying || v.owner != ch || v.ins == 0 || v.ins != ins { return 255 }
+    let q: Instrument = m.instruments[v.ins - 1]
+    let same: bool = match q.same_check { 1 => v.note == note, 2 => v.sample == smp, 3 => true, _ => false }
+    if same { q.same_action } else { 255 }
+}
+
+/// Decides what becomes of the notes a channel still has sounding when a new one starts.
+priv fn State.make_way(mut s: State, m: Module, ch: u64, mut old: Voice, nna: u8, ins: u64, note: u8, smp: u64) {
+    let i: Instrument = m.instruments[old.ins - 1]
+    let act: u8 = if nna != 255 { nna } else { i.new_note }
+    for k in 0..s.ghosts.len() {
+        let v: Voice = s.ghosts[k]
+        match clash(m, v, ch, ins, note, smp) {
+            0 => { v.aim(0.0, 0.0); v.dying = true },
+            1 => release(m, mut v),
+            2 => v.fading = true,
+            _ => (),
+        }
+        s.ghosts[k] = v
+    }
+    match clash(m, old, ch, ins, note, smp) {
+        0 => { s.hush(mut old); return },
+        1 => release(m, mut old),
+        2 => old.fading = true,
+        _ => (),
+    }
+    match act {
+        0 => { s.hush(mut old); return },
+        2 => release(m, mut old),
+        3 => old.fading = true,
+        _ => (),
+    }
+    s.haunt(old)
+}
+
+/// One turn of a wave, from -64 to 64, at `pos` 64ths of the way.
+priv fn State.wave(mut s: State, kind: u8, pos: i32) -> f64 {
+    let p: i32 = pos & 63
+    match kind & 3 {
+        0 => std.f64.sin(p.to_f64() * std.f64.PI / 32.0) * 64.0,
+        1 => 64.0 - ((p + 32) & 63).to_f64() * 2.0,
+        2 => if p < 32 { 64.0 } else { -64.0 },
+        _ => s.random().to_f64() / 256.0 - 64.0,
+    }
+}
+
+/// Remembers an argument, and answers the last one that wasn't zero.
+@inline
+priv fn Chan.recall(mut c: Chan, slot: u8, arg: u8) -> u8 {
+    if arg != 0 { c.memory[slot.to_u64()] = arg }
+    c.memory[slot.to_u64()]
+}
+
+priv fn Chan.louder(mut c: Chan, by: i32) { c.set_volume(std.num.clamp(c.v.vol + by, 0, 64)) }
+
+priv fn Chan.set_volume(mut c: Chan, to: i32) {
+    c.v.vol = to
+    c.v.mute = false
+    c.v.swell = 0
+}
+
+priv fn Chan.set_pan(mut c: Chan, to: i32) {
+    c.pan = to
+    c.v.pan = to
+    c.side = false
+    c.v.side = false
+}
+
+/// The volume column.
+priv fn State.column(mut s: State, m: Module, mut c: Chan, first: bool) {
+    let x: i32 = c.cell.vol_arg.to_i32()
+    match c.cell.vol {
+        V_SET => if first { c.set_volume(x) },
+        V_DOWN | V_UP => {
+            let by: i32 = x
+            if m.kind == .It { if first && x > 0 { c.memory[VOLUME.to_u64()] = x.to_u8() }; by = c.memory[VOLUME.to_u64()].to_i32() }
+            if !first { c.louder(if c.cell.vol == V_UP { by } else { - by }) }
+        },
+        V_FINE_DOWN | V_FINE_UP => if first {
+            let by: i32 = x
+            if m.kind == .It { if x > 0 { c.memory[VOLUME.to_u64()] = x.to_u8() }; by = c.memory[VOLUME.to_u64()].to_i32() }
+            c.louder(if c.cell.vol == V_FINE_UP { by } else { - by })
+        },
+        V_VIB_SPEED => if first && x > 0 { c.vib_speed = x },
+        V_VIBRATO => {
+            if first && x > 0 { c.vib_depth = x }
+            s.vibrato(m, mut c, first, 8.0)
+        },
+        V_PAN => if first { c.set_pan(if m.kind == .Xm { x * 16 } else { x * 4 }) },
+        V_PAN_LEFT | V_PAN_RIGHT => if !first {
+            c.set_pan(std.num.clamp(c.pan + (if c.cell.vol == V_PAN_LEFT { - x } else { x }), 0, 255))
+        },
+        V_GLIDE => {
+            let slot: u8 = if m.kind == .It && m.linked { PITCH_DOWN } else { GLIDE }
+            let by: u8 = if m.kind == .Xm { (x * 16).to_u8() } else { [0u8, 1, 4, 8, 16, 32, 64, 96, 128, 255][std.num.min(x, 9).to_u64()] }
+            if first { let _ = c.recall(slot, by) }
+            else { glide(m, mut c, c.memory[slot.to_u64()].to_f64() * 4.0) }
+        },
+        V_PITCH_DOWN | V_PITCH_UP => {
+            let by: f64 = (if first { c.recall(PITCH_DOWN, (x * 4).to_u8()) } else { c.memory[PITCH_DOWN.to_u64()] }).to_f64() * 4.0
+            if !first { bend_to(m, mut c.v, c.v.period + (if c.cell.vol == V_PITCH_DOWN { by } else { - by })) }
+        },
+        _ => (),
+    }
+}
+
+/// Slides towards the note asked for.
+priv fn glide(m: Module, mut c: Chan, by: f64) {
+    if !c.v.on || c.target == 0.0 { return }
+    if c.v.period < c.target { c.v.period = std.num.min(c.v.period + by, c.target) }
+    else { c.v.period = std.num.max(c.v.period - by, c.target) }
+}
+
+priv fn State.vibrato(mut s: State, m: Module, mut c: Chan, first: bool, scale: f64) {
+    let every: bool = m.kind == .It && !m.old_effects
+    if first && !every { return }
+    let depth: f64 = scale * (if every { 0.5 } else { 1.0 }) * (if m.kind == .It && m.old_effects { -1.0 } else { 1.0 })
+    if m.lettered() { c.v.bend += s.wave(c.vib_wave, c.vib_pos) / 64.0 * c.vib_depth.to_f64() * depth }
+    else {
+        // The Amiga's way, in whole steps.
+        let h: f64 = std.f64.trunc(s.wave(c.vib_wave, c.vib_pos) * 255.0 / 64.0) * c.vib_depth.to_f64()
+        c.v.bend = if m.kind == .Mod { std.f64.trunc(h / 128.0) * 4.0 } else { std.f64.trunc(h / 32.0) }
+    }
+    c.vib_pos = (c.vib_pos + c.vib_speed) & 63
+}
+
+/// What a slide does on this tick, for S3M and IT, where one argument can mean four things.
+priv fn State.slide(s: State, m: Module, arg: u8, first: bool) -> i32 {
+    let up: i32 = (arg >> 4).to_i32()
+    let down: i32 = (arg & 15).to_i32()
+    if !m.lettered() { return if first { 0 } else if up > 0 { up } else { - down } }
+    if down == 15 && up > 0 { return if first { up } else { 0 } }
+    if up == 15 && down > 0 { return if first { - down } else { 0 } }
+    if first && !m.fast_slides && !(down == 15 || up == 15) { return 0 }
+    if down > 0 { return if m.kind == .It && up > 0 { 0 } else { - down } }
+    up
+}
+
+/// The effect column.
+priv fn State.effect(mut s: State, m: Module, ch: u64, mut c: Chan, first: bool) {
+    let arg: u8 = c.cell.arg
+    let tick: u64 = s.tick
+    if first && arg != 0 { c.last = arg }
+    let fx: u8 = c.cell.fx
+    if fx == NONE { return }
+    let shared: bool = m.kind == .S3m
+    if shared && arg == 0 && (fx == VOL_SLIDE || fx == PITCH_DOWN || fx == PITCH_UP || fx == TREMOR || fx == ARPEGGIO || fx == VIBRATO_VOL || fx == GLIDE_VOL || fx == RETRIG || fx == TREMOLO || fx == SPECIAL) { arg = c.last; c.cell.arg = arg }
+    match fx {
+        SPEED => if first { s.speed = arg.to_u64() },
+        TEMPO => {
+            let x: u8 = if m.kind == .It { if first { c.recall(TEMPO, arg) } else { c.memory[TEMPO.to_u64()] } } else { arg }
+            if x >= 32 { if first && (x > 32 || !shared) { if m.refreshes { s.speed = x.to_u64() } else if m.amiga { s.tempo_next = x.to_u64() } else { s.tempo = x.to_u64() } } }
+            else if m.kind == .It && !first {
+                let by: u64 = (x & 15).to_u64()
+                s.tempo = if x >= 16 { std.num.min(s.tempo + by, 255) } else { std.num.max(s.tempo - by, 32) }
+            }
+        },
+        JUMP => if first { s.jump = .Some(arg.to_u64()); if s.to_row.is_none() || !m.lettered() { s.to_row = .Some(0) } },
+        BREAK => if first { s.to_row = .Some(if arg < 64 || m.kind == .It { arg.to_u64() } else { 0 }) },
+        VOL_SLIDE => {
+            if first && m.kind != .Mod { c.cell.arg = c.recall(VOL_SLIDE, arg) }
+            c.louder(s.slide(m, c.cell.arg, first))
+        },
+        PITCH_DOWN | PITCH_UP => {
+            let way: f64 = if fx == PITCH_DOWN { 1.0 } else { -1.0 }
+            if first && m.kind != .Mod { c.cell.arg = c.recall(if m.kind == .It { PITCH_DOWN } else { fx }, arg) }
+            let x: u8 = c.cell.arg
+            if m.lettered() && x >= 0xe0 { if first { bend_to(m, mut c.v, c.v.period + way * (x & 15).to_f64() * (if x >= 0xf0 { 4.0 } else { 1.0 })) } }
+            else if !first { bend_to(m, mut c.v, c.v.period + way * x.to_f64() * 4.0) }
+        },
+        GLIDE | GLIDE_VOL => {
+            let slot: u8 = if m.kind == .It && m.linked { PITCH_DOWN } else { GLIDE }
+            if first && fx == GLIDE { let _ = c.recall(slot, arg) }
+            if !first { glide(m, mut c, c.memory[slot.to_u64()].to_f64() * 4.0) }
+            if c.stepped && c.v.on && c.v.sample > 0 {
+                // Heard as steps of a semitone, though the slide itself is smooth.
+                let base: f64 = period(m, MIDDLE, m.samples[c.v.sample - 1].rate)
+                let at: f64 = if m.linear { (base - c.v.period) / 64.0 } else { std.f64.log2(base / c.v.period) * 12.0 }
+                c.v.semis = std.f64.round(at) - at
+            }
+            if fx == GLIDE_VOL {
+                if first && m.kind != .Mod { c.cell.arg = c.recall(VOL_SLIDE, arg) }
+                c.louder(s.slide(m, c.cell.arg, first))
+            }
+        },
+        VIBRATO | FINE_VIBRATO | VIBRATO_VOL => {
+            if fx == VIBRATO_VOL {
+                if first && m.kind != .Mod { c.cell.arg = c.recall(VOL_SLIDE, arg) }
+                c.louder(s.slide(m, c.cell.arg, first))
+            }
+            else if first {
+                if (arg >> 4) != 0 { c.vib_speed = (arg >> 4).to_i32() }
+                if (arg & 15) != 0 { c.vib_depth = (arg & 15).to_i32() }
+            }
+            s.vibrato(m, mut c, first, if fx == FINE_VIBRATO { 2.0 } else { 8.0 })
+        },
+        TREMOLO => {
+            if first {
+                if (arg >> 4) != 0 { c.trem_speed = (arg >> 4).to_i32() }
+                if (arg & 15) != 0 { c.trem_depth = (arg & 15).to_i32() }
+            }
+            if !first || (m.kind == .It && !m.old_effects) {
+                c.v.swell = (s.wave(c.trem_wave, c.trem_pos) / 64.0 * c.trem_depth.to_f64() * (if m.kind == .It { 2.0 } else { 4.0 })).to_i32()
+                c.trem_pos = (c.trem_pos + c.trem_speed) & 63
+            }
+        },
+        PANBRELLO => {
+            if first {
+                if (arg >> 4) != 0 { c.pan_speed = (arg >> 4).to_i32() }
+                if (arg & 15) != 0 { c.pan_depth = (arg & 15).to_i32() }
+            }
+            c.v.sway = (s.wave(c.pan_wave, c.pan_pos / 4) / 64.0 * c.pan_depth.to_f64() * 8.0).to_i32()
+            c.pan_pos = (c.pan_pos + c.pan_speed) & 255
+        },
+        ARPEGGIO => {
+            let x: u8 = if first && m.lettered() { c.recall(ARPEGGIO, arg) } else if m.lettered() { c.memory[ARPEGGIO.to_u64()] } else { arg }
+            // FastTracker counts ticks down.
+            let k: u64 = if m.ft2 { if first { 0 } else { (s.speed - std.num.min(tick, s.speed)) % 3 } } else { tick % 3 }
+            let up: u8 = if k == 1 { x >> 4 } else if k == 2 { x & 15 } else { 0 }
+            if m.kind == .Mod && up > 0 && c.v.sample > 0 {
+                // ProTracker finds the pitch in its table and counts notes from there.
+                let rate: f64 = m.samples[c.v.sample - 1].rate
+                let n: u8 = 49
+                while n < 84 && period(m, n, rate) > c.v.period { n += 1 }
+                c.v.bend = period(m, n + up, rate) - c.v.period
+            }
+            else { c.v.semis = up.to_f64() }
+        },
+        TREMOR => {
+            let x: u8 = if first { c.recall(TREMOR, arg) } else { c.memory[TREMOR.to_u64()] }
+            if m.kind == .Xm {
+                // The top bit says whether it sounds now, and the rest counts down.
+                if first { return }
+                let left: u64 = c.tremor & 127
+                let on: bool = c.tremor >= 128
+                if left == 0 { on = !on; left = (if on { x >> 4 } else { x & 15 }).to_u64() + 1 }
+                c.tremor = (left - 1) | (if on { 128u64 } else { 0 })
+                c.v.mute = !on
+                return
+            }
+            let more: u64 = if m.kind == .It && !m.old_effects { 0 } else { 1 }
+            let on: u64 = std.num.max((x >> 4).to_u64() + more, 1)
+            let off: u64 = std.num.max((x & 15).to_u64() + more, 1)
+            c.v.mute = c.tremor % (on + off) >= on
+            c.tremor += 1
+        },
+        CHAN_VOL => if first && arg <= 64 { c.vol = arg.to_i32(); c.v.chan_vol = c.vol },
+        CHAN_SLIDE => {
+            let x: u8 = if first { c.recall(CHAN_SLIDE, arg) } else { c.memory[CHAN_SLIDE.to_u64()] }
+            c.vol = std.num.clamp(c.vol + s.slide(m, x, first), 0, 64)
+            c.v.chan_vol = c.vol
+        },
+        OFFSET => if first {
+            let x: u8 = c.recall(OFFSET, arg)
+            if c.cell.note > 0 && c.cell.note < FADE && c.v.on {
+                let to: u64 = c.high * 65536 + x.to_u64() * 256
+                let q: Sample = m.samples[c.v.sample - 1]
+                let (jump, end) = if c.v.held { (q.held.jump, q.held.end) } else { (q.wave.jump, q.wave.end) }
+                if to < (if jump > 0 { end - 2 * PAD } else { q.frames }) { c.v.pos = (to + PAD) << 32 }
+                else if m.kind == .Xm { c.v.on = false }
+                else if m.kind == .Mod || (m.kind == .It && m.old_effects) || shared { c.v.pos = (if jump > 0 { end - jump } else { end }) << 32 }
+            }
+        },
+        VOLUME => if first { c.set_volume(arg.to_i32()) },
+        PAN => if first {
+            if !shared { c.set_pan(arg.to_i32()) } else if arg <= 128 { c.set_pan(arg.to_i32() * 2) } else if arg == 0xa4 { c.surround() }
+        },
+        PAN_SLIDE => {
+            let x: u8 = if first { c.recall(PAN_SLIDE, arg) } else { c.memory[PAN_SLIDE.to_u64()] }
+            // Here the first half goes left in IT and S3M, and right in XM.
+            let by: i32 = s.slide(m, x, first)
+            if by != 0 { c.set_pan(std.num.clamp(c.pan + (if m.lettered() { - by * 4 } else { by }), 0, if m.kind == .Xm { 255 } else { 256 })) }
+        },
+        RETRIG => if m.kind == .Xm { s.xm_again(m, ch, mut c, first) } else {
+            let x: u8 = if first { c.recall(RETRIG, arg) } else { c.memory[RETRIG.to_u64()] }
+            let every: u64 = std.num.max((x & 15).to_u64(), 1)
+            if first && c.cell.note > 0 && c.cell.note < FADE { c.retrig = 0 }
+            c.retrig += 1
+            if c.retrig > every {
+                c.retrig = 1
+                s.again_from_start(m, mut c)
+                let v: i32 = c.v.vol
+                c.v.vol = struck_again(v, x >> 4)
+            }
+        },
+        MAIN_VOL => if first && arg.to_i32() <= m.main_full { s.main = arg.to_i32() },
+        MAIN_SLIDE => {
+            let x: u8 = if first { c.recall(MAIN_SLIDE, arg) } else { c.memory[MAIN_SLIDE.to_u64()] }
+            s.main = std.num.clamp(s.main + s.slide(m, x, first), 0, m.main_full)
+        },
+        FILTER => if first { run_macro(m, mut c, arg) },
+        KEY_OFF => if !first && tick == (arg & 31).to_u64() { release(m, mut c.v) },
+        ENV_POS => if first { c.v.at_volume = arg.to_i32(); c.v.at_panning = arg.to_i32() },
+        EXTRA_FINE => if first {
+            let x: f64 = c.recall(if (arg >> 4) == 1 { EXTRA_FINE } else { ENV_POS }, arg & 15).to_f64()
+            if (arg >> 4) == 1 { bend_to(m, mut c.v, c.v.period - x) } else if (arg >> 4) == 2 { bend_to(m, mut c.v, c.v.period + x) }
+        },
+        SPECIAL => {
+            let x: u8 = if m.kind != .It { arg } else if first { c.recall(SPECIAL, arg) } else { c.memory[SPECIAL.to_u64()] }
+            s.special(m, mut c, first, x)
+        },
+        EXTRA => s.extra_effect(m, mut c, first, arg),
+        _ => (),
+    }
+}
+
+/// Moves a channel out to the sides.
+priv fn Chan.surround(mut c: Chan) {
+    c.set_pan(128)
+    c.side = true
+    c.v.side = true
+}
+
+/// FastTracker's retriggering, which waits for the volume column before its first go.
+priv fn State.xm_again(mut s: State, m: Module, ch: u64, mut c: Chan, first: bool) {
+    if first {
+        if (c.cell.arg & 15) != 0 { c.memory[RETRIG.to_u64()] = (c.memory[RETRIG.to_u64()] & 0xf0) | (c.cell.arg & 15) }
+        if (c.cell.arg >> 4) != 0 { c.memory[RETRIG.to_u64()] = (c.memory[RETRIG.to_u64()] & 15) | (c.cell.arg & 0xf0) }
+        if c.cell.vol != 0 { return }
+    }
+    let x: u8 = c.memory[RETRIG.to_u64()]
+    c.retrig += 1
+    if c.retrig < (x & 15).to_u64() { return }
+    c.retrig = 0
+    c.set_volume(struck_again(c.v.vol, x >> 4))
+    if c.cell.vol == V_SET || c.cell.vol == V_PAN { s.column(m, mut c, true) }
+    s.xm_strike(m, ch, mut c, 0, false)
+}
+
+/// How each repeat of a note differs in volume.
+priv fn struck_again(v: i32, how: u8) -> i32 {
+    std.num.clamp(match how {
+        1 => v - 1, 2 => v - 2, 3 => v - 4, 4 => v - 8, 5 => v - 16, 6 => v * 2 / 3, 7 => v / 2,
+        9 => v + 1, 10 => v + 2, 11 => v + 4, 12 => v + 8, 13 => v + 16, 14 => v * 3 / 2, 15 => v * 2,
+        _ => v,
+    }, 0, 64)
+}
+
+/// Plays the sample again from its start.
+priv fn State.again_from_start(mut s: State, m: Module, mut c: Chan) {
+    if c.v.sample == 0 || m.samples[c.v.sample - 1].frames == 0 { return }
+    let old: Voice = c.v
+    s.hush(mut old)
+    c.v.on = true
+    c.v.pos = PAD << 32
+    c.v.left = 0.0
+    c.v.right = 0.0
+}
+
+/// Goes back to where this channel's loop starts, as often as it says.
+priv fn State.pattern_loop(mut s: State, m: Module, mut c: Chan, x: u8) {
+    if m.kind == .S3m {
+        // Scream Tracker has one loop for all channels.
+        if x == 0 { s.all_row = s.row; return }
+        if s.all_loops == 0 { s.all_loops = x } else { s.all_loops -= 1 }
+        if s.all_loops > 0 { s.loop_to = .Some(s.all_row) } else { s.all_row = s.row + 1; s.loop_to = .None }
+        return
+    }
+    if x == 0 { c.loop_row = s.row; return }
+    if c.loops == 0 { c.loops = x } else { c.loops -= 1 }
+    if c.loops > 0 {
+        s.loop_to = .Some(c.loop_row)
+        // FastTracker also starts the next pattern at that row.
+        if m.ft2 { s.stray = c.loop_row }
+    }
+    else if m.lettered() { c.loop_row = s.row + 1 }
+}
+
+/// The S effects.
+priv fn State.special(mut s: State, m: Module, mut c: Chan, first: bool, arg: u8) {
+    let x: u8 = arg & 15
+    match arg >> 4 {
+        1 => c.stepped = x != 0,
+        3 => c.vib_wave = x,
+        4 => c.trem_wave = x,
+        5 => c.pan_wave = x,
+        6 => if first { s.extra += x.to_u64() },
+        7 => if first {
+            match x {
+                0 | 1 | 2 => for i in 0..s.ghosts.len() {
+                    let v: Voice = s.ghosts[i]
+                    if v.owner != c.v.owner || v.dying { continue }
+                    if x == 0 { v.aim(0.0, 0.0); v.dying = true } else if x == 1 { release(m, mut v) } else { v.fading = true }
+                    s.ghosts[i] = v
+                },
+                3 | 4 | 5 | 6 => c.nna = x - 3,
+                _ => (),
+            }
+        },
+        8 => if first { c.set_pan((x * 17).to_i32()) },
+        9 => if first { if x == 1 { c.surround() } else if x == 0 { c.side = false; c.v.side = false } },
+        10 => if first && m.kind == .It { c.high = x.to_u64() },
+        11 => if first { s.pattern_loop(m, mut c, x) },
+        12 => if s.tick == std.num.max(x, 1).to_u64() { if m.kind == .It { s.hush(mut c.v) } else { c.v.vol = 0 } },
+        14 => if first && s.again == 0 { s.again = x.to_u64() },
+        15 => if first { c.macro = x.to_u64() },
+        _ => (),
+    }
+}
+
+/// The E effects.
+priv fn State.extra_effect(mut s: State, m: Module, mut c: Chan, first: bool, arg: u8) {
+    let x: u8 = arg & 15
+    let kind: u8 = arg >> 4
+    // FastTracker remembers these four separately, in slots nothing else uses.
+    if m.kind == .Xm && first && (kind == 1 || kind == 2 || kind == 10 || kind == 11) { x = c.recall(if kind == 1 { 0 } else if kind == 2 { FILTER } else if kind == 10 { PANBRELLO } else { SPECIAL }, x) }
+    match kind {
+        1 => if first { bend_to(m, mut c.v, c.v.period - x.to_f64() * 4.0) },
+        2 => if first { bend_to(m, mut c.v, c.v.period + x.to_f64() * 4.0) },
+        3 => c.stepped = x != 0,
+        4 => c.vib_wave = x,
+        5 => if first && m.kind == .Mod && c.cell.note > 0 && c.cell.note < FADE && c.v.on {
+            let fine: f64 = (x << 4).to_i8().to_f64() / 1536.0
+            c.v.period = period(m, c.v.key, 8363.0 * std.f64.exp2(fine))
+        },
+        6 => if first { s.pattern_loop(m, mut c, x) },
+        7 => c.trem_wave = x,
+        8 => if first { c.set_pan((x * 17).to_i32()) },
+        9 => if m.kind == .Xm { if x > 0 && !first && (s.speed - s.tick) % x.to_u64() == 0 { s.xm_strike(m, c.v.owner, mut c, 0, false); c.xm_restart(m) } }
+        else if x > 0 && s.tick > 0 && s.tick % x.to_u64() == 0 { s.again_from_start(m, mut c) },
+        10 => if first { c.louder(x.to_i32()) },
+        11 => if first { c.louder(- x.to_i32()) },
+        12 => if s.tick == x.to_u64() && s.repeat == 0 { c.set_volume(0) },
+        14 => if first { s.again = x.to_u64() },
+        _ => (),
+    }
+}
+
+/// A hexadecimal digit, or -1.
+priv fn hex(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { (b - '0').to_i32() } else if b >= 'A' && b <= 'F' { (b - 'A').to_i32() + 10 } else if b >= 'a' && b <= 'f' { (b - 'a').to_i32() + 10 } else { -1 }
+}
+
+/// Sets the filter, by way of the file's own little programs if it has them.
+priv fn run_macro(m: Module, mut c: Chan, arg: u8) {
+    if m.macros.is_empty() {
+        if arg < 128 { if c.macro == 0 { c.cutoff = arg.to_i32() } }
+        else if arg < 144 { c.resonance = (arg.to_i32() - 128) * 8 }
+    } else {
+        let t: str = m.macros[if arg < 128 { c.macro } else { arg.to_u64() - 112 }].clone()
+        let raw: Vec<u8> = []
+        for i in 0..t.len() { if t.byte(i) != ' ' { raw.push(t.byte(i)) } }
+        if raw.len() < 7 || !raw[0..5].eq(b"F0F00") { return }
+        let v: i32 = if raw[6] == 'z' { arg.to_i32() } else if raw.len() >= 8 { hex(raw[6]) * 16 + hex(raw[7]) } else { hex(raw[6]) }
+        if v < 0 || v > 127 { return }
+        if raw[5] == '0' { c.cutoff = v } else if raw[5] == '1' { c.resonance = v }
+    }
+    c.v.cutoff = c.cutoff
+    c.v.resonance = c.resonance
+}
+
+/// The height of an envelope at a tick.
+priv fn Envelope.value(e: Envelope, at: i32) -> f32 {
+    let n: u64 = e.points.len()
+    for i in 1..n {
+        let (x1, y1) = e.points[i]
+        if at < x1 {
+            let (x0, y0) = e.points[i - 1]
+            return y0.to_f32() + (y1 - y0).to_f32() * (at - x0).to_f32() / (x1 - x0).to_f32()
+        }
+    }
+    e.points[n - 1].1.to_f32()
+}
+
+/// Moves along an envelope by a tick. True once it has run out.
+priv fn Envelope.move_on(e: Envelope, xm: bool, released: bool, mut at: i32) -> bool {
+    let last: i32 = e.points[e.points.len() - 1].0
+    if xm {
+        if e.sustain && !released && at == e.hold_from { return false }
+        at += 1
+        if e.looped && at >= e.loop_to && !(released && e.sustain && e.hold_from == e.loop_to) { at = e.loop_from }
+    } else {
+        at += 1
+        if e.sustain && !released { if at > e.hold_to { at = e.hold_from } }
+        else if e.looped && at > e.loop_to { at = e.loop_from }
+    }
+    if at > last { at = last; return true }
+    false
+}
+
+/// Works out how high and how loud a voice is for this tick.
+priv fn State.shape(mut s: State, m: Module, mut v: Voice) {
+    if !v.on || v.sample == 0 { return }
+    let q: Sample = m.samples[v.sample - 1]
+    let xm: bool = m.kind == .Xm
+    let vol: f32 = std.num.clamp(v.vol + v.swell, 0, 64).to_f32() / 64.0 * q.gain.to_f32() / 64.0 * v.chan_vol.to_f32() / 64.0
+    vol *= s.main.to_f32() / m.main_full.to_f32() * m.level * v.vol_swing
+    if v.mute || (m.lettered() && (m.off >> v.owner & 1) != 0) { vol = 0.0 }
+    let pan: f32 = v.pan.to_f32()
+    let hz: f64 = 0.0
+    let p: f64 = v.period + v.bend
+    let open: f32 = 256.0
+    let up: f64 = v.semis / 12.0
+    if v.ins > 0 {
+        let i: Instrument = m.instruments[v.ins - 1]
+        vol *= i.gain.to_f32() / 128.0
+        if i.volume.on {
+            let h: f32 = i.volume.value(v.at_volume)
+            vol *= h / 64.0
+            if i.volume.move_on(xm, v.released, mut v.at_volume) && !xm {
+                v.fading = true
+                if i.volume.points[i.volume.points.len() - 1].1 == 0 { v.fade = 0 }
+            }
+        }
+        if i.panning.on {
+            let h: f32 = i.panning.value(v.at_panning) - (if xm { 32.0 } else { 0.0 })
+            pan += h * (128.0 - (pan - 128.0).abs()) / 32.0
+            let _ = i.panning.move_on(xm, v.released, mut v.at_panning)
+        }
+        if i.pitch.on {
+            let h: f32 = i.pitch.value(v.at_pitch)
+            if i.filters { open = h * 8.0 } else { up += h.to_f64() / 24.0 }
+            let _ = i.pitch.move_on(false, v.released, mut v.at_pitch)
+        }
+        if xm && v.fading { v.fade = std.num.max(v.fade - v.fade_by, 0) }
+        vol *= v.fade.to_f32() / 65536.0
+        if !xm && v.fading { v.fade = std.num.max(v.fade - i.fade * 64, 0) }
+        if v.fade == 0 && !xm && v.fading { v.aim(0.0, 0.0); v.dying = v.ramp > 0 && v.step > 0; if !v.dying { v.on = false }; return }
+    }
+    else if v.fading && m.kind == .It { v.on = false; return }
+    if xm && q.vib_depth > 0 {
+        let full: i32 = q.vib_depth.to_i32() * 256
+        if q.vib_rate == 0 { v.vib_depth = full } else if !v.released { v.vib_depth = std.num.min(v.vib_depth + full / q.vib_rate.to_i32(), full) }
+        v.vib_pos = (v.vib_pos + q.vib_speed.to_i32()) & 255
+        let h: f64 = match q.vib_type & 3 {
+            0 => - std.f64.sin(v.vib_pos.to_f64() * std.f64.PI / 128.0) * 64.0,
+            1 => if v.vib_pos > 127 { 64.0 } else { -64.0 },
+            2 => ((v.vib_pos / 2 + 64) & 127).to_f64() - 64.0,
+            _ => ((64 - v.vib_pos / 2) & 127).to_f64() - 64.0,
+        }
+        let by: f64 = h * v.vib_depth.to_f64() / 16384.0
+        // Only FastTracker rounds this down.
+        p += if m.ft2 { std.f64.floor(by) } else { by }
+    }
+    else if q.vib_depth > 0 && q.vib_speed > 0 {
+        let full: i32 = q.vib_depth.to_i32() * 256
+        v.vib_depth = std.num.min(v.vib_depth + q.vib_rate.to_i32(), full)
+        p -= s.wave(q.vib_type & 3, v.vib_pos / 4) / 64.0 * v.vib_depth.to_f64() / 256.0
+        v.vib_pos = (v.vib_pos + q.vib_speed.to_i32()) & 255
+    }
+    hz = hertz(m, p) * std.f64.exp2(up)
+    v.step = std.num.clamp(hz / RATE.to_f64() * 4294967296.0, 1.0, 1.0e12).to_u64()
+    pan = std.num.clamp(pan + v.sway.to_f32(), 0.0, 256.0)
+    let cutoff: f32 = v.cutoff.to_f32()
+    if m.kind == .It && (v.cutoff < 127 || v.resonance > 0 || open < 256.0) {
+        let f: f64 = 110.0 * std.f64.exp2(0.25 + (cutoff * (open + 256.0)).to_f64() / (24.0 * 512.0))
+        let r: f64 = RATE.to_f64() / (2.0 * std.f64.PI * std.num.min(f, 20000.0))
+        let damp: f64 = std.f64.pow(10.0, - v.resonance.to_f64() * 24.0 / 128.0 / 20.0)
+        let d: f64 = damp * r + damp - 1.0
+        let e: f64 = r * r
+        v.filter = true
+        v.gain = (1.0 / (1.0 + d + e)).to_f32()
+        v.back_1 = ((d + e + e) / (1.0 + d + e)).to_f32()
+        v.back_2 = (- e / (1.0 + d + e)).to_f32()
+    }
+    else { v.filter = false }
+    let r: f32 = pan / 256.0
+    let l: f32 = 1.0 - r
+    if m.ft2 { r = std.f32.sqrt(r); l = std.f32.sqrt(l) }
+    if v.side { l = 0.5; r = -0.5 }
+    l *= vol
+    r *= vol
+    if v.pos == PAD << 32 && v.left == 0.0 && v.right == 0.0 { v.jump_to(l, r) } else { v.aim(l, r) }
+}

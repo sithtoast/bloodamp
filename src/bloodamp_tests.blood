@@ -1,0 +1,96 @@
+namespace bloodamp
+
+test "arrow keys, letters and unknown keys" {
+    let keys: Vec<bloodamp.screen.Key> = bloodamp.screen.decode(b"\x1b[C\x1b[1;5D x\x1b[15~q")
+    assert keys.len() == 4
+    assert keys[0] == .Forward && keys[1] == .Back && keys[2] == .Pause && keys[3] == .Quit
+}
+
+test "times read like a clock" {
+    assert bloodamp.screen.clock(65) == "1:05"
+    assert bloodamp.screen.clock(3600 + 120 + 9) == "1:02:09"
+}
+
+test "file names are matched whatever their capitals" {
+    assert has_ending("Song.FLAC", [".wav", ".flac"])
+    assert !has_ending(".mp3", [".mp3"])
+    assert !has_ending("song.ogg", [".wav", ".flac", ".mp3"])
+}
+
+test "titles can't steer the terminal" { assert bloodamp.tags.clean("a\x1b[2Jb\nc ") == "a[2Jbc" }
+
+test "bits past the end read as zeros" {
+    let at: u64 = 4
+    assert bloodamp.bits.read(b"\x0f\xf0", mut at, 8) == 0xff
+    assert bloodamp.bits.read(b"\x0f\xf0", mut at, 32) == 0
+    at = 0
+    assert bloodamp.bits.read_signed(b"\x80", mut at, 4) == -8
+}
+
+test "a small WAV file decodes, and can be moved about in" {
+    let file: [u8; 52] = b"RIFF\x2c\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00\x40\x00\x80\x00\xc0"
+    let w: bloodamp.wav.Decoder = bloodamp.wav.open(file)?
+    let out: Vec<f32> = []
+    assert w.next(file, mut out) == 4 && w.next(file, mut out) == 0
+    assert out[0] == 0.0 && out[1] == 0.5 && out[2] == -1.0 && out[3] == -0.5
+    w.seek(3)
+    out.clear()
+    assert w.next(file, mut out) == 1 && out[0] == -0.5
+}
+
+test "what isn't music is refused" {
+    let refused: bool = try { let _ = bloodamp.song.open("x", b"just some words, not a song at all")?; false } catch { bloodamp.pcm.Error { .. } => true }
+    assert refused
+}
+
+test "bits of a Vorbis packet come lowest first" {
+    let at: u64 = 0
+    assert bloodamp.vorbis.read(b"\xa5\x01\x00\x00\x00\x00\x00\x00\x00", mut at, 4) == 5
+    assert bloodamp.vorbis.read(b"\xa5\x01\x00\x00\x00\x00\x00\x00\x00", mut at, 5) == 26
+    assert at == 9
+}
+
+/// A MOD file with one pattern, which plays one looped square wave.
+priv fn tiny_mod() -> Vec<u8> {
+    let d: Vec<u8> = []
+    for _ in 0..1084 + 1024 + 64u64 { d.push(0) }
+    // One sample of 32 words at full volume, looped whole.
+    d[43] = 32
+    d[45] = 64
+    d[49] = 32
+    d[950] = 1
+    d[1080] = 'M'
+    d[1081] = '.'
+    d[1082] = 'K'
+    d[1083] = '.'
+    // Its middle C, on the first row of the first channel.
+    d[1084] = 1
+    d[1085] = 0xac
+    d[1086] = 0x10
+    for i in 0..64u64 { d[1084 + 1024 + i] = if i < 32 { 100 } else { 156 } }
+    d
+}
+
+test "a small MOD plays for as long as its rows say" {
+    let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod())?
+    // 64 rows of 6 ticks, each a fiftieth of a second.
+    assert s.info.frames == 64 * 6 * 960
+    let all: Vec<f32> = []
+    while s.next(mut all) > 0 {}
+    assert all.len() == 64 * 6 * 960 * 2
+    let top: f32 = 0.0
+    for x in all { top = std.num.max(top, x.abs()) }
+    assert top > 0.05 && top < 1.0
+    s.seek(200_000)
+    let rest: Vec<f32> = []
+    while s.next(mut rest) > 0 {}
+    assert rest.len() == all.len() - 400_000
+    assert (rest[1000] - all[401_000]).abs() < 0.001
+}
+
+test "a MOD that's cut off plays what there is" {
+    let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod()[0..1100].to_vec())?
+    let all: Vec<f32> = []
+    while s.next(mut all) > 0 {}
+    assert all.len() == 64 * 6 * 960 * 2
+}

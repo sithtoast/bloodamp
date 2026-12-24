@@ -1,0 +1,333 @@
+/// One packet of Vorbis: from its bits to frequencies, and from those to sound.
+namespace bloodamp.vorbis
+
+/// 256 steps of a little over half a decibel, up to 1.
+pub fn levels() -> Vec<f32> {
+    let t: Vec<f32> = []
+    for i in 0..256 { t.push(std.f64.pow(10.0, (i.to_f64() - 255.0) * 0.546875 / 20.0).to_f32()) }
+    t
+}
+
+/// What turning frequencies into a block of `size` needs, worked out once.
+pub struct Turn {
+    pub size: u64,
+    priv twist: Vec<f32>,
+    priv roots: Vec<f32>,
+    priv swap: Vec<u32>,
+    priv z: Vec<f32>,
+    pub window: Vec<f32>,
+}
+
+pub fn slopes(n: u64) -> Vec<f32> {
+    let w: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let s: f64 = std.f64.sin((i.to_f64() + 0.5) / n.to_f64() * std.f64.PI / 2.0)
+        w.push(std.f64.sin(std.f64.PI / 2.0 * s * s).to_f32())
+    }
+    w
+}
+
+pub fn turn(size: u64) -> Turn {
+    let quarter: u64 = size / 4
+    let t: Turn = Turn { size, twist: [], roots: [], swap: [], z: std.Vec.filled(quarter * 2, 0.0f32), window: slopes(size / 2) }
+    if size == 0 { return t }
+    let bits: u64 = width(quarter - 1)
+    for i in 0..quarter {
+        let (s, c) = std.f64.sin_cos(2.0 * std.f64.PI * (i.to_f64() + 0.125) / size.to_f64())
+        t.twist.push(c.to_f32())
+        t.twist.push(s.to_f32())
+        t.swap.push((i.reverse_bits() >> (64 - bits)).to_u32())
+    }
+    for i in 0..quarter / 2 {
+        let (s, c) = std.f64.sin_cos(2.0 * std.f64.PI * i.to_f64() / quarter.to_f64())
+        t.roots.push(c.to_f32())
+        t.roots.push(s.to_f32())
+    }
+    t
+}
+
+/// The inverse MDCT: half a block of frequencies becomes a whole block of sound.
+@overflow(wrap)
+pub fn inverse(mut t: Turn, x: [f32], mut out: [f32]) {
+    let half: u64 = t.size / 2
+    let quarter: u64 = t.size / 4
+    for k in 0..quarter {
+        let a: f32 = x[half - 1 - 2 * k]
+        let b: f32 = x[2 * k]
+        let c: f32 = t.twist[2 * k]
+        let s: f32 = t.twist[2 * k + 1]
+        let j: u64 = t.swap[k].to_u64() * 2
+        t.z[j] = a * c - b * s
+        t.z[j + 1] = a * s + b * c
+    }
+    fourier(t.roots, mut t.z, quarter)
+    let y: [f32] = t.z
+    for k in 0..quarter {
+        let re: f32 = y[2 * k]
+        let im: f32 = y[2 * k + 1]
+        let c: f32 = t.twist[2 * k]
+        let s: f32 = t.twist[2 * k + 1]
+        out[quarter + 2 * k] = re * c - im * s
+        out[quarter + half - 1 - 2 * k] = - (im * c + re * s)
+    }
+    // The rest is the middle again, mirrored.
+    for k in 0..quarter {
+        out[k] = - out[half - 1 - k]
+        out[t.size - 1 - k] = out[half + k]
+    }
+}
+
+/// A fast Fourier transform of `n` complex numbers, already in bit-reversed order.
+@overflow(wrap)
+priv fn fourier(roots: [f32], mut z: [f32], n: u64) {
+    // The first two rounds only turn by quarters.
+    for q in 0..n / 4 {
+        let v: [f32] = z[q * 8..q * 8 + 8]
+        let (ar, ai, br, bi) = (v[0] + v[2], v[1] + v[3], v[0] - v[2], v[1] - v[3])
+        let (cr, ci, dr, di) = (v[4] + v[6], v[5] + v[7], v[4] - v[6], v[5] - v[7])
+        let w: [f32; 8] = [ar + cr, ai + ci, br - di, bi + dr, ar - cr, ai - ci, br + di, bi - dr]
+        let _ = std.slice.copy_from(mut z[q * 8..q * 8 + 8], w)
+    }
+    let len: u64 = 4
+    while len < n {
+        let step: u64 = n / (2 * len)
+        for g in 0..step {
+            let base: u64 = g * 4 * len
+            for k in 0..len {
+                let c: f32 = roots[2 * k * step]
+                let s: f32 = roots[2 * k * step + 1]
+                let i: u64 = base + 2 * k
+                let j: u64 = i + 2 * len
+                let re: f32 = z[j] * c - z[j + 1] * s
+                let im: f32 = z[j] * s + z[j + 1] * c
+                let ur: f32 = z[i]
+                let ui: f32 = z[i + 1]
+                z[i] = ur + re
+                z[i + 1] = ui + im
+                z[j] = ur - re
+                z[j + 1] = ui - im
+            }
+        }
+        len *= 2
+    }
+}
+
+/// Decodes a packet that has already been found to be sound: `size` / 2 frequencies a channel.
+pub fn decode(s: Setup, d: [u8], size: u64, levels: [f32], mut curves: [f32], mut lines: [f32], mut classes: Vec<u8>) {
+    let half: u64 = size / 2
+    let at: u64 = 1
+    let mode: (bool, u64) = s.modes[read(d, mut at, width(s.modes.len() - 1))]
+    // Two bits describe the neighbours, which we know already.
+    if mode.0 { at += 2 }
+    let map: Mapping = s.mappings[mode.1]
+    let heard: [bool; 8] = [false; 8]
+    for c in 0..s.channels {
+        heard[c] = floor(s, s.floors[map.floors[map.mux[c]]], d, mut at, levels, mut curves[c * half..(c + 1) * half])
+    }
+    let shown: [bool; 8] = heard
+    for (a, b) in map.pairs { if heard[a] || heard[b] { heard[a] = true; heard[b] = true } }
+    std.slice.fill(mut lines[0..s.channels * half], 0.0f32)
+    for m in 0..map.residues.len() {
+        let list: [u64; 8] = [0; 8]
+        let n: u64 = 0
+        let any: bool = false
+        for c in 0..s.channels { if map.mux[c] == m { list[n] = c; n += 1; if heard[c] { any = true } } }
+        let r: Residue = s.residues[map.residues[m]]
+        if !any { continue }
+        if r.kind == 2 { residue(s, r, d, mut at, list, n, 1, heard, half, mut lines, mut classes) }
+        else { residue(s, r, d, mut at, list, 1, n, heard, half, mut lines, mut classes) }
+    }
+    for i in 0..map.pairs.len() {
+        let (a, b) = map.pairs[map.pairs.len() - 1 - i]
+        for k in 0..half {
+            let m: f32 = lines[a * half + k]
+            let g: f32 = lines[b * half + k]
+            let (x, y) = if m > 0.0 { if g > 0.0 { (m, m - g) } else { (m + g, m) } } else if g > 0.0 { (m, m + g) } else { (m - g, m) }
+            lines[a * half + k] = x
+            lines[b * half + k] = y
+        }
+    }
+    for c in 0..s.channels {
+        if !shown[c] { std.slice.fill(mut lines[c * half..(c + 1) * half], 0.0f32); continue }
+        for k in c * half..(c + 1) * half { lines[k] *= curves[k] }
+    }
+}
+
+/// Where a line between two points is at `x`, in whole numbers.
+priv fn along(x0: i64, y0: i64, x1: i64, y1: i64, x: i64) -> i64 {
+    let rise: i64 = y1 - y0
+    let off: i64 = rise.abs() * (x - x0) / (x1 - x0)
+    if rise < 0 { y0 - off } else { y0 + off }
+}
+
+/// Decodes one channel's curve. False if the channel is silent.
+priv fn floor(s: Setup, f: Floor, d: [u8], mut at: u64, levels: [f32], mut out: [f32]) -> bool {
+    if read(d, mut at, 1) == 0 || at > d.len() * 8 { return false }
+    let range: i64 = [256i64, 128, 86, 64][f.step - 1]
+    let y: [i64; 65] = [0; 65]
+    let bits: u64 = width((range - 1).to_u64())
+    y[0] = read(d, mut at, bits).to_i64()
+    y[1] = read(d, mut at, bits).to_i64()
+    let n: u64 = 2
+    for c in f.parts {
+        let sub: u64 = f.sub[c]
+        let pick: u64 = 0
+        if sub > 0 {
+            let e: i64 = s.books[f.master[c]].next(d, mut at)
+            if e < 0 { return false }
+            pick = e.to_u64()
+        }
+        for _ in 0..f.dims[c] {
+            let b: i32 = f.books[c * 8 + (pick & ((1u64 << sub) - 1))]
+            pick = pick >> sub
+            if b >= 0 {
+                y[n] = s.books[b.to_u64()].next(d, mut at)
+                if y[n] < 0 { return false }
+            }
+            n += 1
+        }
+    }
+    if at > d.len() * 8 { return false }
+    // Each point is stored as how far it is from the line through its neighbours.
+    let used: [bool; 65] = [false; 65]
+    used[0] = true
+    used[1] = true
+    for i in 2..n {
+        let lo: u64 = f.low[i]
+        let hi: u64 = f.high[i]
+        let guess: i64 = along(f.x[lo].to_i64(), y[lo], f.x[hi].to_i64(), y[hi], f.x[i].to_i64())
+        let v: i64 = y[i]
+        y[i] = guess
+        if v == 0 { continue }
+        used[lo] = true
+        used[hi] = true
+        used[i] = true
+        let above: i64 = range - guess
+        let room: i64 = 2 * std.num.min(above, guess)
+        let to: i64 = if v >= room { if above > guess { v } else { range - 1 - v } }
+            else if (v & 1) != 0 { guess - (v + 1) / 2 }
+            else { guess + v / 2 }
+        y[i] = to & 0x7fff
+    }
+    let step: i64 = f.step.to_i64()
+    let x0: u64 = 0
+    let y0: i64 = y[0] * step
+    for i in f.order[1..] {
+        if !used[i] { continue }
+        let x1: u64 = f.x[i]
+        let y1: i64 = y[i] * step
+        line(x0, y0, x1, y1, levels, mut out)
+        x0 = x1
+        y0 = y1
+    }
+    if x0 < out.len() { std.slice.fill(mut out[x0..], levels[std.num.clamp(y0, 0, 255).to_u64()]) }
+    true
+}
+
+/// Draws a line without rounding, the way every Vorbis decoder must.
+@overflow(wrap)
+priv fn line(x0: u64, y0: i64, x1: u64, y1: i64, levels: [f32], mut out: [f32]) {
+    let dx: i64 = (x1 - x0).to_i64()
+    let dy: i64 = y1 - y0
+    let whole: i64 = dy / dx
+    let part: i64 = dy.abs() - (whole * dx).abs()
+    let way: i64 = if dy < 0 { -1 } else { 1 }
+    let y: i64 = y0
+    let owed: i64 = 0
+    for x in x0..std.num.min(x1, out.len()) {
+        out[x] = levels[std.num.clamp(y, 0, 255).to_u64()]
+        y += whole
+        owed += part
+        if owed >= dx { owed -= dx; y += way }
+    }
+}
+
+/// Adds the detail of `rows` vectors, each made of `mixed` channels taken in turn.
+@overflow(wrap)
+priv fn residue(s: Setup, r: Residue, d: [u8], mut at: u64, list: [u64; 8], mixed: u64, rows: u64, heard: [bool; 8], half: u64, mut lines: [f32], mut classes: Vec<u8>) {
+    let long: u64 = half * mixed
+    let begin: u64 = std.num.min(r.begin, long)
+    let end: u64 = std.num.min(r.end, long)
+    if end <= begin { return }
+    let parts: u64 = (end - begin) / r.size
+    let words: Book = s.books[r.class_book]
+    while classes.len() < rows * (parts + words.dims) { classes.push(0) }
+    let stride: u64 = parts + words.dims
+    for pass in 0..8u64 {
+        let p: u64 = 0
+        while p < parts {
+            if pass == 0 {
+                for row in 0..rows {
+                    if mixed == 1 && !heard[list[row]] { continue }
+                    let e: i64 = words.next(d, mut at)
+                    if e < 0 { return }
+                    let rest: u64 = e.to_u64()
+                    for k in 0..words.dims {
+                        classes[row * stride + p + words.dims - 1 - k] = (rest % r.classes).to_u8()
+                        rest /= r.classes
+                    }
+                }
+            }
+            for _ in 0..words.dims {
+                if p >= parts { break }
+                for row in 0..rows {
+                    if mixed == 1 && !heard[list[row]] { continue }
+                    let b: i32 = r.books[classes[row * stride + p].to_u64() * 8 + pass]
+                    if b < 0 { continue }
+                    let book: Book = s.books[b.to_u64()]
+                    let from: u64 = begin + p * r.size
+                    let good: bool = if mixed > 1 { mix(book, d, mut at, list, mixed, from, r.size, half, mut lines) }
+                        else { let c: u64 = list[row]; add(book, r.kind == 0, d, mut at, mut lines[c * half + from..c * half + from + r.size]) }
+                    if !good { return }
+                }
+                p += 1
+            }
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn add(b: Book, spread: bool, d: [u8], mut at: u64, mut out: [f32]) -> bool {
+    let n: u64 = out.len()
+    if spread {
+        let step: u64 = n / b.dims
+        for i in 0..step {
+            let e: i64 = b.next(d, mut at)
+            if e < 0 { return false }
+            let v: [f32] = b.values[e.to_u64() * b.dims..(e.to_u64() + 1) * b.dims]
+            for k in 0..v.len() { out[i + k * step] += v[k] }
+        }
+        return true
+    }
+    let i: u64 = 0
+    while i < n {
+        let e: i64 = b.next(d, mut at)
+        if e < 0 { return false }
+        let v: [f32] = b.values[e.to_u64() * b.dims..(e.to_u64() + 1) * b.dims]
+        for k in 0..std.num.min(v.len(), n - i) { out[i + k] += v[k] }
+        i += v.len()
+    }
+    true
+}
+
+@inline
+@overflow(wrap)
+priv fn mix(b: Book, d: [u8], mut at: u64, list: [u64; 8], channels: u64, from: u64, count: u64, half: u64, mut lines: [f32]) -> bool {
+    let i: u64 = from / channels
+    let c: u64 = from % channels
+    let left: u64 = count
+    while left > 0 {
+        let e: i64 = b.next(d, mut at)
+        if e < 0 { return false }
+        let v: [f32] = b.values[e.to_u64() * b.dims..(e.to_u64() + 1) * b.dims]
+        let n: u64 = std.num.min(v.len(), left)
+        for k in 0..n {
+            lines[list[c] * half + i] += v[k]
+            c += 1
+            if c == channels { c = 0; i += 1 }
+        }
+        left -= n
+    }
+    true
+}

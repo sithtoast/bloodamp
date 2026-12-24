@@ -1,0 +1,256 @@
+/// Tracker music: MOD, S3M, XM and IT. These hold short samples and the score that plays them.
+///
+/// The four formats are loaded into one shape, and one player handles them all. Where the old
+/// trackers disagreed about what an effect does, the player asks which kind of file it is.
+namespace bloodamp.tracker
+
+pub const RATE: u32 = 48000
+
+@derive(Copy, Eq)
+pub enum Kind { Mod, S3m, Xm, It }
+
+/// Notes run from 1, and 61 plays a sample at its own rate.
+pub const MIDDLE: u8 = 61
+pub const FADE: u8 = 253
+pub const CUT: u8 = 254
+pub const OFF: u8 = 255
+
+/// Effects, by what they do rather than by their letter.
+pub const NONE: u8 = 0
+pub const SPEED: u8 = 1
+pub const JUMP: u8 = 2
+pub const BREAK: u8 = 3
+pub const VOL_SLIDE: u8 = 4
+pub const PITCH_DOWN: u8 = 5
+pub const PITCH_UP: u8 = 6
+pub const GLIDE: u8 = 7
+pub const VIBRATO: u8 = 8
+pub const TREMOR: u8 = 9
+pub const ARPEGGIO: u8 = 10
+pub const VIBRATO_VOL: u8 = 11
+pub const GLIDE_VOL: u8 = 12
+pub const CHAN_VOL: u8 = 13
+pub const CHAN_SLIDE: u8 = 14
+pub const OFFSET: u8 = 15
+pub const PAN_SLIDE: u8 = 16
+pub const RETRIG: u8 = 17
+pub const TREMOLO: u8 = 18
+/// The S effects of S3M and IT.
+pub const SPECIAL: u8 = 19
+pub const TEMPO: u8 = 20
+pub const FINE_VIBRATO: u8 = 21
+pub const MAIN_VOL: u8 = 22
+pub const MAIN_SLIDE: u8 = 23
+pub const PAN: u8 = 24
+pub const PANBRELLO: u8 = 25
+pub const FILTER: u8 = 26
+pub const VOLUME: u8 = 27
+/// The E effects of MOD and XM.
+pub const EXTRA: u8 = 28
+pub const KEY_OFF: u8 = 29
+pub const ENV_POS: u8 = 30
+pub const EXTRA_FINE: u8 = 31
+
+/// What the volume column does.
+pub const V_SET: u8 = 1
+pub const V_DOWN: u8 = 2
+pub const V_UP: u8 = 3
+pub const V_FINE_DOWN: u8 = 4
+pub const V_FINE_UP: u8 = 5
+pub const V_VIB_SPEED: u8 = 6
+pub const V_VIBRATO: u8 = 7
+pub const V_PAN: u8 = 8
+pub const V_PAN_LEFT: u8 = 9
+pub const V_PAN_RIGHT: u8 = 10
+pub const V_GLIDE: u8 = 11
+pub const V_PITCH_DOWN: u8 = 12
+pub const V_PITCH_UP: u8 = 13
+
+/// What one channel does in one row.
+@derive(Copy)
+pub struct Cell {
+    pub note: u8 = 0,
+    pub ins: u8 = 0,
+    pub vol: u8 = 0,
+    pub vol_arg: u8 = 0,
+    pub fx: u8 = 0,
+    pub arg: u8 = 0,
+}
+
+pub struct Pattern { pub rows: u64, pub cells: Vec<Cell> }
+
+/// Room for the interpolation around the ends of a sample.
+pub const PAD: u64 = 4
+
+/// A sample's sound laid out so that playing never has to look back: loops that run both ways are
+/// written out forwards, short ones are repeated, and what follows the end is there too.
+pub struct Wave {
+    pub left: Vec<f32> = [],
+    /// Empty if it's the same as the left.
+    pub right: Vec<f32> = [],
+    /// How far to jump back at `end`, or 0 if it doesn't loop.
+    pub jump: u64 = 0,
+    pub end: u64 = 0,
+}
+
+@derive(Copy)
+pub struct Loop { pub on: bool = false, pub both: bool = false, pub late: bool = false, pub from: u64 = 0, pub to: u64 = 0 }
+
+pub struct Sample {
+    pub wave: Wave = Wave {},
+    /// How it plays until the key is let go, for IT samples with a sustain loop.
+    pub holds: bool = false,
+    pub held: Wave = Wave {},
+    pub held_loop: Loop = Loop {},
+    pub frames: u64 = 0,
+    pub vol: i32 = 64,
+    pub gain: i32 = 64,
+    /// 0 to 256, or -1 to leave the channel's alone.
+    pub pan: i32 = -1,
+    /// The rate it plays at for the middle note.
+    pub rate: f64 = 8363.0,
+    /// FastTracker's own words for that, in semitones.
+    pub lift: i32 = 0,
+    pub vib_type: u8 = 0,
+    pub vib_speed: u8 = 0,
+    pub vib_depth: u8 = 0,
+    pub vib_rate: u8 = 0,
+}
+
+pub struct Envelope {
+    pub on: bool = false,
+    pub looped: bool = false,
+    pub sustain: bool = false,
+    pub carry: bool = false,
+    pub points: Vec<(i32, i32)> = [],
+    /// In ticks.
+    pub loop_from: i32 = 0,
+    pub loop_to: i32 = 0,
+    pub hold_from: i32 = 0,
+    pub hold_to: i32 = 0,
+}
+
+pub struct Instrument {
+    /// For every note, the note to play and the sample, counted from 1.
+    pub notes: Vec<u8> = [],
+    pub samples: Vec<u8> = [],
+    pub volume: Envelope = Envelope {},
+    pub panning: Envelope = Envelope {},
+    pub pitch: Envelope = Envelope {},
+    /// The pitch envelope moves the filter instead.
+    pub filters: bool = false,
+    pub fade: i32 = 0,
+    pub gain: i32 = 128,
+    pub pan: i32 = -1,
+    pub pan_spread: i32 = 0,
+    pub pan_middle: i32 = 0,
+    /// What happens to a note still sounding when the next one starts.
+    pub new_note: u8 = 0,
+    pub same_check: u8 = 0,
+    pub same_action: u8 = 0,
+    pub vol_swing: i32 = 0,
+    pub pan_swing: i32 = 0,
+    pub cutoff: i32 = -1,
+    pub resonance: i32 = -1,
+}
+
+pub struct Module {
+    pub kind: Kind,
+    pub label: str,
+    pub title: str = "",
+    pub channels: u64 = 0,
+    pub orders: Vec<u8> = [],
+    pub restart: u64 = 0,
+    pub patterns: Vec<Pattern> = [],
+    /// Empty if cells name samples directly.
+    pub instruments: Vec<Instrument> = [],
+    pub samples: Vec<Sample> = [],
+    pub speed: u64 = 6,
+    pub tempo: u64 = 125,
+    /// The song's volume as a share of `main_full`, and the level of the mix.
+    pub main: i32 = 64,
+    pub main_full: i32 = 64,
+    pub level: f32 = 1.0,
+    pub pans: Vec<i32> = [],
+    pub vols: Vec<i32> = [],
+    /// Channels that are switched off, and those that play to the sides, a bit for each.
+    pub off: u64 = 0,
+    pub sides: u64 = 0,
+    /// Pitch slides move evenly in notes rather than in the Amiga's periods.
+    pub linear: bool = false,
+    pub old_effects: bool = false,
+    pub linked: bool = false,
+    pub fast_slides: bool = false,
+    /// Made by FastTracker itself, which keeps a sound's loudness as it moves aside, where the others
+    /// keep its height, and plays arpeggios backwards.
+    pub ft2: bool = false,
+    pub amiga_limits: bool = false,
+    /// Made by ProTracker, as far as can be told, and whether it only ever counted screen refreshes.
+    pub amiga: bool = false,
+    pub refreshes: bool = false,
+    /// The filter effect's own little programs: sixteen for Z00 to Z7F, and one each for the rest.
+    pub macros: Vec<str> = [],
+}
+
+/// Lays out one side of a sample.
+priv fn lay(raw: [f32], l: Loop) -> (Vec<f32>, u64, u64) {
+    let out: Vec<f32> = Vec.with_capacity(raw.len() + 16)
+    for _ in 0..PAD { out.push(if raw.is_empty() { 0.0 } else { raw[0] }) }
+    if !l.on {
+        for x in raw { out.push(x) }
+        let end: u64 = out.len()
+        for _ in 0..12 { out.push(0.0) }
+        return (out, 0, end)
+    }
+    for x in raw[0..l.to] { out.push(x) }
+    if l.both {
+        // Both play the last sample twice when turning, and not the first. FastTracker is a step slower.
+        if l.late { out.push(raw[l.to - 1]) }
+        for i in 0..l.to - l.from - 1 { out.push(raw[l.to - 1 - i]) }
+    }
+    let from: u64 = PAD + l.from
+    let turn: u64 = out.len() - from
+    let jump: u64 = turn
+    while jump < 16 { for i in 0..turn { out.push(out[from + i]) }; jump += turn }
+    let end: u64 = from + jump
+    for i in 0..12u64 { out.push(out[from + i]) }
+    // Turning back a little late means the sound before the join is there to look at.
+    (out, jump, end + PAD)
+}
+
+pub fn wave(left: [f32], right: [f32], l: Loop) -> Wave {
+    let (a, jump, end) = lay(left, l)
+    let b: Vec<f32> = if right.is_empty() { [] } else { lay(right, l).0 }
+    Wave { left: a, right: b, jump, end }
+}
+
+/// A loop as a file gives it, if it makes sense.
+pub fn looped(on: bool, both: bool, from: u64, to: u64, frames: u64) -> Loop {
+    let end: u64 = std.num.min(to, frames)
+    Loop { on: on && from < end, both, from, to: end }
+}
+
+/// The most sound to unpack from one file, in samples.
+pub const MOST: u64 = 100_000_000
+
+/// Text as old programs wrote it.
+pub fn text(d: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in d { if b == 0 { break }; let _ = out.push_scalar(if b >= 32 && b < 127 { b.to_u32() } else { 32 }) }
+    (out.to_str() ?? "").trim()
+}
+
+pub fn u16_at(d: [u8], at: u64) -> u64 { std.bytes.load_u16_le(d, at).to_u64() }
+pub fn u32_at(d: [u8], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() }
+
+pub fn cut_off() -> bloodamp.pcm.Error { bloodamp.pcm.Error { why: "it's cut off too early to play" } }
+
+/// Reads tracker music, or answers nothing if this isn't any.
+pub fn load(d: [u8]) -> Option<Module> fails { bloodamp.pcm.Error } {
+    if d.len() >= 80 && d[0..17].eq(b"Extended Module: ") { return .Some(load_xm(d)?) }
+    if d.len() >= 192 && d[0..4].eq(b"IMPM") { return .Some(load_it(d)?) }
+    if d.len() >= 96 && d[44..48].eq(b"SCRM") { return .Some(load_s3m(d)?) }
+    let n: u64 = mod_channels(d)
+    if n > 0 { return .Some(load_mod(d, n)?) }
+    .None
+}

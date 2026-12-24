@@ -1,0 +1,118 @@
+/// The terminal: what's playing, and the keys. Without one, it only names each song.
+namespace bloodamp.screen
+
+@derive(Copy, Eq)
+pub enum Key { Quit, Pause, Next, Previous, Back, Forward, Louder, Softer, Start }
+
+pub linear struct Screen {
+    priv tty: Option<(std.os.Fd, std.sys.TtyMode)>,
+    priv shown: str = "",
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) ?? () }
+
+pub fn open() -> Screen needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return Screen { tty: .None } }
+    let fd: std.os.Fd = try { std.sys.Fs.open("/dev/tty", .Read)? } catch { _ => return Screen { tty: .None } }
+    let mode: std.sys.TtyMode = try { std.sys.Tty.raw_mode(fd)? } catch { _ => { std.sys.Fs.close_quiet(move fd); return Screen { tty: .None } } }
+    say("\x1b[?25l")
+    Screen { tty: .Some((fd, mode)) }
+}
+
+/// Puts the terminal back as it was.
+pub fn Screen.close(move s: Screen) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    let Screen { tty, .. } = move s
+    match move tty {
+        .Some(pair) => {
+            let (fd, mode) = move pair
+            say("\r\x1b[K\x1b[?25h")
+            std.sys.Tty.restore(fd, mode) ?? ()
+            std.sys.Fs.close_quiet(move fd)
+        },
+        .None => (),
+    }
+}
+
+/// The descriptor that keys arrive on, or -1.
+pub fn Screen.raw_fd(s: Screen) -> i32 { if s.tty is .Some(t) { t.0.borrow().raw_fd() } else { -1 } }
+
+/// Prints a line that stays.
+pub fn Screen.line(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.tty.is_some() { say("\r\x1b[K$text\r\n") } else { say("$text\n") }
+    s.shown = ""
+}
+
+/// Replaces the line at the bottom.
+pub fn Screen.status(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    if s.tty.is_none() || s.shown == text { return }
+    say("\r$text\x1b[K")
+    s.shown = text.clone()
+}
+
+/// How wide the terminal is.
+pub fn Screen.columns(s: Screen) -> u64 needs { std.sys.Tty } {
+    let n: u64 = if s.tty is .Some(t) { try { std.sys.Tty.winsize(t.0)?.cols.to_u64() } catch { _ => 80 } } else { 80 }
+    if n == 0 { 80 } else { n }
+}
+
+/// The keys pressed since last time. Call it only when there are some, or it waits.
+pub fn Screen.keys(s: Screen) -> Vec<Key> needs { std.sys.Fs } {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    if s.tty is .Some(t) { let _ = std.sys.Fs.read_some(t.0, mut raw) ?? 0 }
+    // The terminal has gone.
+    if raw.is_empty() { return [.Quit] }
+    decode(raw)
+}
+
+pub fn decode(raw: [u8]) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    loop (i: u64 = 0) {
+        if i >= raw.len() { break }
+        let c: u8 = raw[i]
+        if c == 27 && i + 2 < raw.len() && (raw[i + 1] == '[' || raw[i + 1] == 'O') {
+            // An arrow is one letter; other keys have numbers before theirs.
+            let end: u64 = i + 2
+            while end + 1 < raw.len() && raw[end] < 64 { end += 1 }
+            match raw[end] {
+                'A' => keys.push(.Louder),
+                'B' => keys.push(.Softer),
+                'C' => keys.push(.Forward),
+                'D' => keys.push(.Back),
+                'H' => keys.push(.Start),
+                _ => (),
+            }
+            continue(end + 1)
+        }
+        match c {
+            'q' | 'Q' | 3 => keys.push(.Quit),
+            ' ' | 'p' => keys.push(.Pause),
+            'n' | '>' => keys.push(.Next),
+            'b' | '<' => keys.push(.Previous),
+            'l' => keys.push(.Forward),
+            'h' => keys.push(.Back),
+            '+' | '=' | 'k' => keys.push(.Louder),
+            '-' | 'j' => keys.push(.Softer),
+            '0' => keys.push(.Start),
+            _ => (),
+        }
+        continue(i + 1)
+    }
+    keys
+}
+
+/// 65 seconds as "1:05".
+pub fn clock(seconds: u64) -> str {
+    let h: u64 = seconds / 3600
+    let m: u64 = seconds / 60 % 60
+    let s: u64 = seconds % 60
+    let ss: str = if s < 10 { "0$s" } else { "$s" }
+    if h == 0 { return "$m:$ss" }
+    if m < 10 { "$h:0$m:$ss" } else { "$h:$m:$ss" }
+}
+
+pub fn bar(done: u64, of: u64, width: u64) -> str {
+    let full: u64 = if of == 0 { 0 } else { std.num.min(done * width / of, width) }
+    let out: str = ""
+    for i in 0..width { out.push(if i < full { "━" } else { "─" }) }
+    out
+}

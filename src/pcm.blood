@@ -1,0 +1,37 @@
+/// What every decoder has in common.
+namespace bloodamp.pcm
+
+/// Why a file can't be played, as a sentence for the person who asked.
+pub struct Error { pub why: str }
+
+@derive(Copy, Eq)
+pub struct Format {
+    pub rate: u32,
+    pub channels: u32,
+}
+
+/// What a file says about itself.
+pub struct Info {
+    pub kind: str = "",
+    pub format: Format,
+    /// Bits in a sample, or 0 where that means nothing.
+    pub bits: u32 = 0,
+    /// The length, or 0 if the file doesn't say.
+    pub frames: u64 = 0,
+    /// Average bits a second, or 0.
+    pub kbps: u32 = 0,
+    /// Something to say in place of the two above.
+    pub note: str = "",
+    pub title: str = "",
+    pub artist: str = "",
+    pub album: str = "",
+}
+
+pub fn Info.seconds(i: Info) -> f64 { i.frames.to_f64() / i.format.rate.to_f64() }
+
+/// Refuses what no sound server would play.
+pub fn check(f: Format) -> Format fails { Error } {
+    if f.channels == 0 || f.channels > 8 { fail Error { why: "it has ${f.channels} channels, and 1 to 8 are supported" } }
+    if f.rate == 0 || f.rate > 384_000 { fail Error { why: "its sample rate, ${f.rate} Hz, isn't supported" } }
+    f
+}

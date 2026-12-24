@@ -1,0 +1,283 @@
+/// Loading MOD and S3M.
+namespace bloodamp.tracker
+
+priv fn digit(b: u8) -> u64 { if b >= '0' && b <= '9' { (b - '0').to_u64() } else { 99 } }
+
+/// How many channels a MOD file has, going by its four-letter mark, or 0 if it isn't one.
+pub fn mod_channels(d: [u8]) -> u64 {
+    if d.len() < 1084 { return 0 }
+    let m: [u8] = d[1080..1084]
+    for four in ["M.K.", "M!K!", "M&K!", "FEST", "N.T.", "FLT4", "NSMS", "LARD", "PATT"] { if m.eq(std.bytes.of_str(four)) { return 4 } }
+    for eight in ["FLT8", "CD81", "OKTA", "OCTA"] { if m.eq(std.bytes.of_str(eight)) { return 8 } }
+    if m.eq(b"CD61") { return 6 }
+    if m[1..4].eq(b"CHN") && digit(m[0]) < 10 { return digit(m[0]) }
+    if m[0..3].eq(b"TDZ") && digit(m[3]) < 10 { return digit(m[3]) }
+    if m[2] == 'C' && (m[3] == 'H' || m[3] == 'N') && digit(m[0]) < 10 && digit(m[1]) < 10 { return digit(m[0]) * 10 + digit(m[1]) }
+    0
+}
+
+/// The effects MOD and XM share.
+pub fn amiga_effect(fx: u8, arg: u8) -> (u8, u8) {
+    match fx {
+        0 => (if arg == 0 { NONE } else { ARPEGGIO }, arg),
+        1 => (PITCH_UP, arg),
+        2 => (PITCH_DOWN, arg),
+        3 => (GLIDE, arg),
+        4 => (VIBRATO, arg),
+        5 => (GLIDE_VOL, arg),
+        6 => (VIBRATO_VOL, arg),
+        7 => (TREMOLO, arg),
+        8 => (PAN, arg),
+        9 => (OFFSET, arg),
+        10 => (VOL_SLIDE, arg),
+        11 => (JUMP, arg),
+        12 => (VOLUME, std.num.min(arg, 64)),
+        // The row to go on from is written in decimal.
+        13 => (BREAK, (arg >> 4) * 10 + (arg & 15)),
+        14 => (EXTRA, arg),
+        15 => if arg == 0 { (NONE, 0) } else if arg < 32 { (SPEED, arg) } else { (TEMPO, arg) },
+        _ => (NONE, 0),
+    }
+}
+
+/// Eight-bit samples as fractions.
+pub fn from_8(d: [u8], flip: u8) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(d.len())
+    for b in d { out.push(((b ^ flip).to_i8()).to_f32() / 128.0) }
+    out
+}
+
+/// ModPlug's packed samples: a table of sixteen steps, then half a byte for each sample.
+pub fn from_steps(d: [u8], len: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if d.len() < 16 { return out }
+    let x: u8 = 0
+    for i in 0..std.num.min(len, (d.len() - 16) * 2) {
+        let b: u8 = d[16 + i / 2]
+        x = x.wrapping_add(d[(if i % 2 == 0 { b & 15 } else { b >> 4 }).to_u64()])
+        out.push(x.to_i8().to_f32() / 128.0)
+    }
+    out
+}
+
+pub fn from_16(d: [u8], flip: u16) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(d.len() / 2)
+    for i in 0..d.len() / 2 { out.push((std.bytes.load_u16_le(d, i * 2) ^ flip).to_i16().to_f32() / 32768.0) }
+    out
+}
+
+pub fn numbers(d: [u8], wide: bool, signed: bool) -> Vec<f32> {
+    if wide { from_16(d, if signed { 0 } else { 0x8000 }) } else { from_8(d, if signed { 0 } else { 0x80 }) }
+}
+
+/// The part of `d` from `at` on, up to `len` bytes, as far as there is any.
+pub fn part(d: [u8], at: u64, len: u64) -> [u8] {
+    let a: u64 = std.num.min(at, d.len())
+    d[a..a + std.num.min(len, d.len() - a)]
+}
+
+pub fn load_mod(d: [u8], marked: u64) -> Module fails { bloodamp.pcm.Error } {
+    let length: u64 = std.num.clamp(d[950].to_u64(), 1, 128)
+    let sound: u64 = 1084
+    for i in 0..31u64 { sound += std.bytes.load_u16_be(d, 42 + i * 30).to_u64() * 2 }
+    // The patterns are numbered up to the highest in the list, but what follows its end may be rubbish.
+    let count: u64 = 0
+    let used: u64 = 0
+    let odd: bool = false
+    for i in 0..128u64 {
+        if d[952 + i] >= 128 { continue }
+        count = std.num.max(count, d[952 + i].to_u64() + 1)
+        if i < length { used = count; if (d[952 + i] & 1) != 0 { odd = true } }
+    }
+    let channels: u64 = marked
+    // Mod's Grave gave files of eight channels the mark for four, so only their size tells.
+    if d[1080..1084].eq(b"M.K.") && d[951] == 0 && d.len() & ~1u64 == sound + count * 2048 { channels = 8 }
+    // StarTrekker keeps eight channels as two patterns of four, and counts both. Others only took its mark.
+    let flt8: bool = d[1080..1084].eq(b"FLT8") && !odd
+    if flt8 { count = (count + 1) / 2; used = (used + 1) / 2 }
+    if used < count && d.len() < sound + count * channels * 256 && d.len() >= sound + used * channels * 256 { count = used }
+    let m: Module = Module { kind: .Mod, label: "MOD", level: 0.5, title: text(d[0..20]), channels }
+    for x in d[952..952 + length] { m.orders.push(if flt8 { x / 2 } else { x }) }
+    m.restart = if d[951].to_u64() < length { d[951].to_u64() } else { 0 }
+    let at: u64 = 1084
+    let tame: bool = channels == 4
+    for _ in 0..count {
+        let p: Pattern = Pattern { rows: 64, cells: std.Vec.filled(64 * channels, Cell {}) }
+        for i in 0..64 * channels {
+            let from: u64 = if !flt8 { at + i * 4 } else { at + (if i % 8 >= 4 { 1024u64 } else { 0u64 }) + (i / 8) * 16 + (i % 4) * 4 }
+            if from + 4 > d.len() { break }
+            let c: [u8] = d[from..from + 4]
+            let period: u64 = ((c[0] & 15).to_u64() << 8) | c[1].to_u64()
+            let note: u8 = 0
+            if period > 0 {
+                let n: f64 = std.f64.round(61.0 - 12.0 * std.f64.log2(period.to_f64() / 428.0))
+                note = std.num.clamp(n.to_i64(), 1, 120).to_u8()
+                if period < 113 || period > 856 { tame = false }
+            }
+            let (fx, arg) = amiga_effect(c[2] & 15, c[3])
+            p.cells[i] = Cell { note, ins: (c[0] & 0x10) | (c[2] >> 4), fx, arg }
+        }
+        at += 256 * channels
+        m.patterns.push(p)
+    }
+    m.amiga_limits = tame
+    m.amiga = channels == 4 && (d[1080..1084].eq(b"M.K.") || d[1080..1084].eq(b"M!K!"))
+    // ProTracker writes 1 as the loop length of what doesn't loop, not 0.
+    let odd_loops: u64 = 0
+    for i in 0..31u64 { if d[48 + i * 30] == 0 && d[49 + i * 30] == 0 { odd_loops += 1 } }
+    if odd_loops > 1 { m.amiga = false }
+    // Scream Tracker uses the same mark, but gives samples it doesn't have a volume.
+    for i in 0..31u64 { if d[42 + i * 30] == 0 && d[43 + i * 30] == 0 && d[45 + i * 30] > 0 { m.amiga = false } }
+    let mirrored: bool = d[1080..1084].eq(b"M&K!") || d[1080..1084].eq(b"FEST")
+    for i in 0..31u64 {
+        let h: [u8] = d[20 + i * 30..50 + i * 30]
+        let len: u64 = std.bytes.load_u16_be(h, 22).to_u64() * 2
+        let packed: bool = part(d, at, 5).eq(b"ADPCM")
+        let raw: Vec<f32> = if packed { from_steps(part(d, at + 5, 16 + (len + 1) / 2), len) } else { from_8(part(d, at, len), 0) }
+        at = std.num.min(at + (if packed { 21 + (len + 1) / 2 } else { len }), d.len())
+        let from: u64 = std.bytes.load_u16_be(h, 26).to_u64() * 2
+        let size: u64 = std.bytes.load_u16_be(h, 28).to_u64() * 2
+        let fine: i32 = ((h[24] << 4).to_i8() >> 4).to_i32()
+        m.samples.push(Sample {
+            frames: raw.len(),
+            wave: wave(raw, [], looped(size > 2, false, from, from + size, raw.len())),
+            vol: std.num.min(h[25], 64).to_i32(),
+            // His Master's NoiseTracker tunes the other way, in finer steps.
+            rate: 8363.0 * std.f64.exp2(if mirrored { - (h[24] << 3).to_i8().to_f64() / 1536.0 } else { fine.to_f64() / 96.0 }),
+        })
+    }
+    for c in 0..channels { m.pans.push(if c % 4 == 1 || c % 4 == 2 { 192 } else { 64 }); m.vols.push(64) }
+    m
+}
+
+/// The effects S3M and IT share, which they number from A.
+pub fn letter_effect(fx: u8, arg: u8, it: bool) -> (u8, u8) {
+    let row: u8 = if it { arg } else { (arg >> 4) * 10 + (arg & 15) }
+    match fx {
+        1 => (if arg == 0 { NONE } else { SPEED }, arg),
+        2 => (JUMP, arg),
+        3 => (BREAK, row),
+        4 => (VOL_SLIDE, arg),
+        5 => (PITCH_DOWN, arg),
+        6 => (PITCH_UP, arg),
+        7 => (GLIDE, arg),
+        8 => (VIBRATO, arg),
+        9 => (TREMOR, arg),
+        10 => (ARPEGGIO, arg),
+        11 => (VIBRATO_VOL, arg),
+        12 => (GLIDE_VOL, arg),
+        13 => (CHAN_VOL, arg),
+        14 => (CHAN_SLIDE, arg),
+        15 => (OFFSET, arg),
+        16 => (PAN_SLIDE, arg),
+        17 => (RETRIG, arg),
+        18 => (TREMOLO, arg),
+        19 => (SPECIAL, arg),
+        20 => (TEMPO, arg),
+        21 => (FINE_VIBRATO, arg),
+        22 => (MAIN_VOL, arg),
+        23 => (MAIN_SLIDE, arg),
+        24 => (PAN, arg),
+        25 => (PANBRELLO, arg),
+        26 => (FILTER, arg),
+        _ => (NONE, 0),
+    }
+}
+
+pub fn load_s3m(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
+    let orders: u64 = u16_at(d, 32)
+    let samples: u64 = u16_at(d, 34)
+    let patterns: u64 = u16_at(d, 36)
+    let lists: u64 = 96 + orders
+    if d.len() < lists + (samples + patterns) * 2 || patterns > 256 || samples > 255 { fail cut_off() }
+    let m: Module = Module { kind: .S3m, label: "S3M", title: text(d[0..28]), orders: d[96..96 + orders].to_vec() }
+    let flags: u64 = u16_at(d, 38)
+    let made: u64 = u16_at(d, 40)
+    m.amiga_limits = (flags & 16) != 0
+    m.fast_slides = (flags & 64) != 0 || made == 0x1300
+    m.main = std.num.min(d[48], 64).to_i32()
+    if d[49] > 0 && d[49] < 255 { m.speed = d[49].to_u64() }
+    if d[50] > 32 { m.tempo = d[50].to_u64() }
+    let stereo: bool = (d[51] & 128) != 0
+    let level: u8 = d[51] & 127
+    m.level = (if level == 0 { 48u8 } else { std.num.max(level, 16) }).to_f32() / 128.0
+    for c in 0..32u64 {
+        let set: u8 = d[64 + c]
+        if set != 255 { m.channels = c + 1 }
+        let pan: i32 = if !stereo { 128 } else if (set & 127) < 8 { 0x33 } else { 0xcc }
+        let own: u64 = lists + (samples + patterns) * 2 + c
+        if d[53] == 252 && own < d.len() && (d[own] & 32) != 0 { pan = (d[own] & 15).to_i32() * 0x11 }
+        m.pans.push(pan)
+        m.vols.push(64)
+        if (set & 128) != 0 { m.off |= 1u64 << c }
+    }
+    if m.channels == 0 { m.channels = 32 }
+    let digital: u64 = 0
+    let synth: u64 = 0
+    for i in 0..samples {
+        let at: u64 = u16_at(d, lists + i * 2) * 16
+        let s: Sample = Sample {}
+        if at > 0 && at + 80 <= d.len() {
+            let h: [u8] = d[at..at + 80]
+            if h[0] >= 2 { synth += 1 }
+            if h[0] == 1 {
+                let from: u64 = ((h[13].to_u64() << 16) | std.bytes.load_u16_le(h, 14).to_u64()) * 16
+                let len: u64 = std.bytes.load_u32_le(h, 16).to_u64()
+                let wide: bool = (h[31] & 4) != 0
+                let two: bool = (h[31] & 2) != 0
+                let size: u64 = len * (if wide { 2 } else { 1 })
+                // Files from before 3.01 hold signed samples.
+                let signed: bool = u16_at(d, 42) == 1
+                let left: Vec<f32> = if h[30] == 4 { from_steps(part(d, from, 16 + (len + 1) / 2), len) } else { numbers(part(d, from, size), wide, signed) }
+                let right: Vec<f32> = if two { numbers(part(d, from + size, size), wide, signed) } else { [] }
+                while two && right.len() < left.len() { right.push(0.0) }
+                let l: Loop = looped((h[31] & 1) != 0, false, std.bytes.load_u32_le(h, 20).to_u64(), std.bytes.load_u32_le(h, 24).to_u64(), left.len())
+                s.frames = left.len()
+                s.wave = wave(left, right, l)
+                s.vol = std.num.min(h[28], 64).to_i32()
+                let rate: u32 = std.bytes.load_u32_le(h, 32)
+                s.rate = if rate == 0 { 8363.0 } else { rate.to_f64() }
+                if s.frames > 0 { digital += 1 }
+            }
+        }
+        m.samples.push(s)
+    }
+    if digital == 0 && synth > 0 { fail bloodamp.pcm.Error { why: "it's S3M music for an AdLib card, which isn't supported" } }
+    for i in 0..patterns {
+        let at: u64 = u16_at(d, lists + (samples + i) * 2) * 16
+        let p: Pattern = Pattern { rows: 64, cells: std.Vec.filled(64 * m.channels, Cell {}) }
+        if at > 0 && at + 2 <= d.len() {
+            let row: u64 = 0
+            let k: u64 = at + 2
+            while row < 64 && k < d.len() {
+                let b: u8 = d[k]
+                k += 1
+                if b == 0 { row += 1; continue }
+                let c: Cell = Cell {}
+                let need: u64 = (if (b & 32) != 0 { 2u64 } else { 0 }) + (if (b & 64) != 0 { 1u64 } else { 0 }) + (if (b & 128) != 0 { 2u64 } else { 0 })
+                if k + need > d.len() { break }
+                if (b & 32) != 0 {
+                    let n: u8 = d[k]
+                    c.note = if n == 255 { 0 } else if n == 254 { CUT } else { std.num.min((n >> 4) * 12 + (n & 15) + 13, 120) }
+                    c.ins = d[k + 1]
+                    k += 2
+                }
+                if (b & 64) != 0 {
+                    let v: u8 = d[k]
+                    if v <= 64 { c.vol = V_SET; c.vol_arg = v } else if v >= 128 && v <= 192 { c.vol = V_PAN; c.vol_arg = v - 128 }
+                    k += 1
+                }
+                if (b & 128) != 0 {
+                    let (fx, arg) = letter_effect(d[k], d[k + 1], false)
+                    c.fx = fx
+                    c.arg = arg
+                    k += 2
+                }
+                let ch: u64 = (b & 31).to_u64()
+                if ch < m.channels { p.cells[row * m.channels + ch] = c }
+            }
+        }
+        m.patterns.push(p)
+    }
+    m
+}

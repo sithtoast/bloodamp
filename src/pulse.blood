@@ -1,0 +1,417 @@
+/// Plays sound through a PulseAudio server (or PipeWire's stand-in for one) by speaking its
+/// native protocol over a Unix socket. No client library is involved.
+///
+/// Protocol version 13 is old enough to be simple and is still accepted by every current server.
+namespace bloodamp.pulse
+
+pub struct Error { pub why: str }
+
+priv const VERSION: u32 = 13
+priv const CONTROL: u32 = 0xffff_ffff
+priv const NONE: u32 = 0xffff_ffff
+/// The largest block of sound sent at once.
+priv const BLOCK: u64 = 32768
+/// More than any reply or notice needs; a longer packet means we've lost our place.
+priv const MAX_PACKET: u64 = 1_048_576
+pub const FULL_VOLUME: u32 = 0x10000
+
+priv const CMD_ERROR: u32 = 0
+priv const CMD_REPLY: u32 = 2
+priv const CMD_CREATE: u32 = 3
+priv const CMD_DELETE: u32 = 4
+priv const CMD_AUTH: u32 = 8
+priv const CMD_CLIENT_NAME: u32 = 9
+priv const CMD_DRAIN: u32 = 12
+priv const CMD_LATENCY: u32 = 14
+priv const CMD_VOLUME: u32 = 37
+priv const CMD_CORK: u32 = 41
+priv const CMD_FLUSH: u32 = 42
+priv const CMD_REQUEST: u32 = 61
+priv const CMD_KILLED: u32 = 64
+
+/// A connection with at most one stream on it.
+pub linear struct Server {
+    priv fd: std.os.Fd,
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv sent: u64 = 0,
+    priv tag: u32 = 0,
+    priv channel: u32 = 0,
+    priv sink_input: u32 = 0,
+    priv channels: u32 = 0,
+    priv frame: u64 = 0,
+    priv rate: u64 = 0,
+    priv open: bool = false,
+    priv device: str = "",
+    /// Bytes the server has asked for and not been given.
+    pub wanted: u64 = 0,
+    /// Frames given to the current stream.
+    pub given: u64 = 0,
+    /// Frames of the current stream heard so far, as of `heard_at`.
+    priv heard: u64 = 0,
+    priv heard_at: u64 = 0,
+    priv running: bool = false,
+    priv asked_tag: u32 = NONE,
+    priv drain_tag: u32 = NONE,
+    pub drained: bool = false,
+    pub lost: Option<str> = .None,
+}
+
+priv fn put_u32(mut b: std.bytes.Bytes, v: u32) { b.push_str("L"); b.push_u32_be(v) }
+priv fn put_bool(mut b: std.bytes.Bytes, v: bool) { b.push_str(if v { "1" } else { "0" }) }
+priv fn put_str(mut b: std.bytes.Bytes, s: str) {
+    if s.is_empty() { b.push_str("N"); return }
+    b.push_str("t")
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+priv fn put_props(mut b: std.bytes.Bytes, props: [(str, str)]) {
+    b.push_str("P")
+    for p in props {
+        put_str(mut b, p.0)
+        put_u32(mut b, p.1.len().to_u32() + 1)
+        b.push_str("x")
+        b.push_u32_be(p.1.len().to_u32() + 1)
+        b.push_str(p.1)
+        b.push_byte(0)
+    }
+    b.push_str("N")
+}
+
+priv fn put_volume(mut b: std.bytes.Bytes, channels: u32, v: u32) {
+    b.push_str("v")
+    b.push_byte(channels.to_u8())
+    for _ in 0..channels { b.push_u32_be(v) }
+}
+
+/// Where each channel goes, in the order WAV and FLAC files keep them.
+priv fn put_channel_map(mut b: std.bytes.Bytes, channels: u32) {
+    let map: Vec<u8> = match channels {
+        1 => [0],
+        2 => [1, 2],
+        3 => [1, 2, 3],
+        4 => [1, 2, 5, 6],
+        5 => [1, 2, 3, 5, 6],
+        6 => [1, 2, 3, 7, 5, 6],
+        7 => [1, 2, 3, 7, 4, 10, 11],
+        _ => [1, 2, 3, 7, 5, 6, 10, 11],
+    }
+    b.push_str("m")
+    b.push_byte(channels.to_u8())
+    b.push_bytes(map)
+}
+
+/// Walks a packet's tagged values. A value of another kind, or none, fails.
+@derive(Copy)
+priv struct Reader { at: u64 }
+
+priv fn get(mut r: Reader, p: [u8], kind: str, size: u64) -> u64 fails { Error } {
+    if r.at + 1 + size > p.len() || p[r.at] != kind.byte(0) {
+        fail Error { why: "The sound server sent something unexpected." }
+    }
+    let at: u64 = r.at + 1
+    r.at = at + size
+    at
+}
+
+priv fn get_u32(mut r: Reader, p: [u8]) -> u32 fails { Error } { std.bytes.load_u32_be(p, get(mut r, p, "L", 4)?) }
+priv fn get_u64(mut r: Reader, p: [u8], kind: str) -> u64 fails { Error } { std.bytes.load_u64_be(p, get(mut r, p, kind, 8)?) }
+
+/// The path of the server's socket.
+pub fn socket_path() -> str needs { std.sys.Env } fails { Error } {
+    let set: str = std.sys.Env.var("PULSE_SERVER") ?? ""
+    if set.is_empty() {
+        let run: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+        if run.is_empty() { fail Error { why: "No sound server: neither PULSE_SERVER nor XDG_RUNTIME_DIR is set." } }
+        return "$run/pulse/native"
+    }
+    if set.starts_with("unix:") { return set[5..].clone() }
+    if set.starts_with("/") { return set }
+    fail Error { why: "PULSE_SERVER is \"$set\", but only unix: sockets are supported." }
+}
+
+priv fn cookie() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let path: str = std.sys.Env.var_non_empty("PULSE_COOKIE") ?? "$home/.config/pulse/cookie"
+    let got: Vec<u8> = std.sys.Fs.read(path) ?? []
+    if got.len() == 256 { got } else { std.Vec.filled(256, 0u8) }
+}
+
+pub fn connect() -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { Error } {
+    let path: str = socket_path()?
+    let key: Vec<u8> = cookie()
+    let device: str = std.sys.Env.var("PULSE_SINK") ?? ""
+    let fd: std.os.Fd = try { std.sys.Unix.connect(path)? } catch { _ => fail Error { why: "Can't reach the sound server at $path." } }
+    let s: Server = Server { fd, device }
+    try {
+        std.sys.Net.set_nonblocking(s.fd, true) catch { _ => fail Error { why: "Can't set up the connection to the sound server." } }
+        let (auth, auth_tag) = s.start(CMD_AUTH)
+        put_u32(mut auth, VERSION)
+        auth.push_str("x")
+        auth.push_u32_be(256)
+        auth.push_bytes(key)
+        s.finish(auth)
+        let _ = s.answer(auth_tag)?
+        let (name, name_tag) = s.start(CMD_CLIENT_NAME)
+        put_props(mut name, [("application.name", "Bloodamp"), ("application.process.binary", "bloodamp")])
+        s.finish(name)
+        let _ = s.answer(name_tag)?
+    } catch { Error { why } => { s.close(); fail Error { why } } }
+    s
+}
+
+pub fn Server.close(move s: Server) needs { std.sys.Net } {
+    let Server { fd, .. } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Server.raw_fd(s: Server) -> i32 { s.fd.borrow().raw_fd() }
+
+/// Whether there's something waiting to go out.
+pub fn Server.has_output(s: Server) -> bool { s.sent < s.tx.len() }
+
+priv fn Server.start(mut s: Server, command: u32) -> (std.bytes.Bytes, u32) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tag: u32 = s.tag
+    s.tag = tag.wrapping_add(1) & 0x7fff_ffff
+    put_u32(mut b, command)
+    put_u32(mut b, tag)
+    (b, tag)
+}
+
+priv fn Server.header(mut s: Server, len: u64, channel: u32) {
+    s.tx.push_u32_be(len.to_u32())
+    s.tx.push_u32_be(channel)
+    s.tx.push_u32_be(0)
+    s.tx.push_u32_be(0)
+    s.tx.push_u32_be(0)
+}
+
+priv fn Server.finish(mut s: Server, b: std.bytes.Bytes) {
+    s.header(b.len(), CONTROL)
+    s.tx.push_bytes(b)
+}
+
+/// Sends what the socket will take.
+pub fn Server.send(mut s: Server) needs { std.sys.Net } {
+    while s.sent < s.tx.len() && s.lost.is_none() {
+        try { s.sent += std.sys.Net.send_from(s.fd, s.tx, s.sent)? } catch {
+            e => { if !(e.kind is .WouldBlock) { s.lost = .Some("The sound server closed the connection.") }; break },
+        }
+    }
+    if s.sent == s.tx.len() { s.tx.clear(); s.sent = 0 }
+}
+
+/// Reads and acts on whatever has arrived.
+pub fn Server.receive(mut s: Server) needs { std.sys.Net, std.sys.Clock } {
+    let _ = s.take(NONE)
+}
+
+/// Acts on what has arrived. Answers the reply numbered `want`, if it's among it.
+priv fn Server.take(mut s: Server, want: u32) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock } {
+    while s.lost.is_none() {
+        try {
+            if std.sys.Net.recv_upto(s.fd, mut s.rx, 65536)? == 0 { s.lost = .Some("The sound server closed the connection.") }
+        } catch {
+            e => { if !(e.kind is .WouldBlock) { s.lost = .Some("The sound server closed the connection.") }; break },
+        }
+    }
+    let reply: Option<Vec<u8>> = .None
+    while s.rx.len() >= 20 {
+        let len: u64 = std.bytes.load_u32_be(s.rx, 0).to_u64()
+        if len > MAX_PACKET { s.lost = .Some("The sound server sent something unexpected."); break }
+        if s.rx.len() < 20 + len { break }
+        let control: bool = std.bytes.load_u32_be(s.rx, 4) == CONTROL
+        let packet: Vec<u8> = s.rx.view_range(20, 20 + len).to_vec()
+        s.rx.consume(20 + len)
+        if !control { continue }
+        try {
+            let r: Reader = Reader { at: 0 }
+            let command: u32 = get_u32(mut r, packet)?
+            let tag: u32 = get_u32(mut r, packet)?
+            if (command == CMD_REPLY || command == CMD_ERROR) && tag == want { reply = .Some(packet) }
+            else { s.act(command, tag, mut r, packet)? }
+        } catch { Error { why } => { s.lost = .Some(why) } }
+    }
+    reply
+}
+
+priv fn Server.act(mut s: Server, command: u32, tag: u32, mut r: Reader, p: [u8]) needs { std.sys.Clock } fails { Error } {
+    if command == CMD_REPLY && tag == s.asked_tag {
+        s.asked_tag = NONE
+        let buffered: u64 = get_u64(mut r, p, "U")?
+        let _ = get_u64(mut r, p, "U")?
+        s.running = p[r.at] == "1".byte(0)
+        r.at += 1
+        let _ = get(mut r, p, "T", 8)?
+        let _ = get(mut r, p, "T", 8)?
+        let written: i64 = get_u64(mut r, p, "r")?.to_i64()
+        let read: i64 = get_u64(mut r, p, "r")?.to_i64()
+        let queued: u64 = if written > read { (written - read).to_u64() / s.frame } else { 0 }
+        let behind: u64 = queued + buffered * s.rate / 1_000_000 + s.unsent()
+        s.heard = std.num.max(s.heard, s.given - std.num.min(s.given, behind))
+        s.heard_at = std.sys.Clock.now()
+    }
+    else if command == CMD_REPLY && tag == s.drain_tag { s.drain_tag = NONE; s.drained = true }
+    else if command == CMD_ERROR && tag == s.asked_tag { s.asked_tag = NONE }
+    else if command == CMD_ERROR && tag == s.drain_tag { s.drain_tag = NONE; s.drained = true }
+    else if command == CMD_REQUEST {
+        if get_u32(mut r, p)? == s.channel && s.open { s.wanted += get_u32(mut r, p)?.to_u64() }
+    }
+    else if command == CMD_KILLED { if get_u32(mut r, p)? == s.channel && s.open { s.lost = .Some("The sound server ended the stream.") } }
+}
+
+/// Frames still in our own queue.
+priv fn Server.unsent(s: Server) -> u64 { (s.tx.len() - s.sent) / s.frame }
+
+/// Waits up to five seconds for the reply numbered `tag`.
+priv fn Server.answer(mut s: Server, tag: u32) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let until: u64 = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        s.send()
+        if s.take(tag) is .Some(p) {
+            let r: Reader = Reader { at: 0 }
+            if get_u32(mut r, p)? == CMD_REPLY { return p.clone() }
+            let _ = get_u32(mut r, p)?
+            let code: u32 = get_u32(mut r, p)?
+            fail Error { why: if code == 1 { "The sound server refused access." } else if code == 5 { "The sound server has no such output." } else { "The sound server refused (error $code)." } }
+        }
+        if s.lost is .Some(why) { fail Error { why: why.clone() } }
+        if std.sys.Clock.now() > until { fail Error { why: "The sound server doesn't answer." } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// Starts a stream of 32-bit float sound that keeps about `buffer_ms` queued at the server.
+pub fn Server.open(mut s: Server, rate: u32, channels: u32, buffer_ms: u64, volume: u32, title: str)
+    needs { std.sys.Net, std.sys.Clock } fails { Error }
+{
+    let frame: u64 = channels.to_u64() * 4
+    let target: u32 = (rate.to_u64() * buffer_ms / 1000 * frame).to_u32()
+    let (b, tag) = s.start(CMD_CREATE)
+    b.push_str("a")
+    b.push_byte(5)
+    b.push_byte(channels.to_u8())
+    b.push_u32_be(rate)
+    put_channel_map(mut b, channels)
+    put_u32(mut b, NONE)
+    put_str(mut b, s.device)
+    put_u32(mut b, NONE)
+    put_bool(mut b, false)
+    put_u32(mut b, target)
+    // Playing starts, and restarts after a gap, once a quarter of that is there.
+    put_u32(mut b, target / 4 / frame.to_u32() * frame.to_u32())
+    put_u32(mut b, NONE)
+    put_u32(mut b, 0)
+    put_volume(mut b, channels, volume)
+    // Seven choices about remapping and following the device's own format: none wanted.
+    for _ in 0..7 { put_bool(mut b, false) }
+    put_bool(mut b, false)
+    put_bool(mut b, false)
+    put_props(mut b, [("media.name", if title.is_empty() { "Bloodamp" } else { title.clone() }), ("media.role", "music")])
+    s.finish(b)
+    let p: Vec<u8> = s.answer(tag)?
+    let r: Reader = Reader { at: 10 }
+    s.channel = get_u32(mut r, p)?
+    s.sink_input = get_u32(mut r, p)?
+    s.wanted = get_u32(mut r, p)?.to_u64()
+    s.channels = channels
+    s.frame = frame
+    s.rate = rate.to_u64()
+    s.given = 0
+    s.heard = 0
+    s.heard_at = std.sys.Clock.now()
+    s.running = false
+    s.asked_tag = NONE
+    s.drain_tag = NONE
+    s.drained = false
+    s.open = true
+}
+
+pub fn Server.is_open(s: Server) -> bool { s.open }
+
+/// Queues interleaved samples.
+pub fn Server.play(mut s: Server, samples: [f32]) {
+    let step: u64 = BLOCK / s.frame * s.channels.to_u64()
+    loop (from: u64 = 0) {
+        if from >= samples.len() { break }
+        let to: u64 = std.num.min(from + step, samples.len())
+        s.header((to - from) * 4, s.channel)
+        for x in samples[from..to] { s.tx.push_u32_le(x.to_bits()) }
+        continue(to)
+    }
+    let bytes: u64 = samples.len() * 4
+    s.wanted -= std.num.min(s.wanted, bytes)
+    s.given += bytes / s.frame
+}
+
+/// Asks where playing has got to. `heard_now` improves once the answer is in.
+pub fn Server.ask_position(mut s: Server) {
+    if s.asked_tag != NONE || !s.open { return }
+    let (b, tag) = s.start(CMD_LATENCY)
+    put_u32(mut b, s.channel)
+    b.push_str("T")
+    b.push_u64_be(0)
+    s.finish(b)
+    s.asked_tag = tag
+}
+
+/// The frame of the stream being heard, carried forward from the last answer.
+pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
+    if !s.running { return s.heard }
+    std.num.min(s.heard + (std.sys.Clock.now() - s.heard_at) / 1000 * s.rate / 1_000_000, s.given)
+}
+
+pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock } {
+    if !s.open { return }
+    s.heard = s.heard_now()
+    s.heard_at = std.sys.Clock.now()
+    s.running = false
+    let (b, _) = s.start(CMD_CORK)
+    put_u32(mut b, s.channel)
+    put_bool(mut b, on)
+    s.finish(b)
+}
+
+/// Throws away everything queued but not yet heard.
+pub fn Server.flush(mut s: Server) needs { std.sys.Clock } {
+    if !s.open { return }
+    let (b, _) = s.start(CMD_FLUSH)
+    put_u32(mut b, s.channel)
+    s.finish(b)
+    s.heard = s.given
+    s.heard_at = std.sys.Clock.now()
+    s.running = false
+    // Answers already on their way are about the sound just dropped.
+    s.asked_tag = NONE
+    s.drain_tag = NONE
+    s.drained = false
+}
+
+pub fn Server.set_volume(mut s: Server, v: u32) {
+    if !s.open { return }
+    let (b, _) = s.start(CMD_VOLUME)
+    put_u32(mut b, s.sink_input)
+    put_volume(mut b, s.channels, v)
+    s.finish(b)
+}
+
+/// Asks for word, as `drained`, when everything given has been heard.
+pub fn Server.drain(mut s: Server) {
+    if !s.open || s.drain_tag != NONE { return }
+    let (b, tag) = s.start(CMD_DRAIN)
+    put_u32(mut b, s.channel)
+    s.finish(b)
+    s.drain_tag = tag
+}
+
+/// Ends the stream, so another can be opened.
+pub fn Server.end(mut s: Server) needs { std.sys.Net } {
+    if !s.open { return }
+    let (b, _) = s.start(CMD_DELETE)
+    put_u32(mut b, s.channel)
+    s.finish(b)
+    s.open = false
+    s.send()
+}

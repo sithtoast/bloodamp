@@ -1,0 +1,165 @@
+/// Loading XM.
+namespace bloodamp.tracker
+
+priv fn xm_volume(v: u8) -> (u8, u8) {
+    let x: u8 = v & 15
+    match v >> 4 {
+        1 | 2 | 3 | 4 => (V_SET, v - 16),
+        5 => if x == 0 { (V_SET, 64) } else { (0, 0) },
+        6 => (V_DOWN, x),
+        7 => (V_UP, x),
+        8 => (V_FINE_DOWN, x),
+        9 => (V_FINE_UP, x),
+        10 => (V_VIB_SPEED, x),
+        11 => (V_VIBRATO, x),
+        12 => (V_PAN, x),
+        13 => (V_PAN_LEFT, x),
+        14 => (V_PAN_RIGHT, x),
+        15 => (V_GLIDE, x),
+        _ => (0, 0),
+    }
+}
+
+priv fn xm_effect(fx: u8, arg: u8) -> (u8, u8) {
+    match fx {
+        16 => (MAIN_VOL, std.num.min(arg, 64)),
+        17 => (MAIN_SLIDE, arg),
+        20 => (KEY_OFF, arg),
+        21 => (ENV_POS, arg),
+        25 => (PAN_SLIDE, arg),
+        27 => (RETRIG, arg),
+        29 => (TREMOR, arg),
+        33 => (EXTRA_FINE, arg),
+        _ => amiga_effect(fx, arg),
+    }
+}
+
+/// When the point numbered `i` comes, in ticks, or -1 if there's none.
+priv fn Envelope.point(e: Envelope, i: u8) -> i32 { if i.to_u64() < e.points.len() { e.points[i.to_u64()].0 } else { -1 } }
+
+priv fn xm_envelope(h: [u8], points: u64, count: u8, flags: u8, hold: u8, from: u8, to: u8) -> Envelope {
+    let e: Envelope = Envelope { on: (flags & 1) != 0, sustain: (flags & 2) != 0, looped: (flags & 4) != 0 }
+    for i in 0..std.num.min(count, 12).to_u64() {
+        let x: i32 = std.bytes.load_u16_le(h, points + i * 4).to_i32()
+        let last: i32 = if i > 0 { e.points[i - 1].0 } else { 0 }
+        e.points.push((if i == 0 { 0 } else { std.num.max(x, last) }, std.num.min(std.bytes.load_u16_le(h, points + i * 4 + 2), 64).to_i32()))
+    }
+    if e.points.is_empty() { e.on = false }
+    let (a, b, c) = (e.point(hold), e.point(from), e.point(to))
+    e.hold_from = a
+    e.hold_to = a
+    if a < 0 { e.sustain = false }
+    e.loop_from = b
+    e.loop_to = c
+    if b < 0 || c < b { e.looped = false }
+    e
+}
+
+pub fn load_xm(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
+    if u16_at(d, 58) < 0x0104 { fail bloodamp.pcm.Error { why: "it's an XM file from before FastTracker 2.04, which isn't supported" } }
+    let size: u64 = std.bytes.load_u32_le(d, 60).to_u64()
+    let length: u64 = std.num.min(u16_at(d, 64), 256)
+    if size < 20 || 60 + size > d.len() || d.len() < 80 + length { fail cut_off() }
+    let m: Module = Module { kind: .Xm, label: "XM", level: 0.375, title: text(d[17..37]), channels: u16_at(d, 68), restart: u16_at(d, 66), linear: (d[74] & 1) != 0, orders: d[80..80 + length].to_vec() }
+    // Old versions of ModPlug and OpenMPT say they're FastTracker, but leave some of their own data.
+    let own: bool = d[38..58].eq(b"FastTracker v2.00   ")
+    let open: bool = d[38..45].eq(b"OpenMPT")
+    for i in d.len() / 2..d.len() - 4 { if d[i] == 'X' || d[i] == 'S' { if d[i..i + 4].eq(b"XTPM") || d[i..i + 4].eq(b"STPM") { own = false; open = true } } }
+    if own || d[38..58].eq(b"Fasttracker II clone") { m.ft2 = true; m.level = 0.265 }
+    let patterns: u64 = u16_at(d, 70)
+    let instruments: u64 = u16_at(d, 72)
+    if m.channels == 0 || m.channels > 128 || patterns > 256 || instruments > 256 { fail bloodamp.pcm.Error { why: "its XM header is damaged" } }
+    if u16_at(d, 76) > 0 { m.speed = std.num.min(u16_at(d, 76), 31) }
+    if u16_at(d, 78) >= 32 { m.tempo = std.num.min(u16_at(d, 78), 1000) }
+    let at: u64 = 60 + size
+    for _ in 0..patterns {
+        if at + 9 > d.len() { break }
+        let head: u64 = std.bytes.load_u32_le(d, at).to_u64()
+        let rows: u64 = std.num.clamp(u16_at(d, at + 5), 1, 256)
+        let raw: [u8] = part(d, at + head, u16_at(d, at + 7))
+        at = std.num.min(at + head + u16_at(d, at + 7), d.len())
+        let p: Pattern = Pattern { rows, cells: std.Vec.filled(rows * m.channels, Cell {}) }
+        let k: u64 = 0
+        for i in 0..rows * m.channels {
+            if k >= raw.len() { break }
+            let b: u8 = raw[k]
+            let mask: u8 = 31
+            if (b & 128) != 0 { mask = b; k += 1 }
+            let v: [u8; 5] = [0; 5]
+            for j in 0..5u64 { if ((mask >> j.to_u8()) & 1) != 0 && k < raw.len() { v[j] = raw[k]; k += 1 } }
+            let (vol, vol_arg) = xm_volume(v[2])
+            let (fx, arg) = xm_effect(v[3], v[4])
+            p.cells[i] = Cell { note: if v[0] == 97 { OFF } else if v[0] > 0 && v[0] < 97 { v[0] + 12 } else { 0 }, ins: v[1], vol, vol_arg, fx, arg }
+        }
+        m.patterns.push(p)
+    }
+    for _ in 0..instruments {
+        if at + 29 > d.len() { break }
+        let head: u64 = std.num.max(std.bytes.load_u32_le(d, at).to_u64(), 29)
+        let h: Vec<u8> = part(d, at, std.num.min(head, 263)).to_vec()
+        h.resize_u8(263, 0)
+        at = std.num.min(at + head, d.len())
+        let count: u64 = std.bytes.load_u16_le(h, 27).to_u64()
+        let ins: Instrument = Instrument {}
+        let first: u64 = m.samples.len()
+        // FastTracker only writes 33 bytes for an empty one.
+        if count == 0 && head == 263 && m.ft2 && !d[38..49].eq(b"Fasttracker") { m.ft2 = false; m.level = 0.375 }
+        for n in 0..120u64 {
+            // The map covers the 96 notes an XM pattern can hold.
+            let s: u64 = if n >= 12 && n < 108 { h[33 + n - 12].to_u64() } else { 0 }
+            ins.notes.push(n.to_u8() + 1)
+            ins.samples.push(if s < count && first + s < 255 { (first + s + 1).to_u8() } else { 0 })
+        }
+        if count > 0 {
+            ins.volume = xm_envelope(h, 129, h[225], h[233], h[227], h[228], h[229])
+            ins.panning = xm_envelope(h, 177, h[226], h[234], h[230], h[231], h[232])
+            ins.fade = std.bytes.load_u16_le(h, 239).to_i32()
+        }
+        let heads: u64 = at
+        at = std.num.min(at + count * 40, d.len())
+        for i in 0..count {
+            if heads + i * 40 + 40 > d.len() { break }
+            let q: [u8] = d[heads + i * 40..heads + i * 40 + 40]
+            let len: u64 = std.bytes.load_u32_le(q, 0).to_u64()
+            let kind: u8 = q[14]
+            let wide: bool = (kind & 16) != 0
+            let two: bool = (kind & 32) != 0
+            // ModPlug marks its packed samples here.
+            let packed: bool = q[17] == 0xad && !wide && !two
+            let raw: [u8] = part(d, at, if packed { 16 + (len + 1) / 2 } else { len })
+            at += raw.len()
+            let unit: u64 = if wide { 2 } else { 1 }
+            let all: Vec<f32> = Vec.with_capacity(raw.len() / unit)
+            // Each sample is stored as the difference from the one before.
+            let sum: i32 = 0
+            if packed { all = from_steps(raw, len) }
+            else { for k in 0..raw.len() / unit {
+                // The second side of a stereo sample starts over.
+                if two && k == raw.len() / unit / 2 { sum = 0 }
+                if wide { sum = (sum + std.bytes.load_i16_le(raw, k * 2).to_i32()) & 0xffff; all.push(((sum ^ 0x8000) - 0x8000).to_f32() / 32768.0) }
+                else { sum = (sum + raw[k].to_i32()) & 0xff; all.push(((sum ^ 0x80) - 0x80).to_f32() / 128.0) }
+            } }
+            let frames: u64 = if two { all.len() / 2 } else { all.len() }
+            let scale: u64 = unit * (if two { 2 } else { 1 })
+            let from: u64 = std.bytes.load_u32_le(q, 4).to_u64() / scale
+            let to: u64 = from + std.bytes.load_u32_le(q, 8).to_u64() / scale
+            let l: Loop = looped((kind & 3) != 0 && to > from, (kind & 3) == 2, from, to, frames)
+            l.late = true
+            // Only OpenMPT heeds the lower part of this.
+            let fine: i32 = (if open { q[13] } else { q[13] & 0xf8 }).to_i8().to_i32()
+            let move_by: i32 = q[16].to_i8().to_i32()
+            m.samples.push(Sample {
+                frames,
+                wave: wave(all[0..frames], if two { all[frames..frames * 2] } else { all[0..0] }, l),
+                vol: std.num.min(q[12], 64).to_i32(),
+                pan: q[15].to_i32(),
+                lift: move_by,
+                rate: 8363.0 * std.f64.exp2((move_by * 128 + fine).to_f64() / 1536.0),
+                vib_type: h[235], vib_rate: h[236], vib_depth: h[237], vib_speed: h[238],
+            })
+        }
+        m.instruments.push(ins)
+    }
+    for _ in 0..m.channels { m.pans.push(128); m.vols.push(64) }
+    m
+}

@@ -1,0 +1,177 @@
+/// MP3 files: finding the frames, their exact length, and moving about in them.
+namespace bloodamp.mp3
+
+/// The delay every decoder adds, in samples.
+priv const DELAY: u64 = 529
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    /// Where every frame starts.
+    priv frames: Vec<u32>,
+    priv free: u64,
+    /// The next frame to decode.
+    priv index: u64 = 0,
+    priv state: State = State {},
+    priv block: Vec<f32> = [],
+    /// Samples an encoder added at the start, and where the sound ends, both from the first frame.
+    priv lead: u64,
+    priv end: u64,
+    /// Leave out sound before this, counted from the first frame.
+    priv from: u64,
+    /// The next frame of sound to give.
+    pub pos: u64 = 0,
+    /// Places where the frames broke off, and frames that couldn't be decoded.
+    pub bad: u64 = 0,
+}
+
+/// How many frames in a row start at `at`, looking no further than `most`. A file that ends just
+/// after one counts as `most`.
+priv fn run(d: [u8], at: u64, first: Header, free: u64, most: u64) -> u64 {
+    let i: u64 = at
+    for n in 0..most {
+        if n > 0 && i == d.len() { return most }
+        let .Some(h) = header(d, i) else { return n }
+        if !first.fits(h) { return n }
+        let size: u64 = h.size(free)
+        if size < 24 || size > d.len() - i { return n }
+        i += size
+    }
+    most
+}
+
+/// The frame size of a "free format" file: how far it is to the next two headers like this one.
+priv fn free_size(d: [u8], at: u64, h: Header) -> u64 {
+    for k in 24..2304u64 {
+        let .Some(b) = header(d, at + k) else { continue }
+        if !h.fits(b) { continue }
+        let size: u64 = k - h.padding()
+        if header(d, at + k + size + b.padding()) is .Some(c) && h.fits(c) { return size }
+    }
+    0
+}
+
+/// Fails with an empty reason if this isn't an MP3 at all.
+pub fn open(file: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: "MP3", format: bloodamp.pcm.Format { rate: 0, channels: 0 } }
+    let start: u64 = 0
+    while start < file.len() {
+        let len: u64 = bloodamp.tags.id3v2_len(file[start..])
+        if len == 0 { break }
+        if start == 0 { bloodamp.tags.read_id3v2(file, mut info) }
+        start += len
+    }
+    bloodamp.tags.read_id3v1(file, mut info)
+    let d: [u8] = if bloodamp.tags.has_id3v1(file) { file[0..file.len() - 128] } else { file }
+
+    let at: u64 = start
+    let free: u64 = 0
+    let first: Header = loop {
+        if at + 4 > d.len() { fail bloodamp.pcm.Error { why: "" } }
+        if header(d, at) is .Some(h) {
+            free = if h.free() { free_size(d, at, h) } else { 0 }
+            if run(d, at, h, free, 4) == 4 { break h }
+        }
+        at += 1
+    }
+    info.format.rate = first.rate()
+    info.format.channels = first.channels().to_u32()
+
+    // Encoders often use the first frame to say what they did, rather than for sound.
+    let lead: u64 = 0
+    let tail: u64 = 0
+    let size: u64 = first.size(free)
+    let side: u64 = 4 + (if first.mpeg1() { if first.mono() { 17 } else { 32 } } else if first.mono() { 9 } else { 17 })
+    let note: [u8] = d[at..at + size]
+    if note.len() > side + 8 && (note[side..side + 4].eq(b"Xing") || note[side..side + 4].eq(b"Info")) {
+        let flags: u8 = note[side + 7]
+        let more: u64 = side + 8 + (if (flags & 1) != 0 { 4 } else { 0 }) + (if (flags & 2) != 0 { 4 } else { 0 })
+            + (if (flags & 4) != 0 { 100 } else { 0 }) + (if (flags & 8) != 0 { 4 } else { 0 })
+        if note.len() >= more + 24 && note[more] != 0 {
+            let gap: u64 = std.bytes.load_u24_be(note, more + 21).to_u64()
+            lead = gap >> 12
+            tail = gap & 4095
+        }
+        at += size
+    }
+    else if note.len() > 40 && note[36..40].eq(b"VBRI") { at += size }
+
+    let frames: Vec<u32> = []
+    let bad: u64 = 0
+    let bytes: u64 = 0
+    while at + 4 <= d.len() {
+        if header(d, at) is .Some(h) && first.fits(h) {
+            let n: u64 = h.size(free)
+            if n >= 24 && n <= d.len() - at {
+                frames.push(at.to_u32())
+                at += n
+                bytes += n
+                continue
+            }
+        }
+        // Not where a frame should be: look for the next place two follow each other.
+        let from: u64 = at
+        at += 1
+        while at + 4 <= d.len() && run(d, at, first, free, 2) < 2 { at += 1 }
+        // A little that isn't sound at the end is only another kind of tag.
+        if at + 4 <= d.len() || at - from > 65536 { bad += 1 }
+    }
+    if frames.len() == 0 { fail bloodamp.pcm.Error { why: "it has no sound in it" } }
+    let total: u64 = frames.len() * first.samples()
+    let end: u64 = total
+    if lead > 0 || tail > 0 {
+        // The delay moves the end along as well as the start.
+        if lead + tail < total { end = std.num.min(total - tail + DELAY, total) }
+        lead += DELAY
+        if lead >= end { lead = 0 }
+    }
+    info.frames = end - lead
+    info.kbps = (bytes.to_f64() * 8.0 * info.format.rate.to_f64() / total.to_f64() / 1000.0 + 0.5).to_u32()
+    Decoder { info, frames, free, lead, end, from: lead, bad }
+}
+
+/// Loud music goes a little past 1, but only a broken file goes past 4, and it can reach millions.
+@inline
+priv fn limit(x: f32) -> f32 { if x > 4.0 { 4.0 } else if x < -4.0 { -4.0 } else { x } }
+
+/// Adds the next frame to `out`. Answers how much sound that is, 0 at the end.
+pub fn Decoder.next(mut m: Decoder, d: [u8], mut out: Vec<f32>) -> u64 {
+    let channels: u64 = m.info.format.channels.to_u64()
+    while m.index < m.frames.len() {
+        let at: u64 = m.frames[m.index].to_u64()
+        let .Some(h) = header(d, at) else { return 0 }
+        let samples: u64 = h.samples()
+        let first: u64 = m.index * samples
+        let n: u64 = h.channels()
+        if m.block.len() < samples * 2 { m.block = std.Vec.filled(samples * 2, 0.0f32) }
+        m.index += 1
+        // Frames before a new place only fill the reservoir, so they may well be incomplete.
+        if !m.state.decode(h, d[at..at + h.size(m.free)], mut m.block[0..samples * n]) && first + samples > m.from && first > 0 { m.bad += 1 }
+        let a: u64 = if m.from > first { std.num.min(m.from - first, samples) } else { 0 }
+        let b: u64 = if m.end < first + samples { m.end - std.num.min(m.end, first) } else { samples }
+        if a >= b { continue }
+        if n == channels { for x in m.block[a * n..b * n] { out.push(limit(x)) } }
+        else if n == 1 { for x in m.block[a..b] { out.push(limit(x)); out.push(limit(x)) } }
+        else { for i in a..b { out.push(limit((m.block[i * 2] + m.block[i * 2 + 1]) * 0.5)) } }
+        m.pos = first + b - m.lead
+        return b - a
+    }
+    0
+}
+
+/// Moves to `frame` exactly: the next sound given starts there.
+pub fn Decoder.seek(mut m: Decoder, d: [u8], frame: u64) {
+    let .Some(h) = header(d, m.frames[0].to_u64()) else { return }
+    let to: u64 = std.num.min(frame, m.info.frames)
+    m.from = to + m.lead
+    m.pos = to
+    m.index = std.num.min(m.from / h.samples(), m.frames.len())
+    if m.index == m.frames.len() { return }
+    // Start early enough to fill the reservoir and settle the filters.
+    let target: u32 = m.frames[m.index]
+    for _ in 0..40 {
+        if m.index == 0 { break }
+        m.index -= 1
+        if target - m.frames[m.index] > 1400 { break }
+    }
+    m.state.reset()
+}
