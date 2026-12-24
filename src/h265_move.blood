@@ -1,0 +1,260 @@
+/// Works out how everything moves, which is told by how that differs from what's around it.
+namespace bloodamp.h265
+
+/// The pictures that a slice refers to: 16 in each of two lists.
+@derive(Copy)
+priv struct Refs {
+    /// Which of the pictures kept each is, its place in order, and whether it's kept for long.
+    at: [u16; 32] = [0; 32],
+    order: [i32; 32] = [0; 32],
+    long: [bool; 32] = [false; 32],
+    count: [u64; 2] = [0; 2],
+    /// The picture whose movements can serve as an example, if there's one, and whether nothing comes later.
+    trace: Option<u64> = .None,
+    all_before: bool = true,
+}
+
+/// What it takes to find out how a part moves.
+priv struct Around {
+    film: Film = Film {},
+    wide: u64 = 0,
+    high: u64 = 0,
+    shared: u64 = 2,
+    order: i32 = 0,
+}
+
+/// Works out how all parts move, in the order they're stored in.
+@overflow(wrap)
+priv fn move_all(mut m: Vec<Motion>, mut j: Job, refs: Vec<Refs>, frames: Vec<Frame>, order: i32) {
+    let n: u64 = j.wide * j.high
+    if m.len() != n { m = std.Vec.filled(n, Motion {}) } else { let _ = std.slice.fill(mut m[..], Motion {}) }
+    let a: Around = Around { film: j.film.clone(), wide: j.wide, high: j.high, shared: j.style.shared, order }
+    let parts: Vec<Part> = std.mem.replace(mut j.parts, [])
+    let mark: u16 = 0
+    let slice: u64 = 0
+    for p in mut parts {
+        if p.mark != mark { mark = p.mark; slice = j.regions[mark.to_u64()].slice }
+        if p.like == INTRA { p.motion = Motion { mark } }
+        else {
+            p.motion.mark = mark
+            if p.like == OWN { own(m, a, j.slices[slice].head, refs[slice], frames, mut p) }
+            else { p.motion = like(m, a, j.slices[slice].head, refs[slice], frames, p) }
+        }
+        let (x, y, w, h) = (p.x.to_u64() >> 2, p.y.to_u64() >> 2, p.w.to_u64() >> 2, p.h.to_u64() >> 2)
+        paint(mut m, a.wide, x, y, w, h, p.motion)
+    }
+    j.parts = parts
+}
+
+/// How it moves next to a part, if that's known and in the same region.
+@inline(always) @overflow(wrap)
+priv fn beside(m: [Motion], a: Around, x: u64, y: u64, mark: u16) -> Option<Motion> {
+    let (x, y) = (x >> 2, y >> 2)
+    if x >= a.wide || y >= a.high { return .None }
+    let q: Motion = m[y * a.wide + x]
+    if q.mark != mark || q.refs[0] < 0 && q.refs[1] < 0 { return .None }
+    .Some(q)
+}
+
+@inline(always)
+priv fn same(a: Motion, b: Motion) -> bool {
+    a.refs[0] == b.refs[0] && a.refs[1] == b.refs[1] && (a.refs[0] < 0 || a.moves[0] == b.moves[0]) && (a.refs[1] < 0 || a.moves[1] == b.moves[1])
+}
+@inline(always)
+priv fn is_same(a: Option<Motion>, b: Motion) -> bool { match a { .Some(q) => same(q, b), .None => false } }
+
+/// Which two of those found so far are combined into another one, each with 16 times the other.
+priv const COMBINED: [u8; 12] = [0x10, 0x01, 0x20, 0x02, 0x21, 0x12, 0x30, 0x03, 0x31, 0x13, 0x32, 0x23]
+
+/// A part that moves like something near it, in space or time: the one that's asked for in the list of those.
+@overflow(wrap)
+priv fn like(m: [Motion], a: Around, h: Head, r: Refs, frames: Vec<Frame>, p: Part) -> Motion {
+    let (x, y, w, t, shape, index) = (p.x.to_u64(), p.y.to_u64(), p.w.to_u64(), p.h.to_u64(), p.shape, p.index)
+    if a.shared > 2 && p.size == 8 { x = p.square_x.to_u64(); y = p.square_y.to_u64(); w = 8; t = 8; shape = 0; index = 0 }
+    let q: Motion = choose_like(m, a, h, r, frames, x, y, w, t, shape, index, p.mark, p.like.to_u64())
+    // The smallest parts only come from one picture.
+    if p.w.to_u64() + p.h.to_u64() == 12 && q.refs[0] >= 0 && q.refs[1] >= 0 { q.refs[1] = -1; q.moves[1] = STILL }
+    q.mark = p.mark
+    q
+}
+
+@overflow(wrap)
+priv fn choose_like(m: [Motion], a: Around, h: Head, r: Refs, frames: Vec<Frame>, x: u64, y: u64, w: u64, t: u64, shape: u8, index: u8, mark: u16, want: u64) -> Motion {
+    let s: u64 = a.shared
+    let found: [Motion; 6] = [Motion {}; 6]
+    let n: u64 = 0
+    // What's in the same larger square isn't used, so that all in it can be worked out at the same time.
+    let left: Option<Motion> = if x >> s == (x - 1) >> s && y >> s == (y + t - 1) >> s || index == 1 && (shape == 2 || shape == 6 || shape == 7) { .None } else { beside(m, a, x - 1, y + t - 1, mark) }
+    if left is .Some(q) { if want == 0 { return q }; found[0] = q; n = 1 }
+    let up: Option<Motion> = if x >> s == (x + w - 1) >> s && y >> s == (y - 1) >> s || index == 1 && (shape == 1 || shape == 4 || shape == 5) { .None } else { beside(m, a, x + w - 1, y - 1, mark) }
+    if up is .Some(q) { if !is_same(left, q) { if want == n { return q }; found[n] = q; n += 1 } }
+    if !(x >> s == (x + w) >> s && y >> s == (y - 1) >> s) {
+        if beside(m, a, x + w, y - 1, mark) is .Some(q) { if !is_same(up, q) { if want == n { return q }; found[n] = q; n += 1 } }
+    }
+    if !(x >> s == (x - 1) >> s && y >> s == (y + t) >> s) {
+        if beside(m, a, x - 1, y + t, mark) is .Some(q) { if !is_same(left, q) { if want == n { return q }; found[n] = q; n += 1 } }
+    }
+    if n < 4 && !(x >> s == (x - 1) >> s && y >> s == (y - 1) >> s) {
+        if beside(m, a, x - 1, y - 1, mark) is .Some(q) { if !is_same(left, q) && !is_same(up, q) { if want == n { return q }; found[n] = q; n += 1 } }
+    }
+    if n < h.merges && h.traced {
+        let q: Motion = Motion {}
+        for list in 0..(if h.kind == B { 2u64 } else { 1 }) {
+            if traced(a, h, r, frames, x, y, w, t, list, 0) is .Some(v) { q.refs[list] = 0; q.moves[list] = v }
+        }
+        if q.refs[0] >= 0 || q.refs[1] >= 0 { if want == n { return q }; found[n] = q; n += 1 }
+    }
+    if h.kind == B && n > 1 && n < h.merges {
+        let whole: u64 = n
+        for k in 0..whole * (whole - 1) {
+            let c: u8 = COMBINED[k]
+            let one: Motion = found[(c & 15).to_u64()]
+            let two: Motion = found[(c >> 4).to_u64()]
+            if one.refs[0] >= 0 && two.refs[1] >= 0 && (r.order[one.refs[0].to_u64() & 15] != r.order[16 + (two.refs[1].to_u64() & 15)] || one.moves[0] != two.moves[1]) {
+                let q: Motion = Motion { moves: [one.moves[0], two.moves[1]], refs: [one.refs[0], two.refs[1]] }
+                if want == n { return q }
+                n += 1
+                if n >= h.merges { break }
+            }
+        }
+    }
+    // Then those that don't move at all, one for each picture.
+    let k: u64 = want - n
+    let most: u64 = if h.kind == B { std.num.min(h.refs[0], h.refs[1]) } else { h.refs[0] }
+    let i: i8 = if k < most { k.to_i8() } else { 0 }
+    Motion { refs: [i, if h.kind == B { i } else { -1 }] }
+}
+
+/// A movement made longer or shorter to fit another span of time.
+@overflow(wrap)
+priv fn stretch(v: Vector, from: i32, to: i32) -> Vector {
+    let td: i32 = std.num.clamp(from, -128, 127)
+    let tb: i32 = std.num.clamp(to, -128, 127)
+    if td == 0 { return v }
+    let tx: i32 = (16384 + (td.abs() >> 1)) / td
+    let by: i32 = std.num.clamp((tb * tx + 32) >> 6, -4096, 4095)
+    Vector { x: stretch_one(v.x, by), y: stretch_one(v.y, by) }
+}
+@inline(always) @overflow(wrap)
+priv fn stretch_one(v: i16, by: i32) -> i16 {
+    let p: i32 = by * v.to_i32()
+    let q: i32 = (p.abs() + 127) >> 8
+    std.num.clamp(if p < 0 { -q } else { q }, -32768, 32767).to_i16()
+}
+
+/// How the same place moved in another picture, fitted to picture `ref` of a list.
+@overflow(wrap)
+priv fn traced(a: Around, h: Head, r: Refs, frames: Vec<Frame>, x: u64, y: u64, w: u64, t: u64, list: u64, ref: u64) -> Option<Vector> {
+    if !h.traced { return .None }
+    let .Some(i) = r.trace else { return .None }
+    let (ex, ey) = (x + w, y + t)
+    if y >> a.film.big == ey >> a.film.big && ey < a.film.h && ex < a.film.w {
+        if traced_at(a, h, r, frames[i], ex, ey, list, ref) is .Some(v) { return .Some(v) }
+    }
+    traced_at(a, h, r, frames[i], x + w / 2, y + t / 2, list, ref)
+}
+
+@overflow(wrap)
+priv fn traced_at(a: Around, h: Head, r: Refs, f: Frame, x: u64, y: u64, list: u64, ref: u64) -> Option<Vector> {
+    let at: u64 = (y >> 4) * ((f.stride + 15) >> 4) + (x >> 4)
+    if at >= f.traces.len() { return .None }
+    let c: Trace = f.traces[at]
+    if c.there == 0 { return .None }
+    let from: u64 = if c.there == 2 { 1 } else if c.there == 1 { 0 } else if r.all_before { list } else if h.trace_list == 0 { 1 } else { 0 }
+    let long: bool = r.long[list * 16 + ref]
+    if (c.long >> from.to_u8() & 1 == 1) != long { return .None }
+    let then: i32 = f.order - c.orders[from]
+    let now: i32 = a.order - r.order[list * 16 + ref]
+    .Some(if long || then == now { c.moves[from] } else { stretch(c.moves[from], then, now) })
+}
+
+/// A part that says how it moves: works out what that's counted from.
+@overflow(wrap)
+priv fn own(m: [Motion], a: Around, h: Head, r: Refs, frames: Vec<Frame>, mut p: Part) {
+    for list in 0..2u64 {
+        if p.motion.refs[list] < 0 { continue }
+        let ref: u64 = (p.motion.refs[list] & 15).to_u64()
+        let v: Vector = expect(m, a, h, r, frames, p, list, ref, (p.either >> list.to_u8() & 1).to_u64())
+        let d: Vector = p.motion.moves[list]
+        p.motion.moves[list] = Vector { x: v.x + d.x, y: v.y + d.y }
+    }
+}
+
+/// A movement next to it that goes to the very same picture.
+@inline(always) @overflow(wrap)
+priv fn exact_of(q: Option<Motion>, r: Refs, list: u64, order: i32) -> Option<Vector> {
+    let .Some(q) = q else { return .None }
+    for l in [list, 1 - list] { if q.refs[l] >= 0 && r.order[l * 16 + (q.refs[l].to_u64() & 15)] == order { return .Some(q.moves[l]) } }
+    .None
+}
+
+/// One that goes to any picture of the same sort, fitted to it.
+@inline(always) @overflow(wrap)
+priv fn fitted_of(q: Option<Motion>, r: Refs, list: u64, ref: u64, now: i32) -> Option<Vector> {
+    let .Some(q) = q else { return .None }
+    let long: bool = r.long[list * 16 + ref]
+    let order: i32 = r.order[list * 16 + ref]
+    for l in [list, 1 - list] {
+        if q.refs[l] < 0 { continue }
+        let i: u64 = l * 16 + (q.refs[l].to_u64() & 15)
+        if r.long[i] != long { continue }
+        return .Some(if long || r.order[i] == order { q.moves[l] } else { stretch(q.moves[l], now - r.order[i], now - order) })
+    }
+    .None
+}
+
+/// The first or second guess at how a part moves to picture `ref` of a list.
+@overflow(wrap)
+priv fn expect(m: [Motion], a: Around, h: Head, r: Refs, frames: Vec<Frame>, p: Part, list: u64, ref: u64, which: u64) -> Vector {
+    let (x, y, w, t) = (p.x.to_u64(), p.y.to_u64(), p.w.to_u64(), p.h.to_u64())
+    let order: i32 = r.order[list * 16 + ref]
+    let low: Option<Motion> = beside(m, a, x - 1, y + t, p.mark)
+    let left: Option<Motion> = beside(m, a, x - 1, y + t - 1, p.mark)
+    let any: bool = low.is_some() || left.is_some()
+    let one: Option<Vector> = exact_of(low, r, list, order)
+    if one.is_none() { one = exact_of(left, r, list, order) }
+    if one.is_none() { one = fitted_of(low, r, list, ref, a.order) }
+    if one.is_none() { one = fitted_of(left, r, list, ref, a.order) }
+    if which == 0 { if one is .Some(v) { return v } }
+
+    let ups: [Option<Motion>; 3] = [beside(m, a, x + w, y - 1, p.mark), beside(m, a, x + w - 1, y - 1, p.mark), beside(m, a, x - 1, y - 1, p.mark)]
+    let two: Option<Vector> = .None
+    for i in 0..3u64 { if two.is_none() { two = exact_of(ups[i], r, list, order) } }
+    if !any {
+        // With nothing to the left, what's above counts for both.
+        if two.is_some() { one = two }
+        two = .None
+        for i in 0..3u64 { if two.is_none() { two = fitted_of(ups[i], r, list, ref, a.order) } }
+    }
+    let out: [Vector; 3] = [STILL; 3]
+    let n: u64 = 0
+    if one is .Some(v) { out[0] = v; n = 1 }
+    if two is .Some(v) { if n == 0 || out[0] != v { out[n] = v; n += 1 } }
+    if n < 2 && which >= n { if traced(a, h, r, frames, x, y, w, t, list, ref) is .Some(v) { out[n] = v } }
+    out[which]
+}
+
+/// Keeps how everything moved for later pictures, more coarsely.
+@overflow(wrap)
+priv fn keep_traces(m: [Motion], j: Job, refs: Vec<Refs>, mut f: Frame) {
+    let wide: u64 = (f.stride + 15) >> 4
+    let high: u64 = (f.rows + 15) >> 4
+    if f.traces.len() != wide * high { f.traces = std.Vec.filled(wide * high, Trace {}) }
+    for y in 0..high {
+        for x in 0..wide {
+            let q: Motion = m[y * 4 * j.wide + x * 4]
+            let t: Trace = Trace { moves: q.moves }
+            if q.refs[0] >= 0 || q.refs[1] >= 0 {
+                let r: u64 = j.regions[q.mark.to_u64()].slice
+                for list in 0..2u64 {
+                    if q.refs[list] < 0 { continue }
+                    let i: u64 = list * 16 + (q.refs[list].to_u64() & 15)
+                    t.there |= 1u8 << list.to_u8()
+                    t.orders[list] = refs[r].order[i]
+                    if refs[r].long[i] { t.long |= 1u8 << list.to_u8() }
+                }
+            }
+            f.traces[y * wide + x] = t
+        }
+    }
+}

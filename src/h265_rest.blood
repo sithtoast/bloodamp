@@ -1,0 +1,297 @@
+/// Reads corrections, which are stored as waves, and turns them back into dots.
+namespace bloodamp.h265
+
+priv const LEVELS: [i32; 6] = [40, 45, 51, 57, 64, 72]
+
+/// Reads the corrections of a square of `1 << log` dots each way. Answers how they're kept, and where.
+@overflow(wrap)
+priv fn read_rest(mut j: Job, log: u64, plane: u64, way: u8, qp: i32) -> (u8, u32) {
+    let a: bloodamp.h264.Arithmetic = j.odds
+    let half: u64 = if plane == 0 { 0 } else { 1 }
+    let inside: bool = way != MOVED
+    let size: u64 = 1u64 << log
+    let exact: bool = j.exact
+    let skip: bool = j.style.skips && !exact && log <= j.style.skip_size && choose(mut a, j.data, mut j.states, PLAIN + half)
+    // Whether each is told by how it differs from the last one, and which way that goes.
+    let run: u8 = 0
+    if skip || exact {
+        if inside { if j.film.run_known && (way == 10 || way == 26) { run = if way == 10 { 1 } else { 2 } } }
+        else if j.film.run_told && choose(mut a, j.data, mut j.states, RUN + half) { run = if choose(mut a, j.data, mut j.states, RUN_WAY + half) { 2 } else { 1 } }
+    }
+
+    // The last one that isn't 0.
+    let offset: u64 = if plane == 0 { 3 * (log - 2) + ((log - 1) >> 2) } else { 15 }
+    let shift: u64 = if plane == 0 { (log + 1) >> 2 } else { log - 2 }
+    let most: u64 = log * 2 - 1
+    let last_x: u64 = 0
+    while last_x < most && choose(mut a, j.data, mut j.states, LAST_X + offset + (last_x >> shift)) { last_x += 1 }
+    let last_y: u64 = 0
+    while last_y < most && choose(mut a, j.data, mut j.states, LAST_Y + offset + (last_y >> shift)) { last_y += 1 }
+    if last_x > 3 { let n: u64 = (last_x >> 1) - 1; last_x = (2 + (last_x & 1) << n) + tosses(mut a, j.data, n).to_u64() }
+    if last_y > 3 { let n: u64 = (last_y >> 1) - 1; last_y = (2 + (last_y & 1) << n) + tosses(mut a, j.data, n).to_u64() }
+
+    // Small guessed squares have an order that suits how they were guessed.
+    let scan: u64 = 0
+    if inside && (log == 2 || log == 3 && plane == 0) { if way >= 6 && way <= 14 { scan = 2 } else if way >= 22 && way <= 30 { scan = 1 } }
+    if scan == 2 { let t: u64 = last_x; last_x = last_y; last_y = t }
+    let groups_at: u64 = scan * 85 + (if log == 2 { 0 } else if log == 3 { 1 } else if log == 4 { 5 } else { 21u64 })
+    let within_at: u64 = scan * 85 + 5
+    let last_group: u64 = 0
+    let g: u8 = ((last_y >> 2) << 4 | last_x >> 2).to_u8()
+    while last_group < 63 && ORDERS[groups_at + last_group] != g { last_group += 1 }
+    let last_place: u64 = 0
+    let g: u8 = ((last_y & 3) << 4 | last_x & 3).to_u8()
+    while last_place < 15 && ORDERS[within_at + last_place] != g { last_place += 1 }
+
+    // What each is multiplied by.
+    let deep: i32 = j.film.deep[half]
+    let down: i32 = deep + log.to_i32() - 5
+    let level: i64 = (LEVELS[(qp % 6).to_u64()] << qp / 6).to_i64()
+    let round: i64 = 1i64 << (down - 1).to_i64()
+    let scaled: bool = j.film.scaled && !(skip && size > 4)
+    let scales: u64 = SCALES_AT[log - 2] + ((if inside { 0 } else { 3u64 }) + (if log == 5 { 0 } else { plane })) * size * size
+
+    let odd: bool = skip || exact
+    let kind: u64 = (if plane == 0 { 2 } else { 0u64 }) + (if odd { 1 } else { 0 })
+    let sign_known: bool = j.style.hiding && !(exact || run != 0)
+    let there: [u8; 90] = [0; 90]
+    let ones: u64 = 1
+    let (most_x, most_y) = (0u64, 0u64)
+    let i: u64 = last_group + 1
+    while i > 0 {
+        i -= 1
+        let order: u8 = ORDERS[groups_at + i]
+        let gx: u64 = (order & 15).to_u64()
+        let gy: u64 = (order >> 4).to_u64()
+        let at: u64 = gy * 9 + gx
+        let around: u64 = (there[at + 1] | there[at + 9] << 1).to_u64()
+        let guess: bool = i < last_group && i > 0
+        if guess && !choose(mut a, j.data, mut j.states, GROUP + half * 2 + (if around != 0 { 1 } else { 0 })) { continue }
+        there[at] = 1
+
+        // Which ones aren't 0.
+        let found: [u8; 16] = [0; 16]
+        let count: u64 = 0
+        let n: u64 = 16
+        if i == last_group { found[0] = last_place.to_u8(); count = 1; n = last_place }
+        if n > 0 {
+            let base: u64 = THERE + (if plane == 0 { 0 } else { 27 })
+            let table: u64 = 0
+            if odd && j.film.skip_odds { base = THERE + 42 + half }
+            else if log > 2 {
+                table = 16 + around * 16
+                if plane == 0 { base += (if gx + gy > 0 { 3 } else { 0 }) + (if log == 3 { if scan == 0 { 9 } else { 15 } } else { 21u64 }) }
+                else { base += if log == 3 { 9 } else { 12 } }
+            }
+            let flat: bool = odd && j.film.skip_odds
+            while n > 1 {
+                n -= 1
+                let o: u8 = ORDERS[within_at + n]
+                let c: u64 = if flat { base } else { base + PLACES[table + ((o >> 2) + (o & 15)).to_u64()].to_u64() }
+                if choose(mut a, j.data, mut j.states, c) { found[count & 15] = n.to_u8(); count += 1 }
+            }
+            // If nothing else is there, the first one must be.
+            if guess && count == 0 { found[0] = 0; count = 1 }
+            else {
+                let c: u64 = if flat { base } else if i == 0 && log > 2 { THERE + (if plane == 0 { 0 } else { 27 }) } else { base + PLACES[table].to_u64() }
+                if choose(mut a, j.data, mut j.states, c) { found[count & 15] = 0; count += 1 }
+            }
+        }
+        if count == 0 { continue }
+
+        // Which of the first eight are more than 1, and whether the first of those is more than 2.
+        let set: u64 = if i == 0 || plane > 0 { 0 } else { 2 }
+        if i != last_group && ones == 0 { set += 1 }
+        ones = 1
+        let base: u64 = MORE + half * 16 + set * 4
+        let sizes: [i32; 16] = [1; 16]
+        let first: u64 = 99
+        let eight: u64 = std.num.min(count, 8)
+        for k in 0..eight {
+            if choose(mut a, j.data, mut j.states, base + ones) { sizes[k] = 2; ones = 0; if first == 99 { first = k } }
+            else if ones > 0 && ones < 3 { ones += 1 }
+        }
+        if first < 16 && choose(mut a, j.data, mut j.states, MOST + half * 4 + set) { sizes[first] = 3 }
+        let hidden: bool = sign_known && found[0] > found[count - 1 & 15] + 3
+        let signs: u64 = if hidden { count - 1 } else { count }
+        let minus: u32 = tosses(mut a, j.data, signs) << (16 - signs).to_u32()
+
+        // What's left of those that are larger still.
+        let rice: u32 = if j.film.learning { (j.learnt[kind] / 4).to_u32() } else { 0 }
+        let fresh: bool = true
+        let sum: i32 = 0
+        for k in 0..count {
+            let v: i32 = sizes[k & 15]
+            if v == (if k >= 8 { 1 } else if k == first { 3 } else { 2 }) {
+                let ahead: u32 = 0
+                while ahead < 28 && a.toss(j.data) { ahead += 1 }
+                let more: i32 = if ahead <= 3 { ((ahead << rice) + tosses(mut a, j.data, rice.to_u64())).to_i32() }
+                    else { (((1u32 << (ahead - 3)) + 2 << rice) + tosses(mut a, j.data, (ahead - 3 + rice).to_u64())).to_i32() }
+                v += more
+                if v > 3 << rice.to_i32() { rice = if j.film.learning { std.num.min(rice + 1, 24) } else { std.num.min(rice + 1, 4) } }
+                if fresh && j.film.learning {
+                    let l: u8 = j.learnt[kind]
+                    if more >= 3 << (l / 4).to_i32() { j.learnt[kind] = l + 1 } else if 2 * more < 1 << (l / 4).to_i32() && l > 0 { j.learnt[kind] = l - 1 }
+                }
+                fresh = false
+            }
+            sum += v
+            if minus >> (15 - k).to_u32() & 1 == 1 { v = -v }
+            if hidden && k + 1 == count && sum & 1 == 1 { v = -v }
+            let o: u8 = ORDERS[within_at + found[k & 15].to_u64()]
+            let x: u64 = gx * 4 + (o & 15).to_u64()
+            let y: u64 = gy * 4 + (o >> 4).to_u64()
+            let v: i64 = std.num.clamp(v, -32768, 32767).to_i64()
+            if !exact { v = std.num.clamp((v * level * (if scaled { scale_at(j, scales + y * size + x) } else { 16 }) + round) >> down.to_i64(), -32768, 32767) }
+            j.block[y * 32 + x & 1023] = v.to_i16()
+            most_x = std.num.max(most_x, x)
+            most_y = std.num.max(most_y, y)
+        }
+        if a.at > j.data.len() + 16 { j.bad = true; break }
+    }
+    j.odds = a
+
+    make_room(mut j, size * size)
+    let at: u64 = j.used
+    if exact || skip {
+        let turn: bool = j.film.turned && size == 4 && inside
+        let up: i32 = 5 + log.to_i32()
+        let down: i32 = 20 - deep
+        for y in 0..size { for x in 0..size {
+            let v: i32 = j.block[if turn { (size - 1 - y) * 32 + size - 1 - x } else { y * 32 + x }].to_i32()
+            if skip { v = ((v << up) + (1 << (down - 1))) >> down }
+            if run == 1 && x > 0 { v += j.rest[at + y * size + x - 1].to_i32() }
+            if run == 2 && y > 0 { v += j.rest[at + (y - 1) * size + x].to_i32() }
+            j.rest[at + y * size + x] = std.num.clamp(v, -32768, 32767).to_i16()
+        } }
+        wipe(mut j.block, most_x, most_y)
+        j.used += size * size
+        return (DOTS, at.to_u32())
+    }
+    let rising: bool = inside && plane == 0 && log == 2
+    if most_x + most_y == 0 && !rising {
+        // The same everywhere.
+        let v: i32 = (j.block[0].to_i32() * 64 + 64) >> 7
+        j.block[0] = 0
+        let v: i32 = (v * 64 + (1 << (19 - deep))) >> (20 - deep)
+        return (FLAT, v.to_u32())
+    }
+    turn_down(j.block, mut j.half, log, most_x + 1, most_y + 1, rising)
+    turn_across(j.half, mut j.rest, at, log, most_x + 1, 20 - deep, rising)
+    wipe(mut j.block, most_x, most_y)
+    j.used += size * size
+    (DOTS, at.to_u32())
+}
+
+@inline(always)
+priv fn scale_at(j: Job, at: u64) -> i64 { (if j.style.own_scales { j.style.scales[at] } else { j.film.scales[at] }).to_i64() }
+
+/// Clears what was used of a block.
+@inline(always) @overflow(wrap)
+priv fn wipe(mut b: [i16; 1040], x: u64, y: u64) {
+    let none: simd<i16, 16> = std.simd.i16x16.splat(0)
+    for r in 0..y + 1 { std.simd.i16x16.store_slice(none, mut b, r * 32); if x > 15 { std.simd.i16x16.store_slice(none, mut b, r * 32 + 16) } }
+}
+
+/// The same bits as numbers of another size.
+@inline(always)
+pub fn as_pairs(x: simd<i32, 8>) -> simd<i16, 16> { let t: [u8; 32] = [0; 32]; std.simd.i32x8.store(x, mut t, 0); std.simd.i16x16.load(t, 0) }
+@inline(always)
+pub fn as_wide(x: simd<i16, 16>) -> simd<i32, 8> { let t: [u8; 32] = [0; 32]; std.simd.i16x16.store(x, mut t, 0); std.simd.i32x8.load(t, 0) }
+
+@inline(always)
+pub fn wide(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+
+/// Two rows of 16 woven into pairs: those of the even places, and those of the odd ones.
+@inline(always) @overflow(wrap)
+pub fn weave(a: simd<i16, 16>, b: simd<i16, 16>) -> [simd<i16, 16>; 2] {
+    let a: simd<i32, 8> = as_wide(a)
+    let b: simd<i32, 8> = as_wide(b)
+    [as_pairs((a & wide(0xffff)) | (b << wide(16))), as_pairs(((a >> wide(16)) & wide(0xffff)) | (b & wide(-65536)))]
+}
+
+/// The other way round, for numbers that have been brought down to 16 bits.
+@inline(always) @overflow(wrap)
+pub fn unweave(even: simd<i32, 8>, odd: simd<i32, 8>) -> simd<i16, 16> { as_pairs((even & wide(0xffff)) | (odd << wide(16))) }
+
+/// Two numbers to multiply pairs by.
+@inline(always) @overflow(wrap)
+pub fn both(a: i16, b: i16) -> simd<i16, 16> { as_pairs(wide((a.to_i32() & 0xffff) | b.to_i32() << 16)) }
+
+@inline(always) @overflow(wrap)
+priv fn settle(x: simd<i32, 8>, round: simd<i32, 8>, down: simd<i32, 8>) -> simd<i32, 8> {
+    std.simd.i32x8.min(std.simd.i32x8.max((x + round) >> down, wide(-32768)), wide(32767))
+}
+
+/// Turns the waves in each column into dots. Only the first `w` columns and `h` rows have any.
+@overflow(wrap)
+priv fn turn_down(from: [i16; 1040], mut to: [i16; 1040], log: u64, w: u64, h: u64, rising: bool) {
+    let size: u64 = 1u64 << log
+    let step: u64 = 32u64 >> log
+    let round: simd<i32, 8> = wide(64)
+    let down: simd<i32, 8> = wide(7)
+    for left in 0..(w + 15) / 16 {
+        let x: u64 = left * 16
+        if rising {
+            let p: [simd<i16, 16>; 2] = weave(std.simd.i16x16.load_slice(from, 0), std.simd.i16x16.load_slice(from, 32))
+            let q: [simd<i16, 16>; 2] = weave(std.simd.i16x16.load_slice(from, 64), std.simd.i16x16.load_slice(from, 96))
+            for y in 0..4u64 {
+                let c: simd<i16, 16> = both(RISING[y], RISING[4 + y])
+                let d: simd<i16, 16> = both(RISING[8 + y], RISING[12 + y])
+                let e: simd<i32, 8> = std.simd.i16x16.madd(p[0], c) + std.simd.i16x16.madd(q[0], d)
+                let o: simd<i32, 8> = std.simd.i16x16.madd(p[1], c) + std.simd.i16x16.madd(q[1], d)
+                std.simd.i16x16.store_slice(unweave(settle(e, round, down), settle(o, round, down)), mut to, y * 32)
+            }
+            return
+        }
+        // Even waves are the same in both halves, and odd ones turned over.
+        let even: [[simd<i16, 16>; 2]; 8] = [[std.simd.i16x16.splat(0); 2]; 8]
+        let odd: [[simd<i16, 16>; 2]; 8] = [[std.simd.i16x16.splat(0); 2]; 8]
+        let evens: u64 = (h + 3) / 4
+        let odds: u64 = (h + 2) / 4
+        for k in 0..evens { even[k & 7] = weave(std.simd.i16x16.load_slice(from, k * 128 + x), std.simd.i16x16.load_slice(from, k * 128 + 64 + x & 1023)) }
+        for k in 0..odds { odd[k & 7] = weave(std.simd.i16x16.load_slice(from, k * 128 + 32 + x), std.simd.i16x16.load_slice(from, k * 128 + 96 + x & 1023)) }
+        for y in 0..size / 2 {
+            let ee: simd<i32, 8> = wide(0)
+            let eo: simd<i32, 8> = wide(0)
+            for k in 0..evens {
+                let c: simd<i16, 16> = both(WAVES[k * 4 * step * 16 + y & 511], WAVES[(k * 4 + 2) * step * 16 + y & 511])
+                ee = ee + std.simd.i16x16.madd(even[k & 7][0], c)
+                eo = eo + std.simd.i16x16.madd(even[k & 7][1], c)
+            }
+            let oe: simd<i32, 8> = wide(0)
+            let oo: simd<i32, 8> = wide(0)
+            for k in 0..odds {
+                let c: simd<i16, 16> = both(WAVES[(k * 4 + 1) * step * 16 + y & 511], WAVES[(k * 4 + 3) * step * 16 + y & 511])
+                oe = oe + std.simd.i16x16.madd(odd[k & 7][0], c)
+                oo = oo + std.simd.i16x16.madd(odd[k & 7][1], c)
+            }
+            std.simd.i16x16.store_slice(unweave(settle(ee + oe, round, down), settle(eo + oo, round, down)), mut to, y * 32 + x)
+            std.simd.i16x16.store_slice(unweave(settle(ee - oe, round, down), settle(eo - oo, round, down)), mut to, (size - 1 - y) * 32 + x)
+        }
+    }
+}
+
+/// The same for each row, of which the first `w` numbers can be other than 0. Puts them after each other in `to`,
+/// where there has to be room for 16 more.
+@overflow(wrap)
+priv fn turn_across(from: [i16; 1040], mut to: [i16], at: u64, log: u64, w: u64, down: i32, rising: bool) {
+    let size: u64 = 1u64 << log
+    let table: u64 = WOVEN_AT[if rising { 4 } else { log - 2 }]
+    let halves: u64 = if log == 5 { 2 } else { 1 }
+    let round: simd<i32, 8> = wide(1 << (down - 1))
+    let shift: simd<i32, 8> = wide(down)
+    for y in 0..size {
+        for half in 0..halves {
+            let e: simd<i32, 8> = wide(0)
+            let o: simd<i32, 8> = wide(0)
+            for k in 0..(w + 1) / 2 {
+                let c: simd<i16, 16> = both(from[y * 32 + k * 2 & 1023], from[y * 32 + k * 2 + 1 & 1023])
+                let t: u64 = table + (k * halves + half) * 32
+                e = e + std.simd.i16x16.madd(std.simd.i16x16.load_slice(WOVEN, t), c)
+                o = o + std.simd.i16x16.madd(std.simd.i16x16.load_slice(WOVEN, t + 16), c)
+            }
+            std.simd.i16x16.store_slice(unweave(settle(e, round, shift), settle(o, round, shift)), mut to, at + y * size + half * 16)
+        }
+    }
+}

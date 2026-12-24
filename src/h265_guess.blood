@@ -1,0 +1,183 @@
+/// Guesses squares from what's above them and to the left.
+namespace bloodamp.h265
+
+/// Guesses and corrects everything that doesn't come from another picture: the brightness, or both colours.
+@overflow(wrap)
+priv fn guess_all(mut p: Vec<i16>, j: Job, which: u64, l: Layout) {
+    let half: u64 = if which == 0 { 0 } else { 1 }
+    let stride: u64 = l.stride >> half
+    let deep: i32 = j.film.deep[half]
+    if which == 1 && j.film.grey { return }
+    for plane in which..which * 2 + 1 {
+        let start: u64 = if plane == 2 { l.start } else { 0 }
+        for q in j.pieces[plane] {
+            if q.way == MOVED { continue }
+            let at: u64 = start + q.y.to_u64() * stride + q.x.to_u64()
+            if q.what != RAW { guess(mut p, at, stride, q, j.film, plane, deep) }
+            correct(mut p, at, stride, q, j.rest, deep)
+        }
+    }
+}
+
+/// The middle of a row of dots around a square: the corner. What's above goes on to the right of it, and what's
+/// to the left goes on before it.
+priv const MIDDLE: u64 = 80
+
+@overflow(wrap)
+priv fn guess(mut p: [i16], at: u64, stride: u64, q: Piece, f: Film, plane: u64, deep: i32) {
+    let size: u64 = 1u64 << q.log.to_u64()
+    let e: [i16; 176] = [0; 176]
+    look(mut e, p, at, stride, size, q, deep)
+    if plane == 0 && !f.unsoftened && q.way != 1 && size > 4 { soften(mut e, size, q.way, f.strong, deep) }
+    if q.way == 0 { slope(mut p, at, stride, size, q.log.to_i32(), e); return }
+    if q.way == 1 { even_out(mut p, at, stride, size, q.log.to_i32(), e, plane == 0 && size < 32); return }
+    slant(mut p, at, stride, size, q.way.to_u64(), e, plane == 0 && size < 32 && !q.crisp, deep)
+}
+
+/// Gathers the dots around a square. Those that aren't there are like the nearest that is.
+@overflow(wrap)
+priv fn look(mut e: [i16; 176], p: [i16], at: u64, stride: u64, size: u64, q: Piece, deep: i32) {
+    let n: u64 = size / 2
+    let all: u32 = (1u32 << n.to_u32()) - 1
+    let up: u32 = q.up.to_u32()
+    let left: u32 = q.left.to_u32()
+    if up | left == 0 && !q.corner { let _ = std.slice.fill(mut e[..], 1i16 << (deep - 1).to_i16()); return }
+    if up == all { let i: u64 = 0; while i < size * 2 { std.simd.i16x16.store_slice(std.simd.i16x16.load_slice(p, at - stride + i), mut e, MIDDLE + 1 + i); i += 16 } }
+    else { for k in 0..n { if up >> k.to_u32() & 1 == 1 { for i in k * 4..k * 4 + 4 { e[MIDDLE + 1 + i] = p[at - stride + i] } } } }
+    for k in 0..n { if left >> k.to_u32() & 1 == 1 { for i in k * 4..k * 4 + 4 { e[MIDDLE - 1 - i] = p[at + i * stride - 1] } } }
+    if q.corner { e[MIDDLE] = p[at - stride - 1] }
+    if up == all && left == all && q.corner { return }
+
+    // From the bottom left, up and then to the right, each missing one is like the one before it, and those
+    // before the first there is are like that.
+    let first: u64 = MIDDLE + 1
+    let any: bool = false
+    for i in 0..n { let k: u64 = n - 1 - i; if left >> k.to_u32() & 1 == 1 { first = MIDDLE - 1 - (k * 4 + 3); any = true; break } }
+    if !any && q.corner { first = MIDDLE; any = true }
+    if !any { for k in 0..n { if up >> k.to_u32() & 1 == 1 { first = MIDDLE + 1 + k * 4; break } } }
+    let v: i16 = e[first]
+    for i in MIDDLE - size * 2..first { e[i] = v }
+    for i in 0..n { let k: u64 = n - 1 - i; if left >> k.to_u32() & 1 == 0 && MIDDLE - 1 - (k * 4 + 3) > first { let v: i16 = e[MIDDLE - 1 - (k * 4 + 4)]; for x in k * 4..k * 4 + 4 { e[MIDDLE - 1 - x] = v } } }
+    if !q.corner && MIDDLE > first { e[MIDDLE] = e[MIDDLE - 1] }
+    for k in 0..n { if up >> k.to_u32() & 1 == 0 && MIDDLE + 1 + k * 4 > first { let v: i16 = e[MIDDLE + k * 4]; for x in k * 4..k * 4 + 4 { e[MIDDLE + 1 + x] = v } } }
+}
+
+/// Evens out the dots around a square, unless they're seen straight on.
+@overflow(wrap)
+priv fn soften(mut e: [i16; 176], size: u64, way: u8, strong: bool, deep: i32) {
+    if way >= 2 {
+        let off: i32 = std.num.min((way.to_i32() - 26).abs(), (way.to_i32() - 10).abs())
+        if off <= (if size == 8 { 7 } else if size == 16 { 1 } else { 0 }) { return }
+    }
+    let low: u64 = MIDDLE - size * 2
+    let high: u64 = MIDDLE + size * 2
+    if strong && size == 32 {
+        let (a, b, c) = (e[low].to_i32(), e[MIDDLE].to_i32(), e[high].to_i32())
+        let limit: i32 = 1 << (deep - 5)
+        if (a + b - 2 * e[MIDDLE - 32].to_i32()).abs() < limit && (b + c - 2 * e[MIDDLE + 32].to_i32()).abs() < limit {
+            // It's almost a straight line, so it becomes one.
+            for i in 1..64i32 {
+                e[MIDDLE - i.to_u64()] = (((64 - i) * b + i * a + 32) >> 6).to_i16()
+                e[MIDDLE + i.to_u64()] = (((64 - i) * b + i * c + 32) >> 6).to_i16()
+            }
+            return
+        }
+    }
+    let last: i32 = e[low].to_i32()
+    for i in low + 1..high {
+        let v: i32 = e[i].to_i32()
+        e[i] = ((last + 2 * v + e[i + 1].to_i32() + 2) >> 2).to_i16()
+        last = v
+    }
+}
+
+@overflow(wrap)
+priv fn slope(mut p: [i16], at: u64, stride: u64, size: u64, log: i32, e: [i16; 176]) {
+    let right: i32 = e[MIDDLE + 1 + size].to_i32()
+    let low: i32 = e[MIDDLE - 1 - size].to_i32()
+    let n: i32 = size.to_i32()
+    for y in 0..size {
+        let left: i32 = e[MIDDLE - 1 - y].to_i32()
+        let k: i32 = y.to_i32() + 1
+        // Each dot is the next one's plus the same again.
+        let v: i32 = (n - 1) * left + right + k * low + n
+        for x in 0..size {
+            p[at + y * stride + x] = ((v + (n - k) * e[MIDDLE + 1 + x].to_i32()) >> (log + 1)).to_i16()
+            v += right - left
+        }
+    }
+}
+
+/// The same for all, but for softer edges.
+@overflow(wrap)
+priv fn even_out(mut p: [i16], at: u64, stride: u64, size: u64, log: i32, e: [i16; 176], edges: bool) {
+    let sum: i32 = size.to_i32()
+    for i in 1..size + 1 { sum += e[MIDDLE + i].to_i32() + e[MIDDLE - i].to_i32() }
+    let v: i32 = sum >> (log + 1)
+    for y in 0..size { let o: u64 = at + y * stride; let _ = std.slice.fill(mut p[o..o + size], v.to_i16()) }
+    if !edges { return }
+    p[at] = ((e[MIDDLE - 1].to_i32() + 2 * v + e[MIDDLE + 1].to_i32() + 2) >> 2).to_i16()
+    for i in 1..size {
+        p[at + i] = ((e[MIDDLE + 1 + i].to_i32() + 3 * v + 2) >> 2).to_i16()
+        p[at + i * stride] = ((e[MIDDLE - 1 - i].to_i32() + 3 * v + 2) >> 2).to_i16()
+    }
+}
+
+/// The rows of a slanted square, 16 dots at a time, which just fit with 10 bits.
+@inline(always) @overflow(wrap)
+priv fn rows_of(mut to: [i16], at: u64, stride: u64, size: u64, by: i32, row: [i16; 176]) {
+    for y in 0..size {
+        let far: i32 = (y.to_i32() + 1) * by
+        let from: u64 = (65 + (far >> 5)).to_u64()
+        let part: i16 = (far & 31).to_i16()
+        let x: u64 = 0
+        while x < size {
+            let v: simd<i16, 16> = std.simd.i16x16.load_slice(row, from + x)
+            if part != 0 { v = (v * number(32 - part) + std.simd.i16x16.load_slice(row, from + x + 1) * number(part) + number(16)) >> number(5) }
+            put(mut to, at + y * stride + x, v, size - x)
+            x += 16
+        }
+    }
+}
+
+/// Puts a square somewhere with its rows as columns.
+@inline(always) @overflow(wrap)
+priv fn lay_down(mut p: [i16], at: u64, stride: u64, size: u64, box: [i16]) {
+    for x in 0..size { let o: u64 = at + x * stride; for y in 0..size { p[o + y] = box[y * size + x] } }
+}
+
+/// Goes on from the dots around a square in one direction.
+@overflow(wrap)
+priv fn slant(mut p: [i16], at: u64, stride: u64, size: u64, way: u64, e: [i16; 176], edges: bool, deep: i32) {
+    let by: i32 = SLANTS[way]
+    let down: bool = way >= 18
+    // The row it's seen from starts at 64, with what it takes from the other side before that.
+    let row: [i16; 176] = [0; 176]
+    for i in 0..size * 2 + 1 { row[64 + i] = if down { e[MIDDLE + i] } else { e[MIDDLE - i] } }
+    if by < 0 {
+        let last: i32 = (size.to_i32() * by) >> 5
+        for i in 1..(-last + 1) {
+            let k: u64 = ((i * -BACKS[way] + 128) >> 8).to_u64()
+            row[64 - i.to_u64()] = if down { e[MIDDLE - k] } else { e[MIDDLE + k] }
+        }
+    }
+    if deep > 10 {
+        for y in 0..size {
+            let far: i32 = (y.to_i32() + 1) * by
+            let from: u64 = (65 + (far >> 5)).to_u64()
+            let part: i32 = far & 31
+            for x in 0..size { p[if down { at + y * stride + x } else { at + x * stride + y }] = (((32 - part) * row[from + x].to_i32() + part * row[from + x + 1].to_i32() + 16) >> 5).to_i16() }
+        }
+    } else {
+        if down { rows_of(mut p, at, stride, size, by, row) }
+        else if size <= 8 { let box: [i16; 80] = [0; 80]; rows_of(mut box, 0, size, size, by, row); lay_down(mut p, at, stride, size, box) }
+        else { let box: [i16; 1040] = [0; 1040]; rows_of(mut box, 0, size, size, by, row); lay_down(mut p, at, stride, size, box) }
+    }
+    if by != 0 || !edges { return }
+    let corner: i32 = e[MIDDLE].to_i32()
+    let most: i32 = (1 << deep) - 1
+    for i in 0..size {
+        if down { p[at + i * stride] = std.num.clamp(e[MIDDLE + 1].to_i32() + ((e[MIDDLE - 1 - i].to_i32() - corner) >> 1), 0, most).to_i16() }
+        else { p[at + i] = std.num.clamp(e[MIDDLE - 1].to_i32() + ((e[MIDDLE + 1 + i].to_i32() - corner) >> 1), 0, most).to_i16() }
+    }
+}

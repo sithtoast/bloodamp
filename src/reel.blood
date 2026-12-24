@@ -36,9 +36,12 @@ pub struct Still {
 priv struct Worker {
     reader: Option<bloodamp.reader.Reader> = .None,
     track: u64 = 0,
-    /// One decoder for each kind of pictures. For H.264, how many bytes say how long the parts of a packet are.
+    /// One decoder for each kind of pictures. For H.264 and H.265, which one it is, and how many bytes say how long
+    /// the parts of a packet are.
     vp8: bloodamp.vp8.Decoder = bloodamp.vp8.decoder(),
     h264: bloodamp.h264.Decoder = bloodamp.h264.decoder(),
+    h265: bloodamp.h265.Decoder = bloodamp.h265.decoder(),
+    newer: bool = false,
     size: Option<u64> = .None,
     /// How many quarters to turn the pictures to the right, and room for doing it.
     turned: u32 = 0,
@@ -58,11 +61,11 @@ priv struct Worker {
     ended: bool = true,
 }
 
-/// Added to times on their way through the H.264 decoder, which only counts up from 0.
+/// Added to times on their way through those two decoders, which only count up from 0.
 priv const EARLY: i64 = 1_000_000_000_000_000
 
 /// Does what it's asked until it's told to stop.
-pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, std.sys.Fs } {
+pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, std.sys.Fs, std.tasks.Tasks } {
     let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
     defer w.release()
     let me: Worker = Worker {}
@@ -94,7 +97,13 @@ pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std
 
 priv fn Worker.reset(mut m: Worker) {
     m.vp8.reset()
+    m.restart()
+}
+
+/// Forgets the pictures so far, to go on somewhere else.
+priv fn Worker.restart(mut m: Worker) {
     m.h264.reset()
+    m.h265.reset()
     m.drop()
 }
 
@@ -110,7 +119,8 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs } {
             m.track = r.tracks[i].number
             m.turned = r.tracks[i].turned
             m.size = .None
-            if r.tracks[i].codec == "V_MPEG4/ISO/AVC" { m.h264 = bloodamp.h264.decoder(); m.size = m.h264.set_up(r.tracks[i].setup) }
+            if r.tracks[i].codec == "V_MPEG4/ISO/AVC" { m.h264 = bloodamp.h264.decoder(); m.newer = false; m.size = m.h264.set_up(r.tracks[i].setup) }
+            if r.tracks[i].codec == "V_MPEGH/ISO/HEVC" { m.h265 = bloodamp.h265.decoder(); m.newer = true; m.size = m.h265.set_up(r.tracks[i].setup) }
             m.reader = .Some(r)
         }
     } catch { bloodamp.pcm.Error { .. } => () }
@@ -124,7 +134,7 @@ priv fn Worker.read(mut m: Worker) -> Option<i64> needs { std.sys.Fs } {
 }
 
 /// Whether what was read last needs nothing before it.
-priv fn Worker.is_key(m: Worker) -> bool { match m.size { .Some(n) => bloodamp.h264.is_key(m.later, n) || (if m.reader is .Some(r) { r.is_key() } else { false }), .None => bloodamp.vp8.is_key(m.later) } }
+priv fn Worker.is_key(m: Worker) -> bool { match m.size { .Some(n) => (if m.newer { bloodamp.h265.is_key(m.later, n) } else { bloodamp.h264.is_key(m.later, n) }) || (if m.reader is .Some(r) { r.is_key() } else { false }), .None => bloodamp.vp8.is_key(m.later) } }
 
 /// Goes to a place no later than `at` in the file, and finds the first packet there that needs no others.
 priv fn Worker.look(mut m: Worker, at: u64) -> Option<i64> needs { std.sys.Fs } {
@@ -145,8 +155,7 @@ priv fn Worker.seek(mut m: Worker, at: u64) needs { std.sys.Fs } {
     m.from = at.to_i64()
     m.late = m.from
     if m.reader is .Some(r) { if r.last(m.track) > 0 { m.late = std.num.min(m.late, r.last(m.track)) } }
-    m.h264.reset()
-    m.drop()
+    m.restart()
     let from: u64 = at
     let step: u64 = 2_000_000_000
     loop {
@@ -163,15 +172,15 @@ priv fn Worker.hurry(mut m: Worker, to: u64) needs { std.sys.Fs } {
     let at: i64 = to.to_i64()
     if at < now + 500_000_000 { return }
     let place: Option<bloodamp.reader.Place> = if m.reader is .Some(r) { .Some(r.place(m.track)) } else { .None }
-    if m.look(to) is .Some(t) { if t > now && t <= at { m.h264.reset(); m.drop(); m.take(.Some(t)); return } }
+    if m.look(to) is .Some(t) { if t > now && t <= at { m.restart(); m.take(.Some(t)); return } }
     // It has to be done the long way, but for the pictures that nothing else needs.
     m.late = at
     match move std.mem.replace(mut m.reader, .None) { .Some(r) => { if place is .Some(p) { r.go_back(m.track, p) }; m.reader = .Some(r) }, .None => () }
 }
 
 /// Decodes a packet, and sends off what comes of it if that's to be seen.
-priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Fs } {
-    if m.size is .Some(n) { m.step_h264(n, news, w); return }
+priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Fs, std.tasks.Tasks } {
+    if m.size is .Some(n) { m.step_later(n, news, w); return }
     let .Some(time) = m.time else { return }
     // Nothing at all means the same picture again.
     let shown: bool = bloodamp.vp8.is_shown(m.packet)
@@ -186,10 +195,10 @@ priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wai
     if next.is_none() { m.ended = true; let _ = news.send(.End { turn: m.turn }); w.ring() }
 }
 
-/// The same for H.264, where pictures come out in another order than they go in, so some time later.
-priv fn Worker.step_h264(mut m: Worker, size: u64, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Fs } {
+/// The same for H.264 and H.265, where pictures come out in another order than they go in, so some time later.
+priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Fs, std.tasks.Tasks } {
     let p: bloodamp.vp8.Picture = m.free.pop() ?? bloodamp.vp8.Picture {}
-    if m.h264.picture(mut p) is .Some(t) {
+    if (if m.newer { m.h265.picture(mut p) } else { m.h264.picture(mut p) }) is .Some(t) {
         let time: i64 = t.to_i64() - EARLY
         let s: Still = Still { turn: m.turn, at: std.num.max(time, 0).to_u64(), p }
         // Of the pictures before the place to start from, only the last is still on then.
@@ -208,10 +217,12 @@ priv fn Worker.step_h264(mut m: Worker, size: u64, news: std.sync.Channel<News>,
         return
     }
     // The last one before that is still on then, so those just before it are decoded too.
-    if time + 250_000_000 >= m.late || !bloodamp.h264.is_spare(m.packet, size) { m.h264.decode(m.packet, size, std.num.max(time + EARLY, 0).to_u64()) }
+    let spare: bool = time + 250_000_000 < m.late && (if m.newer { m.h265.is_spare(m.packet, size) } else { bloodamp.h264.is_spare(m.packet, size) })
+    let at: u64 = std.num.max(time + EARLY, 0).to_u64()
+    if !spare { if m.newer { m.h265.decode(m.packet, size, at) } else { m.h264.decode(m.packet, size, at) } }
     let next: Option<i64> = m.read()
     m.take(next)
-    if next.is_none() { m.h264.end() }
+    if next.is_none() { if m.newer { m.h265.end() } else { m.h264.end() } }
 }
 
 priv fn Worker.send(mut m: Worker, move s: Still, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api } {

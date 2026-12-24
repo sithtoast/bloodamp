@@ -1,0 +1,474 @@
+/// The parts of H.265 that say how the rest is stored: for films, for pictures and for slices.
+namespace bloodamp.h265
+
+/// How many bits it takes to tell `n` things apart.
+priv fn bits_for(n: u64) -> u64 { let k: u64 = 0; while 1u64 << k < n { k += 1 }; k }
+
+/// Skips what kind of film it is and which decoders can play it.
+priv fn skip_level(s: [u8], mut b: bloodamp.h264.Bits, more: u64) {
+    b.at += 96
+    let there: [bool; 16] = [false; 16]
+    for i in 0..more { there[i * 2 & 15] = b.bit(s); there[i * 2 + 1 & 15] = b.bit(s) }
+    if more > 0 { b.at += 2 * (8 - more) }
+    for i in 0..more { if there[i * 2 & 15] { b.at += 88 }; if there[i * 2 + 1 & 15] { b.at += 8 } }
+}
+
+/// The scales for every size, each with six kinds, spread out to one number for each coefficient.
+priv const SCALES_AT: [u64; 4] = [0, 96, 480, 2016]
+priv const SCALES_SIZE: u64 = 8160
+
+/// Reads how finely coefficients are stored, or takes the usual ways.
+@overflow(wrap)
+priv fn read_scales(s: [u8], mut b: bloodamp.h264.Bits, told: bool) -> Vec<u8> {
+    let lists: Vec<u8> = std.Vec.filled(24 * 64, 16u8)
+    let flat: [i32; 24] = [16; 24]
+    for size in 0..4u64 {
+        for kind in 0..6u64 {
+            let to: u64 = (size * 6 + kind) * 64
+            let usual: bool = !told || size == 3 && kind % 3 != 0
+            let whole: u64 = if size == 0 { 16 } else { 64 }
+            if usual || !b.bit(s) {
+                let back: u64 = if usual { 0 } else { b.number(s).to_u64() * (if size == 3 { 3 } else { 1 }) }
+                if back == 0 || back > kind { if size > 0 { for i in 0..64u64 { lists[to + i] = SCALES[(if kind >= 3 { 64u64 } else { 0 }) + i] } }; continue }
+                for i in 0..64u64 { lists[to + i] = lists[to - back * 64 + i] }
+                flat[size * 6 + kind] = flat[size * 6 + kind - back]
+                continue
+            }
+            let next: i32 = 8
+            if size > 1 { next = b.signed(s) + 8 & 255; flat[size * 6 + kind] = next }
+            for i in 0..whole { next = next + b.signed(s) & 255; lists[to + i] = next.to_u8() }
+        }
+    }
+    let out: Vec<u8> = std.Vec.filled(SCALES_SIZE, 16u8)
+    for size in 0..4u64 {
+        let n: u64 = 4u64 << size
+        let whole: u64 = if size == 0 { 16 } else { 64 }
+        let cell: u64 = if size == 0 { 1 } else { n / 8 }
+        for kind in 0..6u64 {
+            let to: u64 = SCALES_AT[size] + kind * n * n
+            for i in 0..whole {
+                let at: u8 = ORDERS[(if size == 0 { 5 } else { 21u64 }) + i]
+                for y in 0..cell { for x in 0..cell { out[to + ((at >> 4).to_u64() * cell + y) * n + (at & 15).to_u64() * cell + x] = lists[(size * 6 + kind) * 64 + i] } }
+            }
+            if size > 1 { out[to] = flat[size * 6 + kind].to_u8() }
+        }
+    }
+    out
+}
+
+/// Reads which pictures are kept, which may be told by how that differs from an earlier set.
+@overflow(wrap)
+priv fn read_set(s: [u8], mut b: bloodamp.h264.Bits, sets: Vec<Set>, last: bool) -> Option<Set> {
+    let out: Set = Set {}
+    let n: u64 = sets.len()
+    if n > 0 && b.bit(s) {
+        let back: u64 = if last { b.number(s).to_u64() + 1 } else { 1 }
+        if back > n { return .None }
+        let from: Set = sets[n - back]
+        let minus: bool = b.bit(s)
+        let by: i32 = (std.num.min(b.number(s), 0x7fff) + 1).to_i32()
+        if minus { by = -by }
+        let used: [bool; 17] = [false; 17]
+        let there: [bool; 17] = [true; 17]
+        for i in 0..from.count + 1 { used[i] = b.bit(s); if !used[i] { there[i] = b.bit(s) } }
+        // Those before the picture from near to far, then those after it.
+        for side in 0..2u64 {
+            for k in 0..from.count + 1 {
+                // The other side's come first, the nearest last, then the picture that the set was for.
+                let other: u64 = if side == 0 { from.count - from.before } else { from.before }
+                let i: u64 = if k < other { if side == 0 { from.count - 1 - k } else { from.before - 1 - k } } else if k == other { from.count } else if side == 0 { k - other - 1 } else { from.before + k - other - 1 }
+                let far: i32 = by + (if i == from.count { 0 } else { from.far[i & 15] })
+                if !there[i] || (if side == 0 { far >= 0 } else { far <= 0 }) { continue }
+                if out.count >= 16 { return .None }
+                out.far[out.count] = far
+                out.used[out.count] = used[i]
+                out.count += 1
+            }
+            if side == 0 { out.before = out.count }
+        }
+        return .Some(out)
+    }
+    out.before = b.number(s).to_u64()
+    out.count = b.number(s).to_u64() + out.before
+    if out.count > 16 { return .None }
+    let far: i32 = 0
+    for i in 0..out.count {
+        if i == out.before { far = 0 }
+        let step: i32 = (std.num.min(b.number(s), 0x7fff) + 1).to_i32()
+        far += if i < out.before { -step } else { step }
+        out.far[i] = far
+        out.used[i] = b.bit(s)
+    }
+    .Some(out)
+}
+
+@overflow(wrap)
+priv fn read_film(s: [u8], mut b: bloodamp.h264.Bits) -> (u64, Film) {
+    let f: Film = Film {}
+    b.at += 4
+    let more: u64 = b.take(s, 3).to_u64()
+    f.layers = more.to_u32() + 1
+    let _ = b.bit(s)
+    let kind: u64 = b.at + 3
+    f.later = b.take(s, 8) & 31 >= 4
+    b.at = kind + 5
+    while b.at < kind + 37 { let i: u64 = b.at - kind - 5; if b.bit(s) && i >= 4 && i < 12 { f.later = true } }
+    b.at = kind - 3
+    skip_level(s, mut b, more)
+    let n: u64 = b.number(s).to_u64()
+    if n > 15 || more > 6 { return (99, f) }
+    let chroma: u32 = b.number(s)
+    // Only half as many dots for colour each way, or none.
+    if chroma > 1 { return (n, f) }
+    f.grey = chroma == 0
+    f.w = b.number(s).to_u64()
+    f.h = b.number(s).to_u64()
+    if f.w < 8 || f.h < 8 || f.w > 16384 || f.h > 16384 || f.w * f.h > MOST_DOTS { return (n, f) }
+    if b.bit(s) {
+        for i in 0..4u64 { f.cut[i] = b.number(s).to_u64() * (if f.grey { 1 } else { 2 }) }
+        if f.cut[0] + f.cut[1] >= f.w || f.cut[2] + f.cut[3] >= f.h { f.cut = [0; 4] }
+    }
+    for i in 0..2u64 { let deep: u32 = b.number(s); if deep > 4 { return (n, f) }; f.deep[i] = deep.to_i32() + 8 }
+    f.order_bits = b.number(s).to_u64() + 4
+    if f.order_bits > 16 { return (n, f) }
+    // Only what's said last counts, as that's for everything.
+    for _ in 0..(if b.bit(s) { more + 1 } else { 1 }) { f.room = b.number(s).to_u64() + 1; f.ahead = b.number(s).to_u64(); f.late = b.number(s).to_u64() }
+    f.ahead = std.num.min(f.ahead, 16)
+    f.room = std.num.min(f.room, 17)
+    if f.late > 0 { f.late = std.num.min(f.late - 1, 1000) + f.ahead } else { f.late = 1_000_000 }
+    f.small = b.number(s).to_u64() + 3
+    f.big = b.number(s).to_u64() + f.small
+    f.turn_small = b.number(s).to_u64() + 2
+    f.turn_big = b.number(s).to_u64() + f.turn_small
+    if f.big > 6 || f.big < 4 || f.turn_small >= f.small || f.turn_big > 5 || f.turn_big > f.big { return (n, f) }
+    if f.w & ((1u64 << f.small) - 1) != 0 || f.h & ((1u64 << f.small) - 1) != 0 { return (n, f) }
+    f.deep_inter = b.number(s).to_u64()
+    f.deep_intra = b.number(s).to_u64()
+    if f.deep_inter > 4 || f.deep_intra > 4 { return (n, f) }
+    f.scaled = b.bit(s)
+    if f.scaled { let told: bool = b.bit(s); f.scales = read_scales(s, mut b, told) }
+    f.uneven = b.bit(s)
+    f.evened = b.bit(s)
+    f.plain = b.bit(s)
+    if f.plain {
+        for i in 0..2u64 { f.plain_deep[i] = b.take(s, 4).to_u64() + 1; if f.plain_deep[i] > f.deep[i].to_u64() { return (n, f) } }
+        f.plain_small = b.number(s).to_u64() + 3
+        f.plain_big = b.number(s).to_u64() + f.plain_small
+        if f.plain_big > 5 { return (n, f) }
+        f.plain_kept = b.bit(s)
+    }
+    let sets: u32 = b.number(s)
+    if sets > 64 { return (n, f) }
+    for _ in 0..sets { match read_set(s, mut b, f.sets, false) { .Some(x) => f.sets.push(x), .None => return (n, f) } }
+    f.long = b.bit(s)
+    if f.long {
+        let k: u32 = b.number(s)
+        if k > 32 { return (n, f) }
+        for _ in 0..k { f.long_lows.push(b.take(s, f.order_bits).to_i32()); f.long_used.push(b.bit(s)) }
+    }
+    f.traced = b.bit(s)
+    f.strong = b.bit(s)
+    if b.bit(s) { read_extras(s, mut b, mut f, more) }
+    if f.later && b.at < b.end && b.bit(s) {
+        let kinds: u32 = b.take(s, 8)
+        if kinds & 128 != 0 {
+            f.turned = b.bit(s)
+            f.skip_odds = b.bit(s)
+            f.run_known = b.bit(s)
+            f.run_told = b.bit(s)
+            let wider: bool = b.bit(s)
+            f.unsoftened = b.bit(s)
+            f.fine = b.bit(s)
+            f.learning = b.bit(s)
+            // Two things that only studios use.
+            if b.bit(s) || wider { return (n, f) }
+        }
+        // Pictures of what's on a screen are stored quite differently.
+        if kinds & 16 != 0 { return (n, f) }
+    }
+    f.ok = b.at <= b.end + 32
+    (n, f)
+}
+
+/// The part that isn't needed to decode, but to show things right.
+@overflow(wrap)
+priv fn read_extras(s: [u8], mut b: bloodamp.h264.Bits, mut f: Film, more: u64) {
+    if b.bit(s) {
+        let kind: u32 = b.take(s, 8)
+        if kind == 255 { f.wide = b.take(s, 16); f.high = b.take(s, 16) }
+        else if kind < 17 { f.wide = bloodamp.h264.SHAPES[kind.to_u64() * 2]; f.high = bloodamp.h264.SHAPES[kind.to_u64() * 2 + 1] }
+        if f.wide == 0 || f.high == 0 { f.wide = 1; f.high = 1 }
+    }
+    if b.bit(s) { let _ = b.bit(s) }
+    if b.bit(s) {
+        let _ = b.take(s, 3)
+        f.tone.full = b.bit(s)
+        if b.bit(s) { f.tone.primaries = b.take(s, 8); f.tone.curve = b.take(s, 8); f.tone.matrix = b.take(s, 8) }
+    }
+    if b.bit(s) { let _ = b.number(s); let _ = b.number(s) }
+    let _ = b.take(s, 3)
+    if b.bit(s) { for _ in 0..4u64 { let _ = b.number(s) } }
+    if b.bit(s) {
+        b.at += 64
+        if b.bit(s) { let _ = b.number(s) }
+        if b.bit(s) { skip_buffers(s, mut b, more) }
+    }
+    if b.bit(s) { let _ = b.take(s, 3); for _ in 0..5u64 { let _ = b.number(s) } }
+}
+
+/// Skips how a film's data has to come in.
+@overflow(wrap)
+priv fn skip_buffers(s: [u8], mut b: bloodamp.h264.Bits, more: u64) {
+    let kinds: [bool; 2] = [b.bit(s), b.bit(s)]
+    let finer: bool = false
+    if kinds[0] || kinds[1] {
+        finer = b.bit(s)
+        if finer { b.at += 19 }
+        b.at += if finer { 27 } else { 23 }
+    }
+    for _ in 0..more + 1 {
+        let fixed: bool = b.bit(s)
+        if !fixed { fixed = b.bit(s) }
+        let low: bool = false
+        if fixed { let _ = b.number(s) } else { low = b.bit(s) }
+        let n: u32 = if low { 0 } else { b.number(s) }
+        if n > 31 { return }
+        for k in 0..2u64 { if kinds[k] { for _ in 0..n + 1 { for _ in 0..(if finer { 4u64 } else { 2 }) { let _ = b.number(s) }; let _ = b.bit(s) } } }
+    }
+}
+
+@overflow(wrap)
+priv fn read_style(s: [u8], mut b: bloodamp.h264.Bits) -> (u64, Style) {
+    let y: Style = Style {}
+    let n: u64 = b.number(s).to_u64()
+    y.film = b.number(s).to_u64()
+    if n > 63 || y.film > 15 { return (99, y) }
+    y.parts = b.bit(s)
+    y.shown_told = b.bit(s)
+    y.extra = b.take(s, 3).to_u64()
+    y.hiding = b.bit(s)
+    y.start_told = b.bit(s)
+    for i in 0..2u64 { y.refs[i] = b.number(s).to_u64() + 1; if y.refs[i] > 15 { return (n, y) } }
+    y.qp = 26 + b.signed(s)
+    y.strict = b.bit(s)
+    y.skips = b.bit(s)
+    y.steps = b.bit(s)
+    if y.steps { y.step_depth = b.number(s).to_u64(); if y.step_depth > 3 { return (n, y) } }
+    for i in 0..2u64 { y.colour[i] = std.num.clamp(b.signed(s), -12, 12) }
+    y.colour_told = b.bit(s)
+    for i in 0..2u64 { y.weighted[i] = b.bit(s) }
+    y.exact = b.bit(s)
+    y.tiles = b.bit(s)
+    y.by_row = b.bit(s)
+    if y.tiles {
+        let across: u64 = b.number(s).to_u64()
+        let down: u64 = b.number(s).to_u64()
+        if across > 1023 || down > 1023 { return (n, y) }
+        y.even = b.bit(s)
+        for _ in 0..across { y.columns.push(if y.even { 0 } else { b.number(s).to_u64() + 1 }) }
+        for _ in 0..down { y.lines.push(if y.even { 0 } else { b.number(s).to_u64() + 1 }) }
+        y.across_tiles = b.bit(s)
+    }
+    y.across_slices = b.bit(s)
+    if b.bit(s) {
+        y.smooth_told = b.bit(s)
+        y.smooth = !b.bit(s)
+        if y.smooth { y.beta = std.num.clamp(b.signed(s) * 2, -12, 12); y.clip = std.num.clamp(b.signed(s) * 2, -12, 12) }
+    }
+    y.own_scales = b.bit(s)
+    if y.own_scales { y.scales = read_scales(s, mut b, true) }
+    y.reordered = b.bit(s)
+    y.shared = b.number(s).to_u64() + 2
+    y.more = b.bit(s)
+    y.ok = y.shared <= 6
+    if b.at < b.end && b.bit(s) {
+        y.later_ok = false
+        let kinds: u32 = b.take(s, 8)
+        if kinds & 128 != 0 {
+            if y.skips { y.skip_size = b.number(s).to_u64() + 2 }
+            // Colours told by how they differ from the brightness need as many dots.
+            if b.bit(s) { return (n, y) }
+            if b.bit(s) {
+                y.shift_depth = b.number(s).to_u64()
+                let k: u32 = b.number(s)
+                if k > 5 || y.shift_depth > 3 { return (n, y) }
+                for _ in 0..k + 1 { y.shifts.push([std.num.clamp(b.signed(s), -12, 12), std.num.clamp(b.signed(s), -12, 12)]) }
+            }
+            for i in 0..2u64 { y.even_scale[i] = std.num.min(b.number(s), 2).to_i32() }
+        }
+        y.later_ok = kinds & 16 == 0 && y.skip_size <= 5
+    }
+    (n, y)
+}
+
+/// Reads the start of a slice, and puts the slice with the others of its picture.
+@overflow(wrap)
+priv fn take_slice(mut d: Decoder, move s: Vec<u8>, b: bloodamp.h264.Bits, kind: u8, layer: u8, time: u64) {
+    let b: bloodamp.h264.Bits = b
+    let first: bool = b.bit(s)
+    let any: bool = kind >= 16
+    let w: Whole = Whole { kind, layer }
+    if any { w.drops = b.bit(s) }
+    let style: u64 = b.number(s).to_u64()
+    if style > 63 || !d.styles[style].ok || !d.films[d.styles[style].film].ok { return }
+    if first {
+        d.open = false
+        // Pictures can only be made from one that needs no others on.
+        if any { d.started = true; w.fresh = kind < 21 || d.ended; d.ended = false; if w.fresh { d.skipping = kind == 21 || kind <= 18 } else { d.skipping = false } }
+        if !d.started || d.skipping && (kind == 8 || kind == 9) { return }
+    } else if !d.open { return }
+    let y: Style = d.styles[style].clone()
+    let f: Film = d.films[y.film].clone()
+    if !f.later { y.skip_size = 2; y.shift_depth = 0; y.shifts.clear(); y.even_scale = [0; 2] }
+    else if !y.later_ok { return }
+    let across: u64 = (f.w + (1u64 << f.big) - 1) >> f.big
+    let down: u64 = (f.h + (1u64 << f.big) - 1) >> f.big
+    let h: Head = Head {}
+    if !first {
+        if y.parts { h.part = b.bit(s) }
+        h.first = b.take(s, bits_for(across * down)).to_u64()
+        if h.first >= across * down || h.first == 0 { return }
+    }
+    let part: bool = h.part
+    if part {
+        let last: u64 = d.jobs.len() - 1
+        let k: u64 = d.jobs[last].slices.len()
+        if k == 0 { return }
+        let at: u64 = h.first
+        h = d.jobs[last].slices[k - 1].head.clone()
+        h.part = true
+        h.first = at
+    } else {
+        h.start = h.first
+        if !read_head(s, mut b, f, y, mut w, mut h) { return }
+    }
+    if y.tiles || y.by_row {
+        let n: u64 = b.number(s).to_u64()
+        if n > across * down { return }
+        if n > 0 { let len: u64 = b.number(s).to_u64() + 1; if len > 32 { return }; b.at += n * len }
+    }
+    if y.more { let n: u64 = b.number(s).to_u64(); b.at += n * 8 }
+    b.at = (b.at + 8) / 8
+    if b.at * 8 >= b.end { return }
+    if first {
+        let j: Job = d.done.pop() ?? Job {}
+        j.film = f
+        j.style = y
+        j.whole = w
+        j.time = time
+        j.slices.clear()
+        d.jobs.push(j)
+        d.open = true
+    }
+    let last: u64 = d.jobs.len() - 1
+    // The picture's first slice says how it's all stored.
+    if d.jobs[last].slices.len() < 4096 { d.jobs[last].slices.push(Slice { head: h, data: s, at: b.at }) }
+}
+
+@overflow(wrap)
+priv fn read_head(s: [u8], mut b: bloodamp.h264.Bits, f: Film, y: Style, mut w: Whole, mut h: Head) -> bool {
+    b.at += y.extra
+    h.kind = b.number(s)
+    if h.kind > 2 { return false }
+    if y.shown_told { w.shown = b.bit(s) }
+    let used: u64 = 0
+    // Only two kinds of picture start with nothing before them.
+    if w.kind != 19 && w.kind != 20 {
+        w.order_low = b.take(s, f.order_bits).to_i32()
+        if !b.bit(s) { match read_set(s, mut b, f.sets, true) { .Some(x) => w.set = x, .None => return false } }
+        else {
+            if f.sets.is_empty() { return false }
+            let i: u64 = b.take(s, bits_for(f.sets.len())).to_u64()
+            if i >= f.sets.len() { return false }
+            w.set = f.sets[i]
+        }
+        for i in 0..w.set.count { if w.set.used[i] { used += 1 } }
+        if f.long {
+            let known: u64 = f.long_lows.len()
+            let n: u64 = if known > 0 { b.number(s).to_u64() } else { 0 }
+            w.long_count = b.number(s).to_u64() + n
+            if n > 16 || w.long_count > 16 { return false }
+            let back: i32 = 0
+            for i in 0..w.long_count {
+                if i < n {
+                    let k: u64 = b.take(s, bits_for(known)).to_u64()
+                    if k >= known { return false }
+                    w.longs[i] = f.long_lows[k]
+                    w.long_used[i] = f.long_used[k]
+                } else { w.longs[i] = b.take(s, f.order_bits).to_i32(); w.long_used[i] = b.bit(s) }
+                if i == 0 || i == n { back = 0 }
+                w.long_whole[i] = b.bit(s)
+                if w.long_whole[i] { back += std.num.min(b.number(s), 0xffff).to_i32(); w.longs[i] -= back << f.order_bits.to_i32() }
+                if w.long_used[i] { used += 1 }
+            }
+        }
+        if f.traced { h.traced = b.bit(s) }
+    }
+    if f.evened { h.evened[0] = b.bit(s); if !f.grey { h.evened[1] = b.bit(s) } }
+    if h.kind != I {
+        h.refs = [y.refs[0], if h.kind == B { y.refs[1] } else { 0 }]
+        if b.bit(s) { h.refs[0] = b.number(s).to_u64() + 1; if h.kind == B { h.refs[1] = b.number(s).to_u64() + 1 } }
+        if h.refs[0] > 16 || h.refs[1] > 16 { return false }
+        if y.reordered && used > 1 {
+            for list in 0..(if h.kind == B { 2u64 } else { 1 }) {
+                h.changed[list] = b.bit(s)
+                if h.changed[list] { for i in 0..h.refs[list] { h.entries[list * 16 + i] = b.take(s, bits_for(used)).to_u8() } }
+            }
+        }
+        if h.kind == B { h.still_second = b.bit(s) }
+        let other: bool = y.start_told && b.bit(s)
+        h.start_kind = if (h.kind == P) != other { 1 } else { 2 }
+        if h.traced {
+            if h.kind == B && !b.bit(s) { h.trace_list = 1 }
+            if h.refs[h.trace_list] > 1 { h.trace_ref = b.number(s).to_u64(); if h.trace_ref >= h.refs[h.trace_list] { return false } }
+        }
+        h.weighted = y.weighted[if h.kind == P { 0 } else { 1u64 }]
+        if h.weighted { read_weights(s, mut b, f, mut h) }
+        let less: u64 = b.number(s).to_u64()
+        if less > 4 { return false }
+        h.merges = 5 - less
+    }
+    h.qp = y.qp + b.signed(s)
+    if h.qp < -6 * (f.deep[0] - 8) || h.qp > 51 { return false }
+    h.colour = y.colour
+    if y.colour_told { for i in 0..2u64 { h.colour[i] = std.num.clamp(h.colour[i] + b.signed(s), -24, 24) } }
+    if !y.shifts.is_empty() { h.shifted = b.bit(s) }
+    let told: bool = y.smooth_told && b.bit(s)
+    h.smooth = y.smooth
+    h.beta = y.beta
+    h.clip = y.clip
+    if told {
+        h.smooth = !b.bit(s)
+        if h.smooth { h.beta = std.num.clamp(b.signed(s) * 2, -12, 12); h.clip = std.num.clamp(b.signed(s) * 2, -12, 12) }
+    }
+    h.across = y.across_slices
+    if y.across_slices && (h.evened[0] || h.evened[1] || h.smooth) { h.across = b.bit(s) }
+    b.at < b.end
+}
+
+@overflow(wrap)
+priv fn read_weights(s: [u8], mut b: bloodamp.h264.Bits, f: Film, mut h: Head) {
+    h.weight_bits[0] = std.num.min(b.number(s), 7).to_i32()
+    if !f.grey { h.weight_bits[1] = std.num.clamp(h.weight_bits[0] + b.signed(s), 0, 7) }
+    for list in 0..2u64 {
+        let there: [[bool; 16]; 2] = [[false; 16]; 2]
+        for k in 0..(if f.grey { 1u64 } else { 2 }) { for i in 0..h.refs[list] { there[k][i] = b.bit(s) } }
+        for i in 0..16u64 {
+            let w: Weight = Weight { by: [1 << h.weight_bits[0], 1 << h.weight_bits[1], 1 << h.weight_bits[1]] }
+            if there[0][i] {
+                w.by[0] += b.signed(s)
+                w.plus[0] = b.signed(s) << (if f.fine { 0 } else { f.deep[0] - 8 })
+            }
+            if there[1][i] {
+                let half: i32 = if f.fine { 1 << (f.deep[1] - 1) } else { 128 }
+                for k in 1..3u64 {
+                    w.by[k] += b.signed(s)
+                    w.plus[k] = std.num.clamp(half + b.signed(s) - ((half * w.by[k]) >> h.weight_bits[1]), -half, half - 1) << (if f.fine { 0 } else { f.deep[1] - 8 })
+                }
+            }
+            // A damaged film can say anything.
+            for k in 0..3u64 { w.by[k] = std.num.clamp(w.by[k], -1024, 1023); w.plus[k] = std.num.clamp(w.plus[k], -8192, 8191) }
+            h.weights.push(w)
+        }
+    }
+}

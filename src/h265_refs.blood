@@ -1,0 +1,207 @@
+/// Keeps the pictures that others refer to, and puts pictures in the order they're shown in.
+namespace bloodamp.h265
+
+/// Finds the place of a picture in order. At a new start, what was before it is shown or forgotten.
+@overflow(wrap)
+priv fn place(mut d: Decoder, j: Job) -> i32 {
+    let w: Whole = j.whole
+    let whole: i32 = 1i32 << j.film.order_bits.to_i32()
+    let high: i32 = 0
+    if w.fresh {
+        // Those that would come after a picture that films are often cut at can't be right either.
+        if w.drops || w.kind == 21 { for f in mut d.frames { f.waits = false } } else { show_all(mut d) }
+        for f in mut d.frames { f.kept = 0 }
+    } else {
+        high = d.last_high
+        if w.order_low < d.last_low && d.last_low - w.order_low >= whole / 2 { high += whole }
+        else if w.order_low > d.last_low && w.order_low - d.last_low > whole / 2 { high -= whole }
+    }
+    if w.layer == 0 && !(w.kind >= 6 && w.kind <= 9) && !(w.kind <= 14 && w.kind & 1 == 0) { d.last_low = w.order_low; d.last_high = high }
+    high + w.order_low
+}
+
+/// Whether a picture is like those of a film, so that they can refer to it.
+priv fn fits(f: Frame, film: Film) -> bool {
+    f.w == film.w && f.h == film.h && f.stride == (film.w + (1u64 << film.big) - 1) >> film.big << film.big && f.deep[0] == film.deep[0] && f.deep[1] == film.deep[1] && f.c.is_empty() == film.grey
+}
+
+/// Finds the pictures that one refers to, and lets go of those that aren't needed any more.
+@overflow(wrap)
+priv fn refer(mut d: Decoder, j: Job, order: i32) -> Vec<Refs> {
+    let w: Whole = j.whole
+    // First those before it, then those after it, then those that are kept for long.
+    let ids: [i32; 32] = [-1; 32]
+    let keep: Vec<u8> = std.Vec.filled(d.frames.len(), 0u8)
+    let lows: i32 = (1i32 << j.film.order_bits.to_i32()) - 1
+    let wanted: Vec<(u64, i32, u8)> = []
+    for i in 0..w.long_count {
+        let id: i32 = -1
+        let place: i32 = if w.long_whole[i] { w.longs[i] + order - w.order_low } else { w.longs[i] }
+        for k in 0..d.frames.len() {
+            let f: Frame = d.frames[k]
+            if f.kept == 0 || !fits(f, j.film) { continue }
+            if (if w.long_whole[i] { f.order } else { f.order & lows }) == place { id = f.id; keep[k] = 2 }
+        }
+        ids[16 + i] = id
+        if id < 0 { wanted.push((16 + i, place, 2)) }
+    }
+    for i in 0..std.num.min(w.set.count, 16) {
+        let id: i32 = -1
+        for k in 0..d.frames.len() {
+            let f: Frame = d.frames[k]
+            if f.kept == 1 && keep[k] == 0 && f.order == order + w.set.far[i] && fits(f, j.film) { id = f.id; keep[k] = 1 }
+        }
+        ids[i] = id
+        if id < 0 && w.set.used[i] { wanted.push((i, order + w.set.far[i], 1)) }
+    }
+    for k in 0..d.frames.len() { d.frames[k].kept = keep[k] }
+    drop_unused(mut d)
+    show_for_room(mut d, j.film)
+    drop_unused(mut d)
+    // Something grey stands in for any that aren't there, or better, what comes closest.
+    for (i, o, kept) in wanted {
+        let f: Frame = stand_in(mut d, j.film, o)
+        f.kept = kept
+        ids[i] = f.id
+        d.frames.push(f)
+    }
+
+    let list: [Vec<(i32, bool)>; 2] = [[], []]
+    for i in 0..w.set.before { if w.set.used[i] { list[0].push((ids[i], false)) } }
+    for i in w.set.before..w.set.count { if w.set.used[i] { list[0].push((ids[i], false)); list[1].push((ids[i], false)) } }
+    for i in 0..w.set.before { if w.set.used[i] { list[1].push((ids[i], false)) } }
+    for i in 0..w.long_count { if w.long_used[i] { list[0].push((ids[16 + i], true)); list[1].push((ids[16 + i], true)) } }
+
+    let out: Vec<Refs> = []
+    for s in j.slices {
+        let r: Refs = Refs { count: s.head.refs }
+        if s.head.kind == I { out.push(r); continue }
+        if list[0].is_empty() {
+            // It says it refers to others, but not to which.
+            let f: Frame = stand_in(mut d, j.film, order)
+            list[0].push((f.id, false))
+            list[1].push((f.id, false))
+            d.frames.push(f)
+        }
+        for l in 0..2u64 {
+            for i in 0..16u64 {
+                let k: u64 = if s.head.changed[l] && i < s.head.refs[l] { s.head.entries[l * 16 + i].to_u64() } else { i }
+                let (id, long) = list[l][k % list[l].len()]
+                for n in 0..d.frames.len() {
+                    if d.frames[n].id != id { continue }
+                    r.at[l * 16 + i] = n.to_u16()
+                    r.order[l * 16 + i] = d.frames[n].order
+                    r.long[l * 16 + i] = long
+                    if i < s.head.refs[l] && (l == 0 || s.head.kind == B) && d.frames[n].order > order { r.all_before = false }
+                }
+            }
+        }
+        if s.head.traced { r.trace = .Some(r.at[(s.head.trace_list & 1) * 16 + (s.head.trace_ref & 15)].to_u64()) }
+        out.push(r)
+    }
+    out
+}
+
+/// A picture to use when one is missing: like the one closest to it, or grey.
+@overflow(wrap)
+priv fn stand_in(mut d: Decoder, film: Film, order: i32) -> Frame {
+    let f: Frame = new_frame(mut d, film)
+    f.order = order
+    f.missing = true
+    if !like_nearest(mut f, d.frames, order) {
+        let _ = std.slice.fill(mut f.y[..], 1i16 << (film.deep[0] - 1).to_i16())
+        let _ = std.slice.fill(mut f.c[..], 1i16 << (film.deep[1] - 1).to_i16())
+    }
+    let _ = std.slice.fill(mut f.traces[..], Trace {})
+    f
+}
+
+/// Fills a picture with what the one closest to it shows. False if there's none.
+@overflow(wrap)
+priv fn like_nearest(mut f: Frame, frames: Vec<Frame>, order: i32) -> bool {
+    let best: u64 = frames.len()
+    let far: i32 = 0
+    for k in 0..frames.len() {
+        let g: Frame = frames[k]
+        if g.w != f.w || g.h != f.h || g.stride != f.stride || g.rows != f.rows || g.deep[0] != f.deep[0] || g.deep[1] != f.deep[1] || g.c.len() != f.c.len() || g.missing { continue }
+        let n: i32 = (g.order - order).abs()
+        if best == frames.len() || n < far { best = k; far = n }
+    }
+    if best == frames.len() { return false }
+    let _ = std.slice.copy_from(mut f.y[..], frames[best].y)
+    let _ = std.slice.copy_from(mut f.c[..], frames[best].c)
+    true
+}
+
+/// Room for a picture. What's in it is left over from another one.
+@overflow(wrap)
+priv fn new_frame(mut d: Decoder, film: Film) -> Frame {
+    let f: Frame = d.spare.pop() ?? Frame {}
+    let big: u64 = film.big
+    f.w = film.w
+    f.h = film.h
+    f.cut = film.cut
+    f.deep = film.deep
+    f.tone = film.tone
+    f.stride = (film.w + (1u64 << big) - 1) >> big << big
+    f.rows = (film.h + (1u64 << big) - 1) >> big << big
+    let n: u64 = f.stride * f.rows
+    if f.y.len() != n + SPARE { f.y = std.Vec.filled(n + SPARE, 0i16) }
+    if film.grey { f.c = [] } else if f.c.len() != n / 2 + SPARE { f.c = std.Vec.filled(n / 2 + SPARE, 0i16) }
+    let t: u64 = ((f.stride + 15) >> 4) * ((f.rows + 15) >> 4)
+    if f.traces.len() != t { f.traces = std.Vec.filled(t, Trace {}) }
+    f.kept = 0
+    f.waits = false
+    f.leaves = false
+    f.missing = false
+    f.age = 0
+    f.id = d.next_id
+    d.next_id = if d.next_id > 2_000_000_000 { 0 } else { d.next_id + 1 }
+    f
+}
+
+/// Takes back the room of pictures that nobody needs.
+priv fn drop_unused(mut d: Decoder) {
+    let i: u64 = 0
+    while i < d.frames.len() {
+        if d.frames[i].kept != 0 || d.frames[i].waits || d.frames[i].leaves { i += 1; continue }
+        let f: Frame = d.frames.remove(i) ?? Frame {}
+        if d.spare.len() < 4 { d.spare.push(f) }
+    }
+}
+
+/// Lets the first of those that wait go to be shown. False if there's none.
+priv fn show_first(mut d: Decoder) -> bool {
+    let best: u64 = d.frames.len()
+    for i in 0..d.frames.len() { if d.frames[i].waits && (best == d.frames.len() || d.frames[i].order < d.frames[best].order) { best = i } }
+    if best == d.frames.len() { return false }
+    d.frames[best].waits = false
+    d.frames[best].leaves = true
+    d.ready.push(d.frames[best].id)
+    true
+}
+
+priv fn show_all(mut d: Decoder) { while show_first(mut d) {} }
+
+/// After a picture: shows as many as have waited long enough.
+priv fn show_some(mut d: Decoder, film: Film) {
+    let last: u64 = d.frames.len() - 1
+    let order: i32 = d.frames[last].order
+    if d.frames[last].waits { for i in 0..last { if d.frames[i].waits && d.frames[i].order > order { d.frames[i].age += 1 } } }
+    while waits_enough(d, film) { let _ = show_first(mut d) }
+}
+
+/// Before a picture: makes room for it, as some films count on what's shown by then.
+priv fn show_for_room(mut d: Decoder, film: Film) {
+    loop {
+        let n: u64 = 0
+        for f in d.frames { if f.waits || f.kept != 0 { n += 1 } }
+        if n < film.room && !waits_enough(d, film) || !show_first(mut d) { return }
+    }
+}
+
+priv fn waits_enough(d: Decoder, film: Film) -> bool {
+    let n: u64 = 0
+    for f in d.frames { if f.waits { n += 1; if film.late > 0 && f.age >= film.late { return true } } }
+    n > film.ahead
+}

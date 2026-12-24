@@ -1,0 +1,338 @@
+/// Smooths the seams between squares, and evens out small errors that are left.
+namespace bloodamp.h265
+
+/// Smooths all seams that go down, and then all that go across, as those start from what the first ones leave.
+@overflow(wrap)
+priv fn smooth_all(mut y: Vec<i16>, mut c: Vec<i16>, j: Job, refs: Vec<Refs>, motion: Vec<Motion>, stride: u64, whole: u64, many: bool) needs { std.tasks.Tasks } {
+    let any: bool = false
+    for s in j.slices { if s.head.smooth { any = true } }
+    if !any { return }
+    let big: u64 = j.film.big
+    let rows: u64 = 1u64 << big
+    let half: u64 = whole / 4
+    strips(mut y[0..whole], stride << big, many, |r, mut out| { seams_down(mut out, j, refs, motion, stride, r * rows) })
+    strips(mut y[stride * 4..whole], stride << big, many, |r, mut out| { seams_across(mut out, j, refs, motion, stride, r * rows + 4) })
+    if j.film.grey { return }
+    let few: u64 = (stride / 2) * (rows / 2)
+    for k in 0..2u64 {
+        strips(mut c[k * half..(k + 1) * half], few, many, |r, mut out| { colour_seams_down(mut out, j, stride / 2, r * rows / 2, k) })
+        strips(mut c[k * half + stride * 2..(k + 1) * half], few, many, |r, mut out| { colour_seams_across(mut out, j, stride / 2, r * rows / 2 + 4, k) })
+    }
+}
+
+/// How much a seam between two pieces of 4 by 4 is smoothed: 0 for not at all, up to 2.
+@inline(always) @overflow(wrap)
+priv fn strength(j: Job, refs: Vec<Refs>, motion: [Motion], p: u64, q: u64, turned: bool) -> i32 {
+    let f: u8 = j.flags[p] | j.flags[q]
+    if f & INSIDE_ONE != 0 { return 2 }
+    if turned && f & CORRECTED != 0 { return 1 }
+    let a: Motion = motion[p]
+    let b: Motion = motion[q]
+    if a.mark == b.mark && a.refs[0] == b.refs[0] && a.refs[1] == b.refs[1] && a.moves[0] == b.moves[0] && a.moves[1] == b.moves[1] { return 0 }
+    let r: [i32; 4] = [-1; 4]
+    let s: u64 = j.regions[a.mark.to_u64()].slice
+    let t: u64 = j.regions[b.mark.to_u64()].slice
+    for l in 0..2u64 {
+        if a.refs[l] >= 0 { r[l] = refs[s].at[l * 16 + (a.refs[l].to_u64() & 15)].to_i32() }
+        if b.refs[l] >= 0 { r[2 + l] = refs[t].at[l * 16 + (b.refs[l].to_u64() & 15)].to_i32() }
+    }
+    let two: bool = r[0] >= 0 && r[1] >= 0
+    if two != (r[2] >= 0 && r[3] >= 0) { return 1 }
+    if !two {
+        let (x, v) = if r[0] >= 0 { (r[0], a.moves[0]) } else { (r[1], a.moves[1]) }
+        let (y, w) = if r[2] >= 0 { (r[2], b.moves[0]) } else { (r[3], b.moves[1]) }
+        return if x != y || is_far(v, w) { 1 } else { 0 }
+    }
+    if !(r[0] == r[2] && r[1] == r[3] || r[0] == r[3] && r[1] == r[2]) { return 1 }
+    let straight: bool = is_far(a.moves[0], b.moves[0]) || is_far(a.moves[1], b.moves[1])
+    let crossed: bool = is_far(a.moves[0], b.moves[1]) || is_far(a.moves[1], b.moves[0])
+    let far: bool = if r[0] == r[1] { straight && crossed } else if r[0] == r[2] { straight } else { crossed }
+    if far { 1 } else { 0 }
+}
+@inline(always) @overflow(wrap)
+priv fn is_far(a: Vector, b: Vector) -> bool { (a.x.to_i32() - b.x.to_i32()).abs() >= 4 || (a.y.to_i32() - b.y.to_i32()).abs() >= 4 }
+
+/// The limits for a seam: how much of a step there may be, and by how much dots may change.
+@inline(always) @overflow(wrap)
+priv fn limits(j: Job, p: u64, q: u64, s: i32) -> (i32, i32) {
+    let wide: u64 = j.wide
+    let a: i32 = j.qps[(p / wide / 2) * (wide / 2) + p % wide / 2].to_i32()
+    let b: i32 = j.qps[(q / wide / 2) * (wide / 2) + q % wide / 2].to_i32()
+    let qp: i32 = (a + b + 1) >> 1
+    let h: u64 = j.regions[j.marks[q].to_u64()].slice
+    let up: i32 = j.film.deep[0] - 8
+    (STEPS[std.num.clamp(qp + j.slices[h].head.beta, 0, 51).to_u64()].to_i32() << up, CLIPS[std.num.clamp(qp + 2 * (s - 1) + j.slices[h].head.clip, 0, 53).to_u64()].to_i32() << up)
+}
+
+@overflow(wrap)
+priv fn seams_down(mut out: [i16], j: Job, refs: Vec<Refs>, motion: Vec<Motion>, stride: u64, top: u64) {
+    let rows: u64 = out.len() / stride
+    for y in 0..rows / 4 {
+        let o: u64 = (top / 4 + y) * j.wide
+        let x: u64 = 2
+        while x < j.wide {
+            let f: u8 = j.flags[o + x]
+            if f & SEAM_LEFT != 0 {
+                let s: i32 = strength(j, refs, motion, o + x - 1, o + x, f & TURN_LEFT != 0)
+                if s > 0 { let (beta, tc) = limits(j, o + x - 1, o + x, s); smooth_four(mut out, y * 4 * stride + x * 4, 1, stride, beta, tc, j.flags[o + x - 1] & KEEP != 0, f & KEEP != 0, j.film.deep[0]) }
+            }
+            x += 2
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn seams_across(mut out: [i16], j: Job, refs: Vec<Refs>, motion: Vec<Motion>, stride: u64, top: u64) {
+    let rows: u64 = out.len() / stride
+    let y: u64 = 4
+    while y < rows {
+        let o: u64 = (top + y) / 4 * j.wide
+        for x in 0..j.wide {
+            let f: u8 = j.flags[o + x]
+            if f & SEAM_UP == 0 { continue }
+            let s: i32 = strength(j, refs, motion, o + x - j.wide, o + x, f & TURN_UP != 0)
+            if s > 0 { let (beta, tc) = limits(j, o + x - j.wide, o + x, s); smooth_four(mut out, y * stride + x * 4, stride, 1, beta, tc, j.flags[o + x - j.wide] & KEEP != 0, f & KEEP != 0, j.film.deep[0]) }
+        }
+        y += 8
+    }
+}
+
+/// Smooths four dots along a seam. `a` is the way across it, `b` the way along it.
+@inline(always) @overflow(wrap)
+priv fn smooth_four(mut p: [i16], at: u64, a: u64, b: u64, beta: i32, tc: i32, keep_p: bool, keep_q: bool, deep: i32) {
+    // How bent it is on either side, at both ends of it.
+    let v: [[i32; 8]; 2] = [[0; 8]; 2]
+    for k in 0..2u64 { for i in 0..8u64 { v[k][i] = p[at + k * 3 * b + i * a - 4 * a].to_i32() } }
+    let p0: i32 = (v[0][1] - 2 * v[0][2] + v[0][3]).abs()
+    let q0: i32 = (v[0][6] - 2 * v[0][5] + v[0][4]).abs()
+    let p3: i32 = (v[1][1] - 2 * v[1][2] + v[1][3]).abs()
+    let q3: i32 = (v[1][6] - 2 * v[1][5] + v[1][4]).abs()
+    if p0 + q0 + p3 + q3 >= beta { return }
+    let strong: bool = true
+    for k in 0..2u64 {
+        let bent: i32 = if k == 0 { p0 + q0 } else { p3 + q3 }
+        if !(2 * bent < beta >> 2 && (v[k][0] - v[k][3]).abs() + (v[k][7] - v[k][4]).abs() < beta >> 3 && (v[k][3] - v[k][4]).abs() < (5 * tc + 1) >> 1) { strong = false }
+    }
+    let side: i32 = (beta + (beta >> 1)) >> 3
+    let more_p: bool = p0 + p3 < side
+    let more_q: bool = q0 + q3 < side
+    let most: i32 = (1 << deep) - 1
+    for k in 0..4u64 {
+        let o: u64 = at + k * b
+        let a3: i32 = p[o - 4 * a].to_i32()
+        let a2: i32 = p[o - 3 * a].to_i32()
+        let a1: i32 = p[o - 2 * a].to_i32()
+        let a0: i32 = p[o - a].to_i32()
+        let b0: i32 = p[o].to_i32()
+        let b1: i32 = p[o + a].to_i32()
+        let b2: i32 = p[o + 2 * a].to_i32()
+        let b3: i32 = p[o + 3 * a].to_i32()
+        if strong {
+            let c: i32 = 2 * tc
+            if !keep_p {
+                p[o - a] = std.num.clamp((a2 + 2 * a1 + 2 * a0 + 2 * b0 + b1 + 4) >> 3, a0 - c, a0 + c).to_i16()
+                p[o - 2 * a] = std.num.clamp((a2 + a1 + a0 + b0 + 2) >> 2, a1 - c, a1 + c).to_i16()
+                p[o - 3 * a] = std.num.clamp((2 * a3 + 3 * a2 + a1 + a0 + b0 + 4) >> 3, a2 - c, a2 + c).to_i16()
+            }
+            if !keep_q {
+                p[o] = std.num.clamp((a1 + 2 * a0 + 2 * b0 + 2 * b1 + b2 + 4) >> 3, b0 - c, b0 + c).to_i16()
+                p[o + a] = std.num.clamp((a0 + b0 + b1 + b2 + 2) >> 2, b1 - c, b1 + c).to_i16()
+                p[o + 2 * a] = std.num.clamp((a0 + b0 + b1 + 3 * b2 + 2 * b3 + 4) >> 3, b2 - c, b2 + c).to_i16()
+            }
+            continue
+        }
+        let d: i32 = (9 * (b0 - a0) - 3 * (b1 - a1) + 8) >> 4
+        if d.abs() >= tc * 10 { continue }
+        let d: i32 = std.num.clamp(d, -tc, tc)
+        if !keep_p {
+            p[o - a] = std.num.clamp(a0 + d, 0, most).to_i16()
+            if more_p { p[o - 2 * a] = std.num.clamp(a1 + std.num.clamp((((a2 + a0 + 1) >> 1) - a1 + d) >> 1, -(tc >> 1), tc >> 1), 0, most).to_i16() }
+        }
+        if !keep_q {
+            p[o] = std.num.clamp(b0 - d, 0, most).to_i16()
+            if more_q { p[o + a] = std.num.clamp(b1 + std.num.clamp((((b2 + b0 + 1) >> 1) - b1 - d) >> 1, -(tc >> 1), tc >> 1), 0, most).to_i16() }
+        }
+    }
+}
+
+/// By how much the dots of a colour may change at a seam. Colours are only smoothed where something was guessed
+/// from its surroundings.
+@inline(always) @overflow(wrap)
+priv fn colour_limit(j: Job, p: u64, q: u64, k: u64) -> i32 {
+    let wide: u64 = j.wide
+    let a: i32 = j.qps[(p / wide / 2) * (wide / 2) + p % wide / 2].to_i32()
+    let b: i32 = j.qps[(q / wide / 2) * (wide / 2) + q % wide / 2].to_i32()
+    let i: i32 = ((a + b + 1) >> 1) + j.style.colour[k]
+    let qp: i32 = if i < 30 { i } else if i >= 43 { i - 6 } else { COLOUR_STEPS[(i - 30).to_u64()].to_i32() }
+    let h: u64 = j.regions[j.marks[q].to_u64()].slice
+    CLIPS[std.num.clamp(qp + 2 + j.slices[h].head.clip, 0, 53).to_u64()].to_i32() << (j.film.deep[1] - 8)
+}
+
+@overflow(wrap)
+priv fn colour_seams_down(mut out: [i16], j: Job, stride: u64, top: u64, k: u64) {
+    let rows: u64 = out.len() / stride
+    for y in 0..rows / 2 {
+        let o: u64 = (top / 2 + y) * j.wide
+        let x: u64 = 4
+        while x < j.wide {
+            let f: u8 = j.flags[o + x]
+            if f & SEAM_LEFT != 0 && (f | j.flags[o + x - 1]) & INSIDE_ONE != 0 {
+                smooth_two(mut out, y * 2 * stride + x * 2, 1, stride, colour_limit(j, o + x - 1, o + x, k), j.flags[o + x - 1] & KEEP != 0, f & KEEP != 0, j.film.deep[1])
+            }
+            x += 4
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn colour_seams_across(mut out: [i16], j: Job, stride: u64, top: u64, k: u64) {
+    let rows: u64 = out.len() / stride
+    let y: u64 = 4
+    while y < rows {
+        let o: u64 = (top + y) / 2 * j.wide
+        for x in 0..j.wide {
+            let f: u8 = j.flags[o + x]
+            if f & SEAM_UP != 0 && (f | j.flags[o + x - j.wide]) & INSIDE_ONE != 0 {
+                smooth_two(mut out, y * stride + x * 2, stride, 1, colour_limit(j, o + x - j.wide, o + x, k), j.flags[o + x - j.wide] & KEEP != 0, f & KEEP != 0, j.film.deep[1])
+            }
+        }
+        y += 8
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn smooth_two(mut p: [i16], at: u64, a: u64, b: u64, tc: i32, keep_p: bool, keep_q: bool, deep: i32) {
+    if tc == 0 { return }
+    let most: i32 = (1 << deep) - 1
+    for k in 0..2u64 {
+        let o: u64 = at + k * b
+        let a0: i32 = p[o - a].to_i32()
+        let b0: i32 = p[o].to_i32()
+        let d: i32 = std.num.clamp((((b0 - a0) << 2) + p[o - 2 * a].to_i32() - p[o + a].to_i32() + 4) >> 3, -tc, tc)
+        if !keep_p { p[o - a] = std.num.clamp(a0 + d, 0, most).to_i16() }
+        if !keep_q { p[o] = std.num.clamp(b0 - d, 0, most).to_i16() }
+    }
+}
+
+/// Evens out what's left. It all starts from the picture as it is now, so it's put somewhere else.
+@overflow(wrap)
+priv fn even_all(mut d: Decoder, mut y: Vec<i16>, mut c: Vec<i16>, j: Job, stride: u64, whole: u64, many: bool) needs { std.tasks.Tasks } {
+    let any: [bool; 2] = [false; 2]
+    for s in j.slices { if s.head.evened[0] { any[0] = true }; if s.head.evened[1] { any[1] = true } }
+    let big: u64 = j.film.big
+    if any[0] {
+        if d.other[0].len() != y.len() { d.other[0] = std.Vec.filled(y.len(), 0i16) }
+        strips(mut d.other[0][0..whole], stride << big, many, |r, mut out| { even_strip(mut out, y, j, 0, 0, stride, r) })
+        let t: Vec<i16> = std.mem.replace(mut d.other[0], [])
+        d.other[0] = std.mem.replace(mut y, t)
+    }
+    if any[1] && !j.film.grey {
+        if d.other[1].len() != c.len() { d.other[1] = std.Vec.filled(c.len(), 0i16) }
+        let down: u64 = j.down
+        strips(mut d.other[1][0..whole / 2], stride << big - 2, many, |r, mut out| { even_strip(mut out, c, j, 1 + r / down, r / down * (whole / 4), stride / 2, r % down) })
+        let t: Vec<i16> = std.mem.replace(mut d.other[1], [])
+        d.other[1] = std.mem.replace(mut c, t)
+    }
+}
+
+/// Whether dots of one large square may take those of another into account.
+priv fn sees(j: Job, a: u64, b: u64) -> bool {
+    let m: u16 = j.squares[a].mark
+    let n: u16 = j.squares[b].mark
+    if m == n { return true }
+    if n == 0 || m == 0 { return false }
+    let p: Region = j.regions[m.to_u64()]
+    let q: Region = j.regions[n.to_u64()]
+    if p.tile != q.tile && !j.style.across_tiles { return false }
+    if p.start == q.start { return true }
+    let later: Region = if j.place[b] < j.place[a] { p } else { q }
+    j.slices[later.slice].head.across
+}
+
+@overflow(wrap)
+priv fn even_strip(mut out: [i16], from: [i16], j: Job, plane: u64, start: u64, stride: u64, r: u64) {
+    let half: u64 = if plane == 0 { 0 } else { 1 }
+    let size: u64 = (1u64 << j.film.big) >> half
+    let base: u64 = start + r * size * stride
+    let deep: i32 = j.film.deep[half]
+    let most: simd<i16, 16> = number((1i32 << deep).to_i16() - 1)
+    let w: u64 = j.film.w >> half
+    let h: u64 = j.film.h >> half
+    let _ = std.slice.copy_from(mut out, from[base..base + out.len()])
+    for x in 0..j.across {
+        let q: u64 = r * j.across + x
+        let e: Even = j.squares[q].evens[plane]
+        if e.kind == 0 { continue }
+        let at: u64 = x * size
+        let n: u64 = std.num.min(size, w - at)
+        let rows: u64 = std.num.min(size, h - r * size)
+        if e.kind == 1 {
+            // By how bright they are: four bands next to each other out of 32.
+            let table: [i16; 32] = [0; 32]
+            for k in 0..4u64 { table[e.band.to_u64() + k & 31] = e.plus[k] }
+            for y in 0..rows { for i in at + y * stride..at + y * stride + n {
+                let v: i32 = from[base + i].to_i32()
+                out[i] = std.num.clamp(v + table[(v >> (deep - 5)).to_u64() & 31].to_i32(), 0, (1 << deep) - 1).to_i16()
+            } }
+        } else {
+            // By whether they stick out from the two on either side.
+            let way: u64 = (e.kind - 2).to_u64()
+            let step: u64 = if way == 0 { 1 } else if way == 1 { stride } else if way == 2 { stride + 1 } else { stride - 1 }
+            let first: u64 = if r == 0 && way != 0 { 1 } else { 0 }
+            let last: u64 = if way != 0 && (r + 1) * size >= h { rows - 1 } else { rows }
+            let (hole, dent, bump, peak) = (number(e.plus[0]), number(e.plus[1]), number(e.plus[2]), number(e.plus[3]))
+            let one: simd<i16, 16> = number(1)
+            let none: simd<i16, 16> = number(0)
+            for y in first..last {
+                let o: u64 = at + y * stride
+                let i: u64 = if base + o < step { 1 } else { 0 }
+                while i < n {
+                    let v: simd<i16, 16> = std.simd.i16x16.load_slice(from, base + o + i)
+                    let a: simd<i16, 16> = v - std.simd.i16x16.load_slice(from, base + o + i - step)
+                    let b: simd<i16, 16> = v - std.simd.i16x16.load_slice(from, base + o + i + step)
+                    let s: simd<i16, 16> = std.simd.i16x16.min(std.simd.i16x16.max(a, none - one), one) + std.simd.i16x16.min(std.simd.i16x16.max(b, none - one), one)
+                    let plus: simd<i16, 16> = std.simd.i16x16.select(s < none, std.simd.i16x16.select(s < none - one, hole, dent), std.simd.i16x16.select(s > none, std.simd.i16x16.select(s > one, peak, bump), none))
+                    put(mut out, o + i, within(v + plus, most), n - i)
+                    i += 16
+                }
+            }
+            put_back(mut out, from, base, j, q, x, r, way, at, stride, size, n, rows, w, h)
+        }
+    }
+    if !(j.style.exact || j.film.plain_kept) { return }
+    let small: u64 = 4 >> half
+    for y in 0..out.len() / stride / small { for x in 0..j.wide {
+        if j.flags[(r * size / small + y) * j.wide + x] & KEEP == 0 { continue }
+        for k in 0..small { for i in 0..small { let o: u64 = (y * small + k) * stride + x * small + i; out[o] = from[base + o] } }
+    } }
+}
+
+/// Puts back the dots at the edges of a large square that can't be compared with what's beyond.
+@overflow(wrap)
+priv fn put_back(mut out: [i16], from: [i16], base: u64, j: Job, q: u64, x: u64, r: u64, way: u64, at: u64, stride: u64, size: u64, n: u64, rows: u64, w: u64, h: u64) {
+    // What's beyond it, from the top left on: whether it can be seen.
+    let seen: [bool; 9] = [true; 9]
+    let all: bool = true
+    for i in 0..9u64 {
+        let (cx, cy) = (x + i % 3, r + i / 3)
+        let ok: bool = cx > 0 && cy > 0 && cx <= j.across && cy <= j.down && (i % 3 < 2 || at + size < w) && (i / 3 < 2 || (r + 1) * size < h)
+        if ok { ok = sees(j, q, (cy - 1) * j.across + cx - 1) }
+        seen[i] = ok
+        all = all && ok
+    }
+    if all { return }
+    let ways: [(i64, i64); 4] = [(1, 0), (0, 1), (1, 1), (-1, 1)]
+    let (dx, dy) = ways[way]
+    for y in 0..rows {
+        let edge: bool = y == 0 || y + 1 == rows
+        let i: u64 = 0
+        while i < n {
+            for s in [-1i64, 1] {
+                let (nx, ny) = (i.to_i64() + s * dx, y.to_i64() + s * dy)
+                let k: u64 = (if nx < 0 { 0 } else if nx >= n.to_i64() { 2 } else { 1u64 }) + (if ny < 0 { 0 } else if ny >= rows.to_i64() { 6 } else { 3u64 })
+                if !seen[k] { out[at + y * stride + i] = from[base + at + y * stride + i] }
+            }
+            i += if edge || i + 1 == n { 1 } else { n - 1 }
+        }
+    }
+}

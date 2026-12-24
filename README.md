@@ -6,7 +6,7 @@ It plays:
 
 - WAV, FLAC, MP3 and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264 or VP8 pictures. Their sound can be AAC, MP3, FLAC, Vorbis, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC) or VP8 pictures. H.265 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP3, FLAC, Vorbis, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - M4A: AAC sound on its own
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
@@ -71,10 +71,12 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - The moving sounds of Atmos and DTS:X. Such films play as the 5.1 or 7.1 that's in them too.
 - DTS beyond its core where that isn't lossless: DTS-HD High Resolution and DTS 96/24 play at the core's quality. DTS Express isn't played at all.
 - What E-AC-3 does against the hiss before sudden sounds: such spots sound as they would without it
-- VP9, AV1 and H.265 pictures. A WebM file with VP8 pictures and Opus sound plays without its sound, and one with VP9 pictures and Vorbis sound without its pictures.
+- VP9 and AV1 pictures. A WebM file with VP8 pictures and Opus sound plays without its sound, and one with VP9 pictures and Vorbis sound without its pictures.
 - H.264 with more than 8 bits a colour, with colour at more than half size (4:2:2 and 4:4:4), or in the slice arrangements that hardly anything but video calls used
+- H.265 with colour at more than half size, and Dolby Vision that has no HDR10 or HLG beneath it (profile 5), whose colours come out wrong
+- A picture as bright as an HDR screen could show it
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
-- Every 4K film without a hitch: pictures are decoded on one processor core. 1080p H.264 takes a new computer 7 to 18 ms a picture.
+- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR.
 - Subtitles, a choice of audio track, or decoding on the graphics card
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
@@ -95,6 +97,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
 - `src/h264.blood`: H.264 pictures, starting with what a stream says about itself. `h264_bits.blood` reads the codes, `h264_slice.blood` the blocks and `h264_move.blood` how they move. `h264_refs.blood` keeps the pictures that others refer to, `h264_guess.blood` makes the blocks, `h264_smooth.blood` smooths the seams, and `h264_tables.blood` has the numbers.
+- `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.
 - `src/aac.blood`, `aac_tables.blood`: AAC sound
 - `src/ac3.blood`, `ac3_tables.blood`: AC-3 sound. `eac3.blood` and `eac3_tables.blood` add what E-AC-3 has more.
 - `src/dts.blood`: DTS sound. `dts_turn.blood` turns its frequency bands into sound, `dts_lossless.blood` reads what makes it Master Audio, and `dts_tables.blood` has the numbers.
@@ -107,7 +110,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` compares every picture of the official VP8 test files, `tools/check_h264.py` does the same for H.264, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, and `tools/build-windows` runs them on Windows. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py` compares every picture of the official VP8 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
 
 ## Credits
 
@@ -117,4 +120,4 @@ The VP8 decoder follows RFC 6386, and its tables come from the reference decoder
 
 The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
 
-The H.264 decoder follows Recommendation ITU-T H.264, and its tables come from there. Patents may still cover H.264 in some countries, which matters mostly to those who sell or hand out players.
+The H.264 and H.265 decoders follow Recommendations ITU-T H.264 and H.265, and their tables come from there. Patents may still cover both in some countries, which matters mostly to those who sell or hand out players.

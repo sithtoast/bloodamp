@@ -1,0 +1,612 @@
+/// H.265 video, as Recommendation ITU-T H.265 describes it: packets in, pictures out.
+///
+/// A picture is made of large squares of up to 64 by 64 dots, which are cut up as finely as needed. Each piece is
+/// guessed from its surroundings or from other pictures, and then corrected. When all are done, the seams are
+/// smoothed, and small errors that are left are evened out.
+///
+/// Nothing in how a picture is stored depends on other pictures, so a few are read at the same time, each into a
+/// list of what to do (`h265_read.blood`). Then they're made one by one, but in strips next to each other
+/// (`h265_make.blood`). All dots have 16 bits here, as many films have more than 8.
+namespace bloodamp.h265
+
+/// A movement in quarters of a dot.
+@derive(Copy, Eq)
+priv struct Vector { x: i16 = 0, y: i16 = 0 }
+priv const STILL: Vector = Vector { x: 0, y: 0 }
+
+/// How 4 by 4 dots moved: for each of the two lists, how far, and which picture in it, or -1 for none.
+@derive(Copy)
+priv struct Motion {
+    moves: [Vector; 2] = [STILL; 2],
+    refs: [i8; 2] = [-1; 2],
+    /// The region it's in, or 0 if it hasn't been made yet.
+    mark: u16 = 0,
+}
+
+/// The same for later pictures, which need to know what it really referred to. One for each 16 by 16 dots.
+@derive(Copy)
+priv struct Trace {
+    moves: [Vector; 2] = [STILL; 2],
+    orders: [i32; 2] = [0; 2],
+    /// Which of the two there are, and which of those are to pictures that are kept for long: 1 and 2.
+    there: u8 = 0,
+    long: u8 = 0,
+}
+
+/// A picture that's needed, as reference or because it hasn't been shown.
+priv struct Frame {
+    /// Brightness, and both colours one after the other.
+    y: Vec<i16> = [],
+    c: Vec<i16> = [],
+    traces: Vec<Trace> = [],
+    /// How far it is from one row to the next, and how many rows there are, of brightness.
+    stride: u64 = 0,
+    rows: u64 = 0,
+    w: u64 = 0,
+    h: u64 = 0,
+    cut: [u64; 4] = [0; 4],
+    deep: [i32; 2] = [8; 2],
+    tone: Tone = Tone {},
+    /// Its place in the order to show pictures in.
+    order: i32 = 0,
+    /// 0 if it isn't referred to any more, 1 if it is, 2 if it's kept for long.
+    kept: u8 = 0,
+    /// It's still to be shown, or on its way out.
+    waits: bool = false,
+    leaves: bool = false,
+    /// How many pictures have come since.
+    age: u64 = 0,
+    time: u64 = 0,
+    id: i32 = 0,
+    missing: bool = false,
+}
+
+/// How a film's colours are stored.
+@derive(Copy, Eq)
+priv struct Tone { primaries: u32 = 2, curve: u32 = 2, matrix: u32 = 2, full: bool = false }
+
+/// Which pictures are kept while one is made: how far they are from it in order, those before it first.
+@derive(Copy)
+priv struct Set { far: [i32; 16] = [0; 16], used: [bool; 16] = [false; 16], before: u64 = 0, count: u64 = 0 }
+
+/// What applies to many pictures (a sequence parameter set).
+priv struct Film {
+    ok: bool = false,
+    grey: bool = false,
+    layers: u32 = 1,
+    /// Whether it may use what was added later for other uses. Others have anything there.
+    later: bool = false,
+    w: u64 = 0,
+    h: u64 = 0,
+    cut: [u64; 4] = [0; 4],
+    deep: [i32; 2] = [8; 2],
+    order_bits: u64 = 4,
+    /// How many pictures can come before ones that are shown earlier, and how long one can wait.
+    ahead: u64 = 0,
+    room: u64 = 1,
+    late: u64 = 0,
+    /// Sizes as powers of 2: the smallest and largest squares, and the smallest and largest that are corrected at once.
+    small: u64 = 3,
+    big: u64 = 4,
+    turn_small: u64 = 2,
+    turn_big: u64 = 5,
+    deep_inter: u64 = 0,
+    deep_intra: u64 = 0,
+    scaled: bool = false,
+    scales: Vec<u8> = [],
+    uneven: bool = false,
+    evened: bool = false,
+    plain: bool = false,
+    plain_deep: [u64; 2] = [8; 2],
+    plain_small: u64 = 3,
+    plain_big: u64 = 3,
+    plain_kept: bool = false,
+    sets: Vec<Set> = [],
+    long: bool = false,
+    long_lows: Vec<i32> = [],
+    long_used: Vec<bool> = [],
+    traced: bool = false,
+    strong: bool = false,
+    // From the extension for other uses.
+    turned: bool = false,
+    skip_odds: bool = false,
+    run_known: bool = false,
+    run_told: bool = false,
+    unsoftened: bool = false,
+    fine: bool = false,
+    learning: bool = false,
+    wide: u32 = 1,
+    high: u32 = 1,
+    tone: Tone = Tone {},
+}
+
+/// What applies to a few pictures (a picture parameter set).
+priv struct Style {
+    ok: bool = false,
+    film: u64 = 0,
+    parts: bool = false,
+    shown_told: bool = false,
+    extra: u64 = 0,
+    hiding: bool = false,
+    start_told: bool = false,
+    refs: [u64; 2] = [1; 2],
+    qp: i32 = 26,
+    strict: bool = false,
+    skips: bool = false,
+    skip_size: u64 = 2,
+    steps: bool = false,
+    step_depth: u64 = 0,
+    colour: [i32; 2] = [0; 2],
+    colour_told: bool = false,
+    weighted: [bool; 2] = [false; 2],
+    exact: bool = false,
+    tiles: bool = false,
+    by_row: bool = false,
+    even: bool = true,
+    /// How wide and high the tiles are, in large squares, but for the last ones.
+    columns: Vec<u64> = [],
+    lines: Vec<u64> = [],
+    across_tiles: bool = true,
+    across_slices: bool = false,
+    smooth_told: bool = false,
+    smooth: bool = true,
+    beta: i32 = 0,
+    clip: i32 = 0,
+    own_scales: bool = false,
+    scales: Vec<u8> = [],
+    reordered: bool = false,
+    shared: u64 = 2,
+    more: bool = false,
+    /// What was added later: whether it can be done, and how it goes.
+    later_ok: bool = true,
+    shift_depth: u64 = 0,
+    shifts: Vec<[i32; 2]> = [],
+    even_scale: [i32; 2] = [0; 2],
+}
+
+// Kinds of slice.
+priv const B: u32 = 0
+priv const P: u32 = 1
+priv const I: u32 = 2
+
+/// What a guess from another picture is multiplied by and what's added to that, for each plane.
+@derive(Copy)
+priv struct Weight { by: [i32; 3] = [1; 3], plus: [i32; 3] = [0; 3] }
+
+/// The start of a slice.
+priv struct Head {
+    /// The large square it starts with, and the one that the slice starts with that this may be only a part of.
+    first: u64 = 0,
+    start: u64 = 0,
+    part: bool = false,
+    kind: u32 = I,
+    refs: [u64; 2] = [0; 2],
+    /// Which picture of those kept each list has where, if that isn't the usual.
+    changed: [bool; 2] = [false; 2],
+    entries: [u8; 32] = [0; 32],
+    evened: [bool; 2] = [false; 2],
+    still_second: bool = false,
+    start_kind: u64 = 0,
+    traced: bool = false,
+    trace_list: u64 = 0,
+    trace_ref: u64 = 0,
+    weighted: bool = false,
+    weight_bits: [i32; 2] = [0; 2],
+    weights: Vec<Weight> = [],
+    merges: u64 = 5,
+    qp: i32 = 26,
+    colour: [i32; 2] = [0; 2],
+    shifted: bool = false,
+    smooth: bool = true,
+    beta: i32 = 0,
+    clip: i32 = 0,
+    across: bool = false,
+}
+
+/// What's the same for a whole picture, as its first slice says.
+@derive(Copy)
+priv struct Whole {
+    kind: u8 = 0,
+    layer: u8 = 0,
+    order_low: i32 = 0,
+    shown: bool = true,
+    /// Pictures that are waiting are to be dropped.
+    drops: bool = false,
+    set: Set = Set {},
+    /// Those kept for long: their places, how many bits of those are known, and whether they're used here.
+    longs: [i32; 16] = [0; 16],
+    long_whole: [bool; 16] = [false; 16],
+    long_used: [bool; 16] = [false; 16],
+    long_count: u64 = 0,
+    /// It's where a film starts, or goes on after an end.
+    fresh: bool = false,
+}
+
+priv struct Slice { head: Head = Head {}, data: Vec<u8> = [], at: u64 = 0 }
+
+/// Squares next to each other in a slice and a tile, which can refer to each other.
+@derive(Copy)
+priv struct Region { slice: u64 = 0, tile: u32 = 0, start: u64 = 0 }
+
+/// A box of dots that moves together, or that doesn't come from another picture.
+@derive(Copy)
+priv struct Part {
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u8 = 0,
+    h: u8 = 0,
+    /// The square it's in, and which part of it it is: 0 to 3.
+    square_x: u16 = 0,
+    square_y: u16 = 0,
+    size: u8 = 0,
+    shape: u8 = 0,
+    index: u8 = 0,
+    mark: u16 = 0,
+    /// Which of its surroundings it moves like, or `OWN`, or `INTRA`.
+    like: u8 = 0,
+    /// Which of the two guesses its own movements start from, a bit for each list.
+    either: u8 = 0,
+    /// How far, once that's known; before that, how far from the guess.
+    motion: Motion = Motion {},
+}
+priv const OWN: u8 = 0xff
+priv const INTRA: u8 = 0xfe
+
+/// A square of one plane that's guessed from its surroundings, or corrected, or both.
+@derive(Copy)
+priv struct Piece {
+    x: u16 = 0,
+    y: u16 = 0,
+    /// Its size as a power of 2, and how it's guessed, or `MOVED`.
+    log: u8 = 0,
+    way: u8 = MOVED,
+    what: u8 = NOTHING,
+    /// Whether the corner is there, and whether edges aren't to be softened.
+    corner: bool = false,
+    crisp: bool = false,
+    /// Where its corrections are, or what they all are.
+    at: u32 = 0,
+    /// Which dots above and to the left there are, a bit for each 4.
+    up: u16 = 0,
+    left: u16 = 0,
+}
+priv const MOVED: u8 = 0xff
+// What a piece is corrected by: nothing, a number for each dot, one number for all, or it's replaced.
+priv const NOTHING: u8 = 0
+priv const DOTS: u8 = 1
+priv const FLAT: u8 = 2
+priv const RAW: u8 = 3
+
+/// How the errors that are left are evened out in a large square of one plane: 0 for not at all, 1 by how bright
+/// dots are, 2 to 5 by what's on either side of them, in four directions.
+@derive(Copy)
+priv struct Even { kind: u8 = 0, band: u8 = 0, plus: [i16; 4] = [0; 4] }
+
+/// What belongs to a large square, in the lists of its picture.
+@derive(Copy)
+priv struct Square {
+    mark: u16 = 0,
+    parts: [u32; 2] = [0; 2],
+    /// Where its pieces start and end in the lists for the three planes.
+    from: [u32; 3] = [0; 3],
+    to: [u32; 3] = [0; 3],
+    evens: [Even; 3] = [Even {}; 3],
+}
+
+// What's known of 4 by 4 dots: which of its edges are seams, whether those are also between corrected pieces,
+// where it came from, whether it was corrected, and whether it's to stay as it is.
+priv const SEAM_LEFT: u8 = 1
+priv const SEAM_UP: u8 = 2
+priv const TURN_LEFT: u8 = 4
+priv const TURN_UP: u8 = 8
+priv const INSIDE_ONE: u8 = 16
+priv const CORRECTED: u8 = 32
+priv const KEEP: u8 = 64
+priv const SKIPPED: u8 = 128
+
+/// A picture on its way: first what's stored, then what to do, then the picture.
+pub struct Job {
+    film: Film = Film {},
+    style: Style = Style {},
+    whole: Whole = Whole {},
+    time: u64 = 0,
+    slices: Vec<Slice> = [],
+
+    /// The size in large squares, and in pieces of 4 by 4.
+    across: u64 = 0,
+    down: u64 = 0,
+    wide: u64 = 0,
+    high: u64 = 0,
+    /// Which square is stored where, the other way round, and which tile and column each is in.
+    order: Vec<u32> = [],
+    place: Vec<u32> = [],
+    tiles: Vec<u32> = [],
+    edge: Vec<u32> = [],
+
+    regions: Vec<Region> = [],
+    squares: Vec<Square> = [],
+    parts: Vec<Part> = [],
+    /// How many of those come from other pictures.
+    moved: u64 = 0,
+    pieces: [Vec<Piece>; 3] = [[], [], []],
+    rest: Vec<i16> = [],
+    used: u64 = 0,
+    /// For each 4 by 4: the region, what's known, and how it's guessed.
+    marks: Vec<u16> = [],
+    flags: Vec<u8> = [],
+    ways: Vec<u8> = [],
+    /// For each 8 by 8: how coarse it is, and how often it was cut.
+    qps: Vec<i8> = [],
+    depths: Vec<u8> = [],
+
+    // The slice.
+    head: Head = Head {},
+    data: Vec<u8> = [],
+    odds: bloodamp.h264.Arithmetic = bloodamp.h264.Arithmetic {},
+    states: [u8; 162] = [0; 162],
+    learnt: [u8; 4] = [0; 4],
+    row_states: [u8; 162] = [0; 162],
+    row_learnt: [u8; 4] = [0; 4],
+    end_states: [u8; 162] = [0; 162],
+    end_learnt: [u8; 4] = [0; 4],
+    mark: u16 = 0,
+    bad: bool = false,
+    /// How coarse it is: now, last, and by how much that changes.
+    qp: i32 = 0,
+    qp_last: i32 = 0,
+    step: i32 = 0,
+    step_known: bool = false,
+    shift: [i32; 2] = [0; 2],
+    shift_known: bool = false,
+    group_x: u64 = 0,
+    group_y: u64 = 0,
+
+    // The square.
+    exact: bool = false,
+    inside: bool = false,
+    way: [u8; 4] = [1; 4],
+    way_colour: u8 = 1,
+    left_ok: bool = false,
+    up_ok: bool = false,
+    square: [u64; 3] = [0; 3],
+    most_depth: u64 = 0,
+    cut: bool = false,
+    block: [i16; 1040] = [0; 1040],
+    half: [i16; 1040] = [0; 1040],
+}
+
+pub struct Decoder {
+    priv films: Vec<Film> = [],
+    priv styles: Vec<Style> = [],
+    /// Pictures that have come, those that have been read but not made, and used ones with room for more.
+    priv jobs: Vec<Job> = [],
+    priv list: Vec<Job> = [],
+    priv done: Vec<Job> = [],
+    /// Pictures that may be referred to or are still to be shown, and room for more.
+    priv frames: Vec<Frame> = [],
+    priv spare: Vec<Frame> = [],
+    /// The last picture's place in order, of those that others count from.
+    priv last_low: i32 = 0,
+    priv last_high: i32 = 0,
+    priv next_id: i32 = 0,
+    /// Pictures to be shown now, in order.
+    priv ready: Vec<i32> = [],
+    /// Nothing can be made of what comes before a picture that needs no others, nor of pictures that refer to
+    /// ones from before it.
+    priv started: bool = false,
+    priv ended: bool = true,
+    /// There's nothing more to come, so all can be shown.
+    priv over: bool = false,
+    /// It's of a kind that can't be decoded.
+    priv refused: bool = false,
+    /// Whether more slices of the last picture can come.
+    priv open: bool = false,
+    priv skipping: bool = false,
+    priv motion: Vec<Motion> = [],
+    /// Room for the evened planes, and for how bright colours are shown on a screen that can't show them all.
+    priv other: [Vec<i16>; 2] = [[], []],
+    priv shades: Shades = Shades {},
+}
+
+/// How many pictures are read at the same time.
+priv const TOGETHER: u64 = 8
+/// The most dots a picture can have.
+priv const MOST_DOTS: u64 = 40_000_000
+/// How much there is after the last dot, so that whole vectors can be read there.
+priv const SPARE: u64 = 128
+
+pub fn decoder() -> Decoder {
+    let d: Decoder = Decoder {}
+    for _ in 0..16u64 { d.films.push(Film {}) }
+    for _ in 0..64u64 { d.styles.push(Style {}) }
+    d
+}
+
+/// What the pictures look like.
+@derive(Copy)
+pub struct Look { pub w: u64, pub h: u64, pub wide: u32, pub high: u32, pub matrix: u32, pub full: bool }
+
+/// Takes in what a file says before the first packet (an hvcC box). Answers how many bytes the lengths in
+/// packets have, or nothing if it's of a kind that can't be decoded.
+pub fn Decoder.set_up(mut d: Decoder, s: [u8]) -> Option<u64> {
+    if s.len() < 23 { return .None }
+    let at: u64 = 23
+    for _ in 0..s[22] {
+        if at + 3 > s.len() { return .None }
+        let n: u64 = std.bytes.load_u16_be(s, at + 1).to_u64()
+        at += 3
+        for _ in 0..n {
+            if at + 2 > s.len() { return .None }
+            let len: u64 = std.bytes.load_u16_be(s, at).to_u64()
+            at += 2
+            if at + len > s.len() { return .None }
+            if len > 2 { take_part(mut d, s[at..at + len], 0) }
+            at += len
+        }
+    }
+    if d.refused && d.look().is_none() { return .None }
+    .Some((s[21] & 3).to_u64() + 1)
+}
+
+/// The size and shape of the pictures, once that's known.
+pub fn Decoder.look(d: Decoder) -> Option<Look> {
+    for f in d.films {
+        if !f.ok { continue }
+        let t: Tone = shown_as(f.tone, f.h)
+        return .Some(Look { w: f.w - f.cut[0] - f.cut[1], h: f.h - f.cut[2] - f.cut[3], wide: f.wide, high: f.high, matrix: t.matrix, full: t.full })
+    }
+    .None
+}
+
+/// Whether pictures from this packet on need none before it. `size` is how many bytes the lengths in it have.
+pub fn is_key(p: [u8], size: u64) -> bool {
+    let at: u64 = 0
+    while bloodamp.h264.next_part(p, size, mut at) is .Some(r) {
+        let kind: u8 = p[r.0] >> 1 & 63
+        if kind < 32 { return kind >= 16 && kind <= 23 }
+    }
+    false
+}
+
+/// Whether no other picture needs what's in this packet.
+pub fn Decoder.is_spare(d: Decoder, p: [u8], size: u64) -> bool {
+    let at: u64 = 0
+    let any: bool = false
+    while bloodamp.h264.next_part(p, size, mut at) is .Some(r) {
+        if r.1 < r.0 + 2 { continue }
+        let kind: u8 = p[r.0] >> 1 & 63
+        if kind >= 32 && kind <= 37 { return false }
+        if kind >= 32 { continue }
+        // Pictures of a higher layer may still refer to it.
+        let layer: u32 = (p[r.0 + 1] & 7).to_u32()
+        for f in d.films { if f.ok && layer < f.layers { return false } }
+        if kind > 14 || kind & 1 == 1 { return false }
+        any = true
+    }
+    any
+}
+
+/// Decodes a packet, whose pictures are to be shown at `time`. What comes of it may only be there after a few more.
+pub fn Decoder.decode(mut d: Decoder, p: [u8], size: u64, time: u64) needs { std.tasks.Tasks } {
+    if d.jobs.len() >= TOGETHER { read_some(mut d) }
+    let at: u64 = 0
+    d.open = false
+    while bloodamp.h264.next_part(p, size, mut at) is .Some(r) { let (from, to) = r; take_part(mut d, p[from..to], time) }
+}
+
+/// Decodes one part of a stream that has them one after another.
+pub fn Decoder.decode_part(mut d: Decoder, p: [u8], time: u64) needs { std.tasks.Tasks } {
+    // The last picture may still have more slices to come, but not when this starts another.
+    if d.jobs.len() >= TOGETHER && p.len() > 2 && p[0] >> 6 == 0 && p[2] >> 7 == 1 { read_some(mut d) }
+    take_part(mut d, p, time)
+}
+
+/// There's nothing more to come, so everything can be shown.
+pub fn Decoder.end(mut d: Decoder) needs { std.tasks.Tasks } {
+    read_some(mut d)
+    d.over = true
+}
+
+/// Forgets all pictures, to go on somewhere else.
+pub fn Decoder.reset(mut d: Decoder) {
+    while d.jobs.try_pop() is .Some(j) { d.done.push(j) }
+    while d.list.try_pop() is .Some(j) { d.done.push(j) }
+    d.over = false
+    d.open = false
+    for f in mut d.frames { f.waits = false; f.leaves = false; f.kept = 0 }
+    d.ready.clear()
+    drop_unused(mut d)
+    d.started = false
+    d.ended = true
+}
+
+/// The next picture to show and its time, if there's one by now.
+pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> needs { std.tasks.Tasks } {
+    if !make_next(mut d) { return .None }
+    let id: i32 = d.ready.remove(0) ?? 0
+    for i in 0..d.frames.len() {
+        if d.frames[i].id != id { continue }
+        d.frames[i].leaves = false
+        let time: u64 = d.frames[i].time
+        let f: Frame = std.mem.replace(mut d.frames[i], Frame {})
+        tone_down(f, mut d.shades, mut p)
+        std.mem.replace(mut d.frames[i], f)
+        drop_unused(mut d)
+        return .Some(time)
+    }
+    .None
+}
+
+/// The next picture just as it was stored, to compare: 1 byte for each dot, or 2 if there are more than 8 bits.
+pub fn Decoder.exactly(mut d: Decoder, mut out: Vec<u8>) -> bool needs { std.tasks.Tasks } {
+    if !make_next(mut d) { return false }
+    let id: i32 = d.ready.remove(0) ?? 0
+    for f in mut d.frames {
+        if f.id != id { continue }
+        f.leaves = false
+        for plane in 0..(if f.c.is_empty() { 1u64 } else { 3 }) {
+            let half: u64 = if plane == 0 { 0 } else { 1 }
+            let w: u64 = f.w >> half
+            let h: u64 = f.h >> half
+            let deep: bool = f.deep[0] > 8 || f.deep[1] > 8
+            let from: u64 = (f.cut[2] >> half) * (f.stride >> half) + (f.cut[0] >> half) + (if plane == 2 { (f.stride >> 1) * (f.rows >> 1) } else { 0 })
+            for y in 0..h - (f.cut[2] >> half) - (f.cut[3] >> half) {
+                for x in 0..w - (f.cut[0] >> half) - (f.cut[1] >> half) {
+                    let at: u64 = from + y * (f.stride >> half) + x
+                    let v: u16 = (if plane == 0 { f.y[at] } else { f.c[at] }).to_u16()
+                    out.push((v & 255).to_u8())
+                    if deep { out.push((v >> 8).to_u8()) }
+                }
+            }
+        }
+    }
+    drop_unused(mut d)
+    true
+}
+
+/// Does what one part of a packet says.
+priv fn take_part(mut d: Decoder, p: [u8], time: u64) {
+    if p.len() < 3 { return }
+    let kind: u8 = p[0] >> 1 & 63
+    // Others are for another view, or for a finer picture.
+    if (p[0] & 1) != 0 || p[1] >> 3 != 0 { return }
+    let b: bloodamp.h264.Bits = bloodamp.h264.Bits { at: 0, end: 0 }
+    match kind {
+        _ if kind <= 9 || kind >= 16 && kind <= 21 => { let s: Vec<u8> = bloodamp.h264.unwrap_from(p, 2, mut b); take_slice(mut d, s, b, kind, (p[1] & 7) - 1, time) },
+        33 => { let s: Vec<u8> = bloodamp.h264.unwrap_from(p, 2, mut b); let (n, f) = read_film(s, mut b); if n < 16 { d.refused = !f.ok; d.films[n] = f } },
+        34 => { let s: Vec<u8> = bloodamp.h264.unwrap_from(p, 2, mut b); let (n, y) = read_style(s, mut b); if n < 64 { d.styles[n] = y } },
+        // Whatever comes next starts anew.
+        36 | 37 => d.ended = true,
+        _ => (),
+    }
+}
+
+/// Reads all pictures that have come.
+priv fn read_some(mut d: Decoder) needs { std.tasks.Tasks } {
+    // Those from before are only still there if nobody asked for them.
+    while make_one(mut d) {}
+    d.over = false
+    d.list = std.mem.replace(mut d.jobs, [])
+    if d.list.is_empty() { return }
+    std.tasks.par_for_chunks_mut(mut d.list[..], 1, |_, mut one| { read_all(mut one[0]) })
+}
+
+/// Makes the next picture that has been read. False if there's none.
+priv fn make_one(mut d: Decoder) -> bool needs { std.tasks.Tasks } {
+    if d.list.is_empty() { return false }
+    let j: Job = d.list.remove(0) ?? Job {}
+    make(mut d, mut j)
+    d.done.push(j)
+    true
+}
+
+/// Makes pictures until there's one to show. False if more has to come first.
+priv fn make_next(mut d: Decoder) -> bool needs { std.tasks.Tasks } {
+    while d.ready.is_empty() {
+        if make_one(mut d) { continue }
+        if !d.over { return false }
+        d.over = false
+        show_all(mut d)
+    }
+    true
+}

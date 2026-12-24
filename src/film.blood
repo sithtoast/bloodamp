@@ -78,6 +78,17 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
         // Most don't say how their colours are mixed, but nearly all go by their size.
         if matrix == 2 && h >= 720 { matrix = 1 }
         if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
+    } else if t.codec == "V_MPEGH/ISO/HEVC" {
+        let d: bloodamp.h265.Decoder = bloodamp.h265.decoder()
+        if d.set_up(t.setup).is_none() { return .None }
+        if d.look() is .Some(l) {
+            w = l.w
+            h = l.h
+            full = l.full || full && l.matrix == 2
+            if l.matrix != 2 { matrix = l.matrix.to_u64() }
+            if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
+        }
+        if matrix == 2 && h >= 720 { matrix = 1 }
     } else if t.codec != "V_VP8" { return .None }
     if w == 0 || h == 0 { return .None }
     let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 } }

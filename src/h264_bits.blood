@@ -3,7 +3,7 @@ namespace bloodamp.h264
 
 /// A place in some data, in bits. There have to be 16 bytes after the end.
 @derive(Copy)
-pub struct Bits { at: u64, end: u64 }
+pub struct Bits { pub at: u64, pub end: u64 }
 
 /// The next 32 bits.
 @inline(always) @overflow(wrap)
@@ -98,10 +98,10 @@ priv fn read_piece(mut b: Bits, d: [u8], mut out: [i32], to: u64, around: u32, m
 /// Choices that were packed by how likely they are: `value` is where in the range they are, with `spare`
 /// more bits than needed.
 @derive(Copy)
-pub struct Arithmetic { value: u64 = 0, range: u32 = 510, spare: u32 = 0, at: u64 = 0 }
+pub struct Arithmetic { pub value: u64 = 0, pub range: u32 = 510, pub spare: u32 = 0, pub at: u64 = 0 }
 
 @overflow(wrap)
-priv fn start_odds(d: [u8], at: u64) -> Arithmetic {
+pub fn start_odds(d: [u8], at: u64) -> Arithmetic {
     let a: Arithmetic = Arithmetic { value: 0, range: 510, spare: 0, at }
     // The first 9 bits, and 31 more.
     for i in 0..5u64 { a.value = a.value << 8 | (if at + i < d.len() { d[at + i].to_u64() } else { 0 }) }

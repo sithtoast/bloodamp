@@ -1,0 +1,319 @@
+/// Makes a picture from the lists of what to do.
+namespace bloodamp.h265
+
+/// Does something for equal strips of a plane, next to each other if it's worth it.
+priv fn strips(mut items: [i16], len: u64, many: bool, f: |u64, mut [i16]| -> () from {}) needs { std.tasks.Tasks } {
+    if many { std.tasks.par_for_chunks_mut(mut items, len, f) } else { std.slice.chunks_mut_each(mut items, len, f) }
+}
+
+/// Makes the picture that `j` is about, and puts it with the others.
+@overflow(wrap)
+priv fn make(mut d: Decoder, mut j: Job) needs { std.tasks.Tasks } {
+    let order: i32 = place(mut d, j)
+    let refs: Vec<Refs> = refer(mut d, j, order)
+    let f: Frame = new_frame(mut d, j.film)
+    f.order = order
+    f.time = j.time
+    f.waits = j.whole.shown
+    f.kept = 1
+    // If part of it is missing, what was there before shows.
+    for q in j.squares { if q.mark == 0 { let _ = like_nearest(mut f, d.frames, order); break } }
+    let motion: Vec<Motion> = std.mem.replace(mut d.motion, [])
+    move_all(mut motion, mut j, refs, d.frames, order)
+    let many: bool = j.film.w * j.film.h > 300_000
+    let stride: u64 = f.stride
+    let whole: u64 = f.stride * f.rows
+    let big: u64 = j.film.big
+    let y: Vec<i16> = std.mem.replace(mut f.y, [])
+    let c: Vec<i16> = std.mem.replace(mut f.c, [])
+    let down: u64 = j.down
+    if j.moved > 0 {
+        strips(mut y[0..whole], stride << big, many, |r, mut out| { move_strip(mut out, j, refs, d.frames, 0, r) })
+        if !j.film.grey { strips(mut c[0..whole / 2], stride << big - 2, many, |r, mut out| { move_strip(mut out, j, refs, d.frames, 1 + r / down, r % down) }) }
+    }
+    if j.moved < j.parts.len() {
+        // Each of these needs those before it, so only brightness and colours can be done at the same time.
+        let planes: [Vec<i16>; 2] = [y, c]
+        let layout: Layout = Layout { stride, start: whole / 4 }
+        if many { std.tasks.par_for_chunks_mut(mut planes[..], 1, |k, mut one| { guess_all(mut one[0], j, k, layout) }) }
+        else { for k in 0..2u64 { guess_all(mut planes[k], j, k, layout) } }
+        y = std.mem.replace(mut planes[0], [])
+        c = std.mem.replace(mut planes[1], [])
+    }
+    smooth_all(mut y, mut c, j, refs, motion, stride, whole, many)
+    even_all(mut d, mut y, mut c, j, stride, whole, many)
+    f.y = y
+    f.c = c
+    keep_traces(motion, j, refs, mut f)
+    d.motion = motion
+    d.frames.push(f)
+    show_some(mut d, j.film)
+}
+
+/// How a plane lies in memory: `start` is where the second colour starts.
+@derive(Copy)
+priv struct Layout { stride: u64, start: u64 }
+
+/// Guesses everything in a row of large squares that comes from other pictures, and corrects it.
+@overflow(wrap)
+priv fn move_strip(mut out: [i16], j: Job, refs: Vec<Refs>, frames: Vec<Frame>, plane: u64, r: u64) {
+    let half: u64 = if plane == 0 { 0 } else { 1 }
+    let stride: u64 = (j.across << j.film.big) >> half
+    let top: u64 = (r << j.film.big) >> half
+    let deep: i32 = j.film.deep[half]
+    let one: [i16; 4160] = [0; 4160]
+    let two: [i16; 4160] = [0; 4160]
+    let room: [i16; 7168] = [0; 7168]
+    for x in 0..j.across {
+        let q: Square = j.squares[r * j.across + x]
+        if q.mark == 0 { continue }
+        for i in q.parts[0]..q.parts[1] {
+            let p: Part = j.parts[i.to_u64()]
+            if p.like == INTRA { continue }
+            let s: u64 = j.regions[p.mark.to_u64()].slice
+            move_part(mut out, stride, top, p, refs[s], j.slices[s].head, frames, plane, deep, mut one, mut two, mut room)
+        }
+        for i in q.from[plane]..q.to[plane] {
+            let p: Piece = j.pieces[plane][i.to_u64()]
+            if p.way == MOVED { correct(mut out, (p.y.to_u64() - top) * stride + p.x.to_u64(), stride, p, j.rest, deep) }
+        }
+    }
+}
+
+@inline(always)
+priv fn number(x: i16) -> simd<i16, 16> { std.simd.i16x16.splat(x) }
+@inline(always)
+priv fn within(x: simd<i16, 16>, most: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.min(std.simd.i16x16.max(x, number(0)), most) }
+
+/// Stores the first `n` of 16 dots, or all of them if there are more to come.
+@inline(always) @overflow(wrap)
+priv fn put(mut out: [i16], at: u64, v: simd<i16, 16>, n: u64) {
+    if n >= 16 { std.simd.i16x16.store_slice(v, mut out, at); return }
+    let t: [i16; 16] = v.to_array()
+    if n == 8 { std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(t, 0), mut out, at); return }
+    if n == 4 { for i in 0..4u64 { out[at + i] = t[i] }; return }
+    for i in 0..n { out[at + i] = t[i] }
+}
+
+/// Loads 16 dots, or only `n` if there aren't more.
+@inline(always) @overflow(wrap)
+priv fn get(from: [i16], at: u64, n: u64) -> simd<i16, 16> {
+    if at + 16 <= from.len() { return std.simd.i16x16.load_slice(from, at) }
+    let t: [i16; 16] = [0; 16]
+    for i in 0..n { t[i & 15] = from[at + i] }
+    std.simd.i16x16.load_slice(t, 0)
+}
+
+/// Corrects a square, or puts what's stored for it there.
+@overflow(wrap)
+priv fn correct(mut out: [i16], at: u64, stride: u64, p: Piece, rest: [i16], deep: i32) {
+    if p.what == NOTHING { return }
+    let size: u64 = 1u64 << p.log.to_u64()
+    let from: u64 = p.at.to_u64()
+    let most: simd<i16, 16> = number((1i32 << deep).to_i16() - 1)
+    if size < 16 {
+        let same: simd<i16, 16> = number(if p.what == FLAT { std.num.clamp(p.at.to_i32(), -32768, 32767).to_i16() } else { 0 })
+        for y in 0..size {
+            let o: u64 = at + y * stride
+            let v: simd<i16, 16> = if p.what == FLAT { same } else { std.simd.i16x16.load_slice(rest, from + y * size) }
+            put(mut out, o, if p.what == RAW { v } else { within(std.simd.i16x16.sat_add(get(out, o, size), v), most) }, size)
+        }
+        return
+    }
+    let same: simd<i16, 16> = number(std.num.clamp(p.at.to_i32(), -32768, 32767).to_i16())
+    for y in 0..size {
+        for x in 0..size / 16 {
+            let o: u64 = at + y * stride + x * 16
+            let v: simd<i16, 16> = if p.what == FLAT { same } else { std.simd.i16x16.load_slice(rest, from + y * size + x * 16) }
+            std.simd.i16x16.store_slice(if p.what == RAW { v } else { within(std.simd.i16x16.sat_add(std.simd.i16x16.load_slice(out, o), v), most) }, mut out, o)
+        }
+    }
+}
+
+/// How much what's between dots takes from those around it, in 64ths: 8 dots for brightness, 4 for colours.
+priv const BETWEEN: [i16; 32] = [0, 0, 0, 64, 0, 0, 0, 0, -1, 4, -10, 58, 17, -5, 1, 0, -1, 4, -11, 40, 40, -11, 4, -1, 0, 1, -5, 17, 58, -10, 4, -1]
+priv const BETWEEN_COLOURS: [i16; 32] = [0, 64, 0, 0, -2, 58, 10, -2, -4, 54, 16, -2, -6, 46, 28, -4, -4, 36, 36, -4, -4, 28, 46, -6, -2, 16, 54, -4, -2, 10, 58, -2]
+
+/// How wide the rows are that parts are put together in, and those for what's around them.
+priv const ROW: u64 = 64
+priv const ROOM: u64 = 96
+
+/// Guesses a part from one or two other pictures.
+@overflow(wrap)
+priv fn move_part(mut out: [i16], stride: u64, top: u64, p: Part, r: Refs, h: Head, frames: Vec<Frame>, plane: u64, deep: i32, mut one: [i16; 4160], mut two: [i16; 4160], mut room: [i16; 7168]) {
+    let half: u64 = if plane == 0 { 0 } else { 1 }
+    let w: u64 = p.w.to_u64() >> half
+    let t: u64 = p.h.to_u64() >> half
+    let x: u64 = p.x.to_u64() >> half
+    let y: u64 = p.y.to_u64() >> half
+    let at: u64 = (y - top) * stride + x
+    let a: i8 = p.motion.refs[0]
+    let b: i8 = p.motion.refs[1]
+    if a >= 0 { fetch(mut one, mut room, frames[r.at[a.to_u64() & 15].to_u64()], plane, x, y, w, t, p.motion.moves[0], deep) }
+    if b >= 0 { fetch(mut two, mut room, frames[r.at[16 + (b.to_u64() & 15)].to_u64()], plane, x, y, w, t, p.motion.moves[1], deep) }
+    let most: simd<i16, 16> = number((1i32 << deep).to_i16() - 1)
+    let down: i32 = 14 - deep
+    if h.weighted {
+        let bits: i32 = h.weight_bits[half] + down
+        let u: Weight = h.weights[if a >= 0 { a.to_u64() & 15 } else { 0 }]
+        let v: Weight = h.weights[16 + (if b >= 0 { b.to_u64() & 15 } else { 0 })]
+        let two_of: bool = a >= 0 && b >= 0
+        let by: simd<i16, 16> = if two_of { both(u.by[plane].to_i16(), v.by[plane].to_i16()) } else { both((if a >= 0 { u.by[plane] } else { v.by[plane] }).to_i16(), 0) }
+        let round: simd<i32, 8> = wide(if two_of { u.plus[plane] + v.plus[plane] + 1 << bits } else if bits >= 1 { 1 << (bits - 1) } else { 0 })
+        let far: simd<i32, 8> = wide(if two_of { bits + 1 } else { bits })
+        let plus: simd<i16, 16> = number(if two_of { 0 } else { (if a >= 0 { u.plus[plane] } else { v.plus[plane] }).to_i16() })
+        for i in 0..t {
+            let k: u64 = 0
+            while k < w {
+                let g: simd<i16, 16> = if a >= 0 { std.simd.i16x16.load_slice(one, i * ROW + k) } else { std.simd.i16x16.load_slice(two, i * ROW + k) }
+                let q: [simd<i16, 16>; 2] = weave(g, if two_of { std.simd.i16x16.load_slice(two, i * ROW + k) } else { number(0) })
+                let s: simd<i16, 16> = unweave(settle(std.simd.i16x16.madd(q[0], by), round, far), settle(std.simd.i16x16.madd(q[1], by), round, far))
+                put(mut out, at + i * stride + k, within(std.simd.i16x16.sat_add(s, plus), most), w - k)
+                k += 16
+            }
+        }
+        return
+    }
+    if a >= 0 && b >= 0 {
+        let round: simd<i16, 16> = number(1i16 << down.to_i16())
+        let by: simd<i16, 16> = number(down.to_i16() + 1)
+        for i in 0..t {
+            let k: u64 = 0
+            while k < w {
+                let s: simd<i16, 16> = std.simd.i16x16.sat_add(std.simd.i16x16.load_slice(one, i * ROW + k), std.simd.i16x16.load_slice(two, i * ROW + k))
+                put(mut out, at + i * stride + k, within(std.simd.i16x16.sat_add(s, round) >> by, most), w - k)
+                k += 16
+            }
+        }
+        return
+    }
+    if a >= 0 { settle_box(mut out, at, stride, one, w, t, down, most) } else { settle_box(mut out, at, stride, two, w, t, down, most) }
+}
+
+/// Rounds a box that comes from one picture.
+@overflow(wrap)
+priv fn settle_box(mut out: [i16], at: u64, stride: u64, from: [i16], w: u64, h: u64, down: i32, most: simd<i16, 16>) {
+    let round: simd<i16, 16> = number(if down > 0 { 1i16 << (down - 1).to_i16() } else { 0 })
+    let by: simd<i16, 16> = number(down.to_i16())
+    for i in 0..h {
+        let k: u64 = 0
+        while k < w {
+            let s: simd<i16, 16> = std.simd.i16x16.load_slice(from, i * ROW + k)
+            put(mut out, at + i * stride + k, within(std.simd.i16x16.sat_add(s, round) >> by, most), w - k)
+            k += 16
+        }
+    }
+}
+
+/// Fetches a box from a picture, moved by `v`, with 14 bits for each dot. Outside the picture its edges go on.
+@overflow(wrap)
+priv fn fetch(mut to: [i16; 4160], mut room: [i16; 7168], f: Frame, plane: u64, x: u64, y: u64, w: u64, h: u64, v: Vector, deep: i32) {
+    let half: u64 = if plane == 0 { 0 } else { 1 }
+    let bits: i64 = if plane == 0 { 2 } else { 3 }
+    let (fx, fy) = ((v.x.to_i64() & (1i64 << bits) - 1).to_u64(), (v.y.to_i64() & (1i64 << bits) - 1).to_u64())
+    let (sx, sy) = (x.to_i64() + (v.x.to_i64() >> bits), y.to_i64() + (v.y.to_i64() >> bits))
+    let stride: u64 = f.stride >> half
+    let from: u64 = if plane == 2 { f.stride * f.rows / 4 } else { 0 }
+    let before: i64 = if plane == 0 { 3 } else { 1 }
+    let after: i64 = if plane == 0 { 4 } else { 2 }
+    let wide: i64 = (f.w >> half).to_i64()
+    let high: i64 = (f.h >> half).to_i64()
+    if sx - before < 0 || sy - before < 0 || sx + w.to_i64() + after > wide || sy + h.to_i64() + after > high {
+        let k: u64 = 0
+        for r in 0..h.to_i64() + before + after {
+            let o: u64 = from + std.num.clamp(sy - before + r, 0, high - 1).to_u64() * stride
+            for c in 0..w.to_i64() + before + after {
+                room[k + c.to_u64()] = if plane == 0 { f.y[o + std.num.clamp(sx - before + c, 0, wide - 1).to_u64()] } else { f.c[o + std.num.clamp(sx - before + c, 0, wide - 1).to_u64()] }
+            }
+            k += ROOM
+        }
+        let b: u64 = before.to_u64()
+        if plane == 0 { shift(mut to, room, b * ROOM + b, ROOM, w, h, fx, fy, deep) } else { shift_colour(mut to, room, b * ROOM + b, ROOM, w, h, fx, fy, deep) }
+        return
+    }
+    let at: u64 = from + sy.to_u64() * stride + sx.to_u64()
+    if plane == 0 { shift(mut to, f.y, at, stride, w, h, fx, fy, deep) } else { shift_colour(mut to, f.c, at, stride, w, h, fx, fy, deep) }
+}
+
+/// 16 dots from between others, by eight that are `step` apart.
+@inline(always) @overflow(wrap)
+priv fn eight_across(p: [i16], at: u64, c: [simd<i16, 16>; 4], by: simd<i32, 8>) -> simd<i16, 16> {
+    let e: simd<i32, 8> = std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at - 3), c[0]) + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at - 1), c[1])
+        + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at + 1), c[2]) + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at + 3), c[3])
+    let o: simd<i32, 8> = std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at - 2), c[0]) + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at), c[1])
+        + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at + 2), c[2]) + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at + 4), c[3])
+    unweave(e >> by, o >> by)
+}
+
+@inline(always) @overflow(wrap)
+priv fn eight_down(p: [i16], at: u64, step: u64, c: [simd<i16, 16>; 4], by: simd<i32, 8>) -> simd<i16, 16> {
+    let e: simd<i32, 8> = wide(0)
+    let o: simd<i32, 8> = wide(0)
+    for k in 0..4u64 {
+        let q: [simd<i16, 16>; 2] = weave(std.simd.i16x16.load_slice(p, at + (2 * k) * step - 3 * step), std.simd.i16x16.load_slice(p, at + (2 * k + 1) * step - 3 * step))
+        e = e + std.simd.i16x16.madd(q[0], c[k])
+        o = o + std.simd.i16x16.madd(q[1], c[k])
+    }
+    unweave(e >> by, o >> by)
+}
+
+/// Moves a box of brightness by quarters of a dot, with everything it takes from in place.
+@overflow(wrap)
+priv fn shift(mut to: [i16; 4160], p: [i16], at: u64, stride: u64, w: u64, h: u64, fx: u64, fy: u64, deep: i32) {
+    if fx == 0 && fy == 0 {
+        let up: simd<i16, 16> = number((14 - deep).to_i16())
+        for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(std.simd.i16x16.load_slice(p, at + y * stride + x) << up, mut to, y * ROW + x); x += 16 } }
+        return
+    }
+    let cx: [simd<i16, 16>; 4] = [number(0); 4]
+    let cy: [simd<i16, 16>; 4] = [number(0); 4]
+    for k in 0..4u64 { cx[k] = both(BETWEEN[fx * 8 + k * 2], BETWEEN[fx * 8 + k * 2 + 1]); cy[k] = both(BETWEEN[fy * 8 + k * 2], BETWEEN[fy * 8 + k * 2 + 1]) }
+    let by: simd<i32, 8> = wide(deep - 8)
+    if fy == 0 { for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(eight_across(p, at + y * stride + x, cx, by), mut to, y * ROW + x); x += 16 } }; return }
+    if fx == 0 { for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(eight_down(p, at + y * stride + x, stride, cy, by), mut to, y * ROW + x); x += 16 } }; return }
+    let half: [i16; 4608] = [0; 4608]
+    let six: simd<i32, 8> = wide(6)
+    let x: u64 = 0
+    while x < w {
+        for y in 0..h + 7 { std.simd.i16x16.store_slice(eight_across(p, at + y * stride - 3 * stride + x, cx, by), mut half, y * ROW + x) }
+        for y in 0..h { std.simd.i16x16.store_slice(eight_down(half, (y + 3) * ROW + x, ROW, cy, six), mut to, y * ROW + x) }
+        x += 16
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn four_across(p: [i16], at: u64, c: [simd<i16, 16>; 2], by: simd<i32, 8>) -> simd<i16, 16> {
+    let e: simd<i32, 8> = std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at - 1), c[0]) + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at + 1), c[1])
+    let o: simd<i32, 8> = std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at), c[0]) + std.simd.i16x16.madd(std.simd.i16x16.load_slice(p, at + 2), c[1])
+    unweave(e >> by, o >> by)
+}
+
+@inline(always) @overflow(wrap)
+priv fn four_down(p: [i16], at: u64, step: u64, c: [simd<i16, 16>; 2], by: simd<i32, 8>) -> simd<i16, 16> {
+    let a: [simd<i16, 16>; 2] = weave(std.simd.i16x16.load_slice(p, at - step), std.simd.i16x16.load_slice(p, at))
+    let b: [simd<i16, 16>; 2] = weave(std.simd.i16x16.load_slice(p, at + step), std.simd.i16x16.load_slice(p, at + 2 * step))
+    unweave((std.simd.i16x16.madd(a[0], c[0]) + std.simd.i16x16.madd(b[0], c[1])) >> by, (std.simd.i16x16.madd(a[1], c[0]) + std.simd.i16x16.madd(b[1], c[1])) >> by)
+}
+
+/// The same for a colour, by eighths.
+@overflow(wrap)
+priv fn shift_colour(mut to: [i16; 4160], p: [i16], at: u64, stride: u64, w: u64, h: u64, fx: u64, fy: u64, deep: i32) {
+    if fx == 0 && fy == 0 {
+        let up: simd<i16, 16> = number((14 - deep).to_i16())
+        for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(std.simd.i16x16.load_slice(p, at + y * stride + x) << up, mut to, y * ROW + x); x += 16 } }
+        return
+    }
+    let cx: [simd<i16, 16>; 2] = [both(BETWEEN_COLOURS[fx * 4], BETWEEN_COLOURS[fx * 4 + 1]), both(BETWEEN_COLOURS[fx * 4 + 2], BETWEEN_COLOURS[fx * 4 + 3])]
+    let cy: [simd<i16, 16>; 2] = [both(BETWEEN_COLOURS[fy * 4], BETWEEN_COLOURS[fy * 4 + 1]), both(BETWEEN_COLOURS[fy * 4 + 2], BETWEEN_COLOURS[fy * 4 + 3])]
+    let by: simd<i32, 8> = wide(deep - 8)
+    if fy == 0 { for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(four_across(p, at + y * stride + x, cx, by), mut to, y * ROW + x); x += 16 } }; return }
+    if fx == 0 { for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(four_down(p, at + y * stride + x, stride, cy, by), mut to, y * ROW + x); x += 16 } }; return }
+    let half: [i16; 2304] = [0; 2304]
+    let six: simd<i32, 8> = wide(6)
+    let x: u64 = 0
+    while x < w {
+        for y in 0..h + 3 { std.simd.i16x16.store_slice(four_across(p, at + y * stride - stride + x, cx, by), mut half, y * ROW + x) }
+        for y in 0..h { std.simd.i16x16.store_slice(four_down(half, (y + 1) * ROW + x, ROW, cy, six), mut to, y * ROW + x) }
+        x += 16
+    }
+}

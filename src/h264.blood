@@ -380,7 +380,7 @@ pub fn is_spare(p: [u8], size: u64) -> bool {
     any
 }
 
-priv fn next_part(p: [u8], size: u64, mut at: u64) -> Option<(u64, u64)> {
+pub fn next_part(p: [u8], size: u64, mut at: u64) -> Option<(u64, u64)> {
     loop {
         if at + size >= p.len() { return .None }
         let len: u64 = 0
@@ -442,7 +442,7 @@ pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u6
     .None
 }
 
-priv fn copy_out(mut to: Vec<u8>, from: [u8], stride: u64, x: u64, y: u64, w: u64, h: u64) {
+pub fn copy_out(mut to: Vec<u8>, from: [u8], stride: u64, x: u64, y: u64, w: u64, h: u64) {
     to.clear()
     to.reserve(w * h)
     for r in 0..h { let o: u64 = (y + r) * stride + x; to.push_bytes(from[o..o + w]) }
@@ -482,10 +482,13 @@ priv fn take_part(mut d: Decoder, p: [u8], time: u64) -> bool {
 
 /// Takes out the bytes that only keep a part from looking like the start of another. Zeros after the end
 /// let anything read a little too far.
-priv fn unwrap(p: [u8], mut b: Bits) -> Vec<u8> {
+priv fn unwrap(p: [u8], mut b: Bits) -> Vec<u8> { unwrap_from(p, 1, mut b) }
+
+/// The same, leaving out the first `from` bytes.
+pub fn unwrap_from(p: [u8], from: u64, mut b: Bits) -> Vec<u8> {
     let out: Vec<u8> = std.Vec.with_capacity(p.len() + 16)
-    let from: u64 = 1
-    let i: u64 = 3
+    let from: u64 = from
+    let i: u64 = from + 2
     while i < p.len() {
         if p[i] > 3 { i += 3; continue }
         if p[i] == 3 && p[i - 1] == 0 && p[i - 2] == 0 && i >= from + 2 { out.push_bytes(p[from..i]); from = i + 1; i += 3; continue }
@@ -608,7 +611,7 @@ priv fn read_film(s: [u8], mut b: Bits) -> (u64, Film) {
     (n, f)
 }
 
-priv const SHAPES: [u32; 34] = [1, 1, 1, 1, 12, 11, 10, 11, 16, 11, 40, 33, 24, 11, 20, 11, 32, 11, 80, 33, 18, 11, 15, 11, 64, 33, 160, 99, 4, 3, 3, 2, 2, 1]
+pub const SHAPES: [u32; 34] = [1, 1, 1, 1, 12, 11, 10, 11, 16, 11, 40, 33, 24, 11, 20, 11, 32, 11, 80, 33, 18, 11, 15, 11, 64, 33, 160, 99, 4, 3, 3, 2, 2, 1]
 
 /// The part that isn't needed to decode, but to show things right.
 @overflow(wrap)

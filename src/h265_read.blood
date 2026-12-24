@@ -1,0 +1,600 @@
+/// Reads what's stored of a picture, and makes lists of what to do from it.
+namespace bloodamp.h265
+
+/// Gets everything ready that has one entry for each part of the picture.
+@overflow(wrap)
+priv fn lay_out(mut j: Job) {
+    let big: u64 = j.film.big
+    j.across = (j.film.w + (1u64 << big) - 1) >> big
+    j.down = (j.film.h + (1u64 << big) - 1) >> big
+    j.wide = j.across << (big - 2)
+    j.high = j.down << (big - 2)
+    let n: u64 = j.across * j.down
+    if j.squares.len() != n {
+        j.squares = std.Vec.filled(n, Square {})
+        j.order = std.Vec.filled(n, 0u32)
+        j.place = std.Vec.filled(n, 0u32)
+        j.tiles = std.Vec.filled(n, 0u32)
+        j.edge = std.Vec.filled(n, 0u32)
+    } else { let _ = std.slice.fill(mut j.squares[..], Square {}) }
+    // Where the tiles start, and where the last ones end.
+    let columns: Vec<u64> = borders(j.style.columns, j.style.even, j.across)
+    let lines: Vec<u64> = borders(j.style.lines, j.style.even, j.down)
+    let at: u64 = 0
+    let tile: u32 = 0
+    for t in 1..lines.len() { for c in 1..columns.len() {
+        for y in lines[t - 1]..lines[t] { for x in columns[c - 1]..columns[c] {
+            let r: u64 = y * j.across + x
+            j.order[at] = r.to_u32()
+            j.place[r] = at.to_u32()
+            j.tiles[r] = tile
+            j.edge[r] = columns[c - 1].to_u32()
+            at += 1
+        } }
+        tile += 1
+    } }
+    let small: u64 = j.wide * j.high
+    if j.marks.len() != small {
+        j.marks = std.Vec.filled(small, 0u16)
+        j.flags = std.Vec.filled(small, 0u8)
+        j.ways = std.Vec.filled(small, 1u8)
+        j.qps = std.Vec.filled(small / 4, 0i8)
+        j.depths = std.Vec.filled(small / 4, 0u8)
+    } else {
+        let _ = std.slice.fill(mut j.marks[..], 0)
+        let _ = std.slice.fill(mut j.flags[..], 0)
+        let _ = std.slice.fill(mut j.qps[..], 0)
+    }
+    j.regions.clear()
+    j.regions.push(Region {})
+    j.parts.clear()
+    j.moved = 0
+    for i in 0..3u64 { j.pieces[i].clear() }
+    j.used = 0
+    j.mark = 0
+}
+
+/// Where each of some tiles starts, and where the last one ends. If there are more than fit, the last ones are empty.
+@overflow(wrap)
+priv fn borders(sizes: Vec<u64>, even: bool, whole: u64) -> Vec<u64> {
+    let n: u64 = sizes.len() + 1
+    let out: Vec<u64> = [0]
+    let at: u64 = 0
+    for i in 0..n {
+        at = if i + 1 == n { whole } else if even { (i + 1) * whole / n } else { at + sizes[i] }
+        out.push(std.num.min(at, whole))
+    }
+    out
+}
+
+/// Reads all slices of a picture.
+priv fn read_all(mut j: Job) {
+    lay_out(mut j)
+    for i in 0..j.slices.len() {
+        j.head = std.mem.replace(mut j.slices[i].head, Head {})
+        j.data = std.mem.replace(mut j.slices[i].data, [])
+        read_slice(mut j, i)
+        j.slices[i].head = std.mem.replace(mut j.head, Head {})
+    }
+}
+
+@inline(always)
+priv fn Job.pick(mut j: Job, c: u64) -> bool { choose(mut j.odds, j.data, mut j.states, c) }
+@inline(always)
+priv fn Job.toss(mut j: Job) -> bool { j.odds.toss(j.data) }
+
+@inline(always) @overflow(wrap)
+priv fn choose(mut a: bloodamp.h264.Arithmetic, d: [u8], mut states: [u8; 162], which: u64) -> bool {
+    let s: u8 = states[which]
+    let low: u32 = bloodamp.h264.NARROW[(s >> 1).to_u64() * 4 + (a.range >> 6 & 3).to_u64()].to_u32()
+    let high: u32 = a.range - low
+    let edge: u64 = high.to_u64() << a.spare.to_u64()
+    if a.value < edge {
+        states[which] = if s < 124 { s + 2 } else { s }
+        a.range = high
+        if high < 256 { a.range = high << 1; a.spare -= 1; a.refill(d) }
+        return s & 1 == 1
+    }
+    a.value -= edge
+    let shift: u32 = low.leading_zeros() - 23
+    a.range = low << shift
+    a.spare -= shift
+    a.refill(d)
+    states[which] = bloodamp.h264.AFTER_LPS[(s >> 1).to_u64()] << 1 | (if s < 2 { s ^ 1 } else { s & 1 })
+    s & 1 == 0
+}
+
+/// Several at once that are as likely as each other.
+@inline(always) @overflow(wrap)
+priv fn tosses(mut a: bloodamp.h264.Arithmetic, d: [u8], n: u64) -> u32 {
+    let x: u32 = 0
+    for _ in 0..n { x = x << 1 | (if a.toss(d) { 1 } else { 0u32 }) }
+    x
+}
+
+/// How likely everything is at the start.
+@overflow(wrap)
+priv fn start_states(kind: u64, qp: i32) -> [u8; 162] {
+    let out: [u8; 162] = [0; 162]
+    let q: i32 = std.num.clamp(qp, 0, 51)
+    for i in 0..ODDS {
+        let x: i32 = STARTS[kind * ODDS + i].to_i32()
+        let s: i32 = std.num.clamp((((x >> 4) * 5 - 45) * q >> 4) + ((x & 15) << 3) - 16, 1, 126)
+        out[i] = if s <= 63 { ((63 - s) * 2).to_u8() } else { ((s - 64) * 2 + 1).to_u8() }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn read_slice(mut j: Job, n: u64) {
+    let at: u64 = j.place[j.head.first].to_u64()
+    let count: u64 = j.order.len()
+    let r: u64 = j.head.first
+    j.odds = bloodamp.h264.start_odds(j.data, j.slices[n].at)
+    j.bad = false
+    let new_tile: bool = at == 0 || j.tiles[r] != j.tiles[j.order[at - 1].to_u64()]
+    if !j.head.part || new_tile || j.mark == 0 || j.regions[j.mark.to_u64()].start != j.head.start { new_region(mut j, n, r) }
+    let fresh: [u8; 162] = start_states(j.head.start_kind, j.head.qp)
+    if !j.head.part { j.shift = [0; 2] }
+    if !j.head.part || new_tile { j.states = fresh; j.learnt = [0; 4]; j.qp_last = j.head.qp }
+    else { j.states = j.end_states; j.learnt = j.end_learnt }
+    loop {
+        let r: u64 = j.order[at].to_u64()
+        let x: u64 = r % j.across
+        let y: u64 = r / j.across
+        if j.squares[r].mark != 0 { return }
+        if j.style.by_row && x == j.edge[r].to_u64() {
+            // Each row goes on from how likely things were after the second square of the one above.
+            j.qp_last = j.head.qp
+            let big: u64 = j.film.big - 2
+            if y > 0 && x + 1 < j.across && j.marks[((y - 1) << big) * j.wide + ((x + 1) << big)] == j.mark { j.states = j.row_states; j.learnt = j.row_learnt }
+            else { j.states = fresh; j.learnt = [0; 4] }
+        }
+        read_square(mut j, r, x, y)
+        if j.bad { return }
+        if j.style.by_row && x == j.edge[r].to_u64() + 1 { j.row_states = j.states; j.row_learnt = j.learnt }
+        let last: bool = j.odds.stops(j.data)
+        at += 1
+        if last || at >= count { break }
+        let next: u64 = j.order[at].to_u64()
+        let tile: bool = j.tiles[next] != j.tiles[r]
+        if tile || j.style.by_row && next % j.across == j.edge[next].to_u64() {
+            // What follows is packed on its own.
+            if !j.odds.stops(j.data) { return }
+            restart(mut j, 0)
+            if j.odds.at > j.data.len() + 8 { return }
+            if tile { new_region(mut j, n, next); j.states = fresh; j.learnt = [0; 4]; j.qp_last = j.head.qp }
+        }
+        if j.odds.at > j.data.len() + 8 { return }
+    }
+    j.end_states = j.states
+    j.end_learnt = j.learnt
+}
+
+/// Goes on `skip` bytes after where the last choice ended.
+@overflow(wrap)
+priv fn restart(mut j: Job, skip: u64) { j.odds = bloodamp.h264.start_odds(j.data, (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 + skip) }
+
+priv fn new_region(mut j: Job, n: u64, r: u64) {
+    if j.regions.len() > 65000 { j.bad = true; return }
+    j.mark = j.regions.len().to_u16()
+    j.regions.push(Region { slice: n, tile: j.tiles[r], start: j.head.start })
+}
+
+@overflow(wrap)
+priv fn read_square(mut j: Job, r: u64, x: u64, y: u64) {
+    let q: Square = Square { mark: j.mark }
+    q.parts[0] = j.parts.len().to_u32()
+    for i in 0..3u64 { q.from[i] = j.pieces[i].len().to_u32() }
+    if j.head.evened[0] || j.head.evened[1] { read_evens(mut j, mut q, r, x, y) }
+    j.squares[r].mark = j.mark
+    cut(mut j, x << j.film.big, y << j.film.big, j.film.big, 0)
+    q.parts[1] = j.parts.len().to_u32()
+    for i in 0..3u64 { q.to[i] = j.pieces[i].len().to_u32() }
+    j.squares[r] = q
+}
+
+/// Reads how errors that are left are evened out.
+@overflow(wrap)
+priv fn read_evens(mut j: Job, mut q: Square, r: u64, x: u64, y: u64) {
+    if x > 0 && j.squares[r - 1].mark == j.mark && j.pick(MERGE_SAO) { q.evens = j.squares[r - 1].evens; return }
+    if y > 0 && j.squares[r - j.across].mark == j.mark && j.pick(MERGE_SAO) { q.evens = j.squares[r - j.across].evens; return }
+    for k in 0..(if j.film.grey { 1u64 } else { 3 }) {
+        if !j.head.evened[if k == 0 { 0 } else { 1u64 }] { continue }
+        let e: Even = Even {}
+        if k == 2 { e.kind = q.evens[1].kind }
+        else if j.pick(KIND_SAO) { e.kind = if j.toss() { 2 } else { 1 } }
+        if e.kind == 0 { continue }
+        let deep: i32 = j.film.deep[if k == 0 { 0 } else { 1u64 }]
+        let most: i16 = (1i16 << (std.num.min(deep, 10) - 5).to_i16()) - 1
+        for i in 0..4u64 { while e.plus[i] < most && j.toss() { e.plus[i] += 1 } }
+        if e.kind == 1 {
+            for i in 0..4u64 { if e.plus[i] != 0 && j.toss() { e.plus[i] = -e.plus[i] } }
+            e.band = tosses(mut j.odds, j.data, 5).to_u8()
+        } else {
+            e.plus[2] = -e.plus[2]
+            e.plus[3] = -e.plus[3]
+            e.kind = if k == 2 { q.evens[1].kind } else { 2 + tosses(mut j.odds, j.data, 2).to_u8() }
+        }
+        for i in 0..4u64 { e.plus[i] <<= j.style.even_scale[if k == 0 { 0 } else { 1u64 }].to_i16() }
+        q.evens[k] = e
+    }
+}
+
+/// Whether what's at a piece of 4 by 4 can be referred to.
+@inline(always) @overflow(wrap)
+priv fn near(j: Job, x: u64, y: u64) -> bool { x < j.wide && y < j.high && j.marks[y * j.wide + x] == j.mark }
+
+/// Cuts a square into four, or reads it.
+@overflow(wrap)
+priv fn cut(mut j: Job, x: u64, y: u64, log: u64, depth: u8) {
+    if j.bad { return }
+    let size: u64 = 1u64 << log
+    let fits: bool = x + size <= j.film.w && y + size <= j.film.h
+    let more: bool = log > j.film.small
+    if fits && more {
+        let c: u64 = SPLIT
+        if near(j, (x >> 2) - 1, y >> 2) && j.depths[(y >> 3) * (j.wide / 2) + (x >> 3) - 1] > depth { c += 1 }
+        if near(j, x >> 2, (y >> 2) - 1) && j.depths[((y >> 3) - 1) * (j.wide / 2) + (x >> 3)] > depth { c += 1 }
+        more = j.pick(c)
+    }
+    if j.style.steps && log + j.style.step_depth >= j.film.big { j.step_known = false; j.step = 0; j.group_x = x; j.group_y = y; expect_step(mut j) }
+    if j.head.shifted && log + j.style.shift_depth >= j.film.big { j.shift_known = false }
+    if !more { read_cut(mut j, x, y, log, depth); return }
+    let half: u64 = size / 2
+    cut(mut j, x, y, log - 1, depth + 1)
+    if x + half < j.film.w { cut(mut j, x + half, y, log - 1, depth + 1) }
+    if y + half < j.film.h { cut(mut j, x, y + half, log - 1, depth + 1) }
+    if x + half < j.film.w && y + half < j.film.h { cut(mut j, x + half, y + half, log - 1, depth + 1) }
+}
+
+/// How coarse things are likely to be here, going by what's to the left and above.
+@overflow(wrap)
+priv fn expect_step(mut j: Job) {
+    let (x, y) = (j.group_x, j.group_y)
+    let inner: u64 = (1u64 << j.film.big) - 1
+    let left: i32 = if x & inner != 0 && near(j, (x >> 2) - 1, y >> 2) { j.qps[(y >> 3) * (j.wide / 2) + (x >> 3) - 1].to_i32() } else { j.qp_last }
+    let up: i32 = if y & inner != 0 && near(j, x >> 2, (y >> 2) - 1) { j.qps[((y >> 3) - 1) * (j.wide / 2) + (x >> 3)].to_i32() } else { j.qp_last }
+    j.qp = (left + up + 1) >> 1
+}
+
+/// Fills a box of pieces of 4 by 4, or of anything else.
+@inline(always) @overflow(wrap)
+priv fn paint<T: std.Copy + std.Clone>(mut to: Vec<T>, stride: u64, x: u64, y: u64, w: u64, h: u64, with: T) {
+    for r in y..y + h { let o: u64 = r * stride + x; for i in o..o + w { to[i] = with } }
+}
+
+/// Reads a square that isn't cut any further.
+@overflow(wrap)
+priv fn read_cut(mut j: Job, x: u64, y: u64, log: u64, depth: u8) {
+    let size: u64 = 1u64 << log
+    let (px, py, pieces) = (x >> 2, y >> 2, size >> 2)
+    if !j.style.steps { j.qp = j.head.qp }
+    j.exact = j.style.exact && j.pick(EXACT)
+    j.square = [x, y, log]
+    seams_around(mut j, x, y)
+    let flags: u8 = 0
+    let skip: bool = false
+    if j.head.kind != I {
+        let c: u64 = SKIP
+        if near(j, px - 1, py) && j.flags[py * j.wide + px - 1] & SKIPPED != 0 { c += 1 }
+        if near(j, px, py - 1) && j.flags[(py - 1) * j.wide + px] & SKIPPED != 0 { c += 1 }
+        skip = j.pick(c)
+    }
+    j.inside = false
+    if skip {
+        flags = SKIPPED
+        read_part(mut j, x, y, size, size, 0, 0, depth, true)
+    } else {
+        j.inside = j.head.kind == I || j.pick(INSIDE)
+        let shape: u8 = 0
+        if !j.inside || log == j.film.small { shape = read_shape(mut j, log) }
+        let any: bool = true
+        let plain: bool = false
+        if j.inside {
+            flags = INSIDE_ONE
+            j.parts.push(Part { x: x.to_u16(), y: y.to_u16(), w: size.to_u8(), h: size.to_u8(), mark: j.mark, like: INTRA })
+            if shape == 0 && j.film.plain && log >= j.film.plain_small && log <= j.film.plain_big { plain = j.odds.stops(j.data) }
+            if plain { read_plain(mut j, x, y, log); any = false; if j.film.plain_kept { flags |= KEEP } }
+            else { read_ways(mut j, x, y, size, shape) }
+        } else {
+            let merged: bool = false
+            let (h, q, t) = (size / 2, size / 4, size - size / 4)
+            match shape {
+                0 => merged = read_part(mut j, x, y, size, size, shape, 0, depth, false),
+                1 => { let _ = read_part(mut j, x, y, size, h, shape, 0, depth, false); let _ = read_part(mut j, x, y + h, size, h, shape, 1, depth, false) },
+                2 => { let _ = read_part(mut j, x, y, h, size, shape, 0, depth, false); let _ = read_part(mut j, x + h, y, h, size, shape, 1, depth, false) },
+                4 => { let _ = read_part(mut j, x, y, size, q, shape, 0, depth, false); let _ = read_part(mut j, x, y + q, size, t, shape, 1, depth, false) },
+                5 => { let _ = read_part(mut j, x, y, size, t, shape, 0, depth, false); let _ = read_part(mut j, x, y + t, size, q, shape, 1, depth, false) },
+                6 => { let _ = read_part(mut j, x, y, q, size, shape, 0, depth, false); let _ = read_part(mut j, x + q, y, t, size, shape, 1, depth, false) },
+                7 => { let _ = read_part(mut j, x, y, t, size, shape, 0, depth, false); let _ = read_part(mut j, x + t, y, q, size, shape, 1, depth, false) },
+                _ => for i in 0..4u64 { let _ = read_part(mut j, x + (i & 1) * h, y + (i >> 1) * h, h, h, shape, i.to_u8(), depth, false) },
+            }
+            any = shape == 0 && merged || j.pick(ANY)
+        }
+        if j.exact { flags |= KEEP }
+        if j.inside { paint(mut j.flags, j.wide, px, py, pieces, pieces, flags) }
+        else { let o: u64 = 0; for r in py..py + pieces { o = r * j.wide + px; for i in o..o + pieces { j.flags[i] |= flags } } }
+        if j.inside { seams_of(mut j, px, py, pieces, pieces, true) }
+        if any {
+            j.cut = shape == 3
+            j.most_depth = if j.inside { j.film.deep_intra + (if j.cut { 1 } else { 0u64 }) } else { j.film.deep_inter }
+            let uneven: bool = !j.inside && j.film.deep_inter == 0 && shape != 0
+            read_turns(mut j, x, y, x, y, log, 0, 0, (true, true), uneven)
+        } else { seams_of(mut j, px, py, pieces, pieces, true) }
+    }
+    if skip { for r in py..py + pieces { let o: u64 = r * j.wide + px; for i in o..o + pieces { j.flags[i] |= flags | (if j.exact { KEEP } else { 0 }) } }; seams_of(mut j, px, py, pieces, pieces, true) }
+    paint(mut j.marks, j.wide, px, py, pieces, pieces, j.mark)
+    paint(mut j.qps, j.wide / 2, x >> 3, y >> 3, size >> 3, size >> 3, j.qp.to_i8())
+    paint(mut j.depths, j.wide / 2, x >> 3, y >> 3, size >> 3, size >> 3, depth)
+    if !j.inside { paint(mut j.ways, j.wide, px, py, pieces, pieces, 1) }
+    j.qp_last = j.qp
+}
+
+/// Whether the left and upper edges of a square are seams to be smoothed.
+@overflow(wrap)
+priv fn seams_around(mut j: Job, x: u64, y: u64) {
+    j.left_ok = false
+    j.up_ok = false
+    if !j.head.smooth { return }
+    if x > 0 { j.left_ok = crosses(j, j.marks[(y >> 2) * j.wide + (x >> 2) - 1]) }
+    if y > 0 { j.up_ok = crosses(j, j.marks[((y >> 2) - 1) * j.wide + (x >> 2)]) }
+}
+priv fn crosses(j: Job, other: u16) -> bool {
+    if other == j.mark { return true }
+    if other == 0 { return false }
+    let a: Region = j.regions[j.mark.to_u64()]
+    let b: Region = j.regions[other.to_u64()]
+    (a.start == b.start || j.head.across) && (a.tile == b.tile || j.style.across_tiles)
+}
+
+/// Marks the left and upper edges of a box as seams. Only every other one is smoothed.
+@overflow(wrap)
+priv fn seams_of(mut j: Job, x: u64, y: u64, w: u64, h: u64, turned: bool) {
+    if !j.head.smooth { return }
+    if x & 1 == 0 && (x != j.square[0] >> 2 || j.left_ok) { let f: u8 = if turned { SEAM_LEFT | TURN_LEFT } else { SEAM_LEFT }; for r in y..y + h { j.flags[r * j.wide + x] |= f } }
+    if y & 1 == 0 && (y != j.square[1] >> 2 || j.up_ok) { let f: u8 = if turned { SEAM_UP | TURN_UP } else { SEAM_UP }; let o: u64 = y * j.wide + x; for i in o..o + w { j.flags[i] |= f } }
+}
+
+/// How a square is divided: 0 not at all, 1 across, 2 down, 3 in four, and 4 to 7 with a quarter cut off at the
+/// top, the bottom, the left or the right.
+priv fn read_shape(mut j: Job, log: u64) -> u8 {
+    if j.pick(SHAPE) { return 0 }
+    if j.inside { return 3 }
+    if log == j.film.small {
+        if j.pick(SHAPE + 1) { return 1 }
+        if log == 3 || j.pick(SHAPE + 2) { return 2 }
+        return 3
+    }
+    let across: bool = j.pick(SHAPE + 1)
+    if !j.film.uneven || j.pick(SHAPE + 3) { return if across { 1 } else { 2 } }
+    (if across { 4 } else { 6 }) + (if j.toss() { 1 } else { 0u8 })
+}
+
+/// Reads how a part moves. Whether it's like something next to it.
+@overflow(wrap)
+priv fn read_part(mut j: Job, x: u64, y: u64, w: u64, h: u64, shape: u8, index: u8, depth: u8, skip: bool) -> bool {
+    let p: Part = Part { x: x.to_u16(), y: y.to_u16(), w: w.to_u8(), h: h.to_u8(), square_x: j.square[0].to_u16(), square_y: j.square[1].to_u16(), size: (1u64 << j.square[2]).to_u8(), shape, index, mark: j.mark, like: OWN }
+    j.moved += 1
+    if index > 0 { seams_of(mut j, x >> 2, y >> 2, w >> 2, h >> 2, false) }
+    if skip || j.pick(MERGE) {
+        p.like = 0
+        if j.head.merges > 1 && j.pick(WHICH) { p.like = 1; while p.like.to_u64() + 1 < j.head.merges && j.toss() { p.like += 1 } }
+        j.parts.push(p)
+        return true
+    }
+    let lists: [bool; 2] = [true, false]
+    if j.head.kind == B {
+        if w + h != 12 && j.pick(LISTS + depth.to_u64()) { lists[1] = true }
+        else if j.pick(LISTS + 4) { lists = [false, true] }
+    }
+    for list in 0..2u64 {
+        if !lists[list] { continue }
+        let r: i8 = 0
+        let most: i8 = (j.head.refs[list] - 1).to_i8()
+        if most > 0 && j.pick(REF) {
+            r = 1
+            if r < most && j.pick(REF + 1) { r = 2; while r < most && j.toss() { r += 1 } }
+        }
+        p.motion.refs[list] = r
+        if !(list == 1 && j.head.still_second && lists[0]) { p.motion.moves[list] = read_far(mut j) }
+        if j.pick(EITHER) { p.either |= 1 << list.to_u8() }
+    }
+    j.parts.push(p)
+    false
+}
+
+/// Reads how far a movement is from the guess.
+@overflow(wrap)
+priv fn read_far(mut j: Job) -> Vector {
+    let any: [bool; 2] = [j.pick(FAR), j.pick(FAR)]
+    let more: [bool; 2] = [false; 2]
+    for i in 0..2u64 { if any[i] { more[i] = j.pick(FAR + 1) } }
+    let out: [i32; 2] = [0; 2]
+    for i in 0..2u64 {
+        if !any[i] { continue }
+        let v: i32 = 1
+        if more[i] {
+            let k: u64 = 1
+            v = 2
+            while k < 17 && j.toss() { v += 1 << k.to_i32(); k += 1 }
+            v += tosses(mut j.odds, j.data, k).to_i32()
+        }
+        out[i] = if j.toss() { -v } else { v }
+    }
+    Vector { x: out[0].to_i16(), y: out[1].to_i16() }
+}
+
+/// Reads how a square is guessed from its surroundings.
+@overflow(wrap)
+priv fn read_ways(mut j: Job, x: u64, y: u64, size: u64, shape: u8) {
+    let n: u64 = if shape == 3 { 4 } else { 1 }
+    let part: u64 = if shape == 3 { size / 2 } else { size }
+    let likely: [bool; 4] = [false; 4]
+    for i in 0..n { likely[i] = j.pick(LIKELY) }
+    for i in 0..n {
+        let px: u64 = (x + (i & 1) * part) >> 2
+        let py: u64 = (y + (i >> 1) * part) >> 2
+        // What's likely are the ways to the left and above, or close ones, or common ones.
+        let a: u8 = if i & 1 == 1 || near(j, px - 1, py) { j.ways[py * j.wide + px - 1] } else { 1 }
+        let b: u8 = if (i >> 1 == 1 || near(j, px, py - 1)) && (py << 2) & ((1u64 << j.film.big) - 1) != 0 { j.ways[(py - 1) * j.wide + px] } else { 1 }
+        let c: [u8; 3] = [0, 1, 26]
+        if a == b { if a >= 2 { c = [a, 2 + (a + 29) % 32, 2 + (a - 2 + 1) % 32] } }
+        else { c = [a, b, if a != 0 && b != 0 { 0 } else if a != 1 && b != 1 { 1 } else { 26 }] }
+        let way: u8 = 0
+        if likely[i] { way = c[if j.toss() { if j.toss() { 2 } else { 1u64 } } else { 0 }] }
+        else {
+            way = tosses(mut j.odds, j.data, 5).to_u8()
+            if c[0] > c[1] { let t: u8 = c[0]; c[0] = c[1]; c[1] = t }
+            if c[0] > c[2] { let t: u8 = c[0]; c[0] = c[2]; c[2] = t }
+            if c[1] > c[2] { let t: u8 = c[1]; c[1] = c[2]; c[2] = t }
+            for k in 0..3u64 { if way >= c[k] { way += 1 } }
+        }
+        j.way[i] = way
+        paint(mut j.ways, j.wide, px, py, part >> 2, part >> 2, way)
+    }
+    if n == 1 { j.way = [j.way[0]; 4] }
+    if j.film.grey { return }
+    // The colours are guessed like the brightness, or in one of four ways, which are the common ones.
+    let first: u8 = j.way[0]
+    j.way_colour = first
+    if j.pick(COLOUR) {
+        let ways: [u8; 4] = [0, 26, 10, 1]
+        let w: u8 = ways[tosses(mut j.odds, j.data, 2).to_u64()]
+        j.way_colour = if w == first { 34 } else { w }
+    }
+}
+
+/// Makes room for `n` more corrections, and some to spare.
+@overflow(wrap)
+priv fn make_room(mut j: Job, n: u64) {
+    if j.rest.len() >= j.used + n + 64 { return }
+    let more: u64 = std.num.max(n + 64, j.rest.len() + 65536)
+    j.rest.reserve(more)
+    for _ in 0..more { j.rest.push(0) }
+}
+
+/// Reads dots that are stored just as they are.
+@overflow(wrap)
+priv fn read_plain(mut j: Job, x: u64, y: u64, log: u64) {
+    let b: bloodamp.h264.Bits = bloodamp.h264.Bits { at: (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 * 8, end: 0 }
+    for plane in 0..(if j.film.grey { 1u64 } else { 3 }) {
+        let half: u64 = if plane == 0 { 0 } else { 1 }
+        let bits: u64 = j.film.plain_deep[half]
+        let up: i32 = j.film.deep[half] - bits.to_i32()
+        let n: u64 = 1u64 << (log - half) * 2
+        make_room(mut j, n)
+        for i in 0..n { j.rest[j.used + i] = (b.take(j.data, bits).to_i32() << up).to_i16() }
+        // The way only counts for what's guessed from here on.
+        j.pieces[plane].push(Piece { x: (x >> half).to_u16(), y: (y >> half).to_u16(), log: (log - half).to_u8(), way: 1, what: RAW, at: j.used.to_u32() })
+        j.used += n
+    }
+    j.way = [1; 4]
+    paint(mut j.ways, j.wide, x >> 2, y >> 2, 1u64 << (log - 2), 1u64 << (log - 2), 1)
+    j.odds = bloodamp.h264.start_odds(j.data, b.at / 8)
+}
+
+/// Cuts a square further for its corrections, or reads them. `lit` says whether the two colours have any.
+@overflow(wrap)
+priv fn read_turns(mut j: Job, x: u64, y: u64, base_x: u64, base_y: u64, log: u64, depth: u64, index: u64, lit: (bool, bool), uneven: bool) {
+    if j.bad { return }
+    let more: bool = if log <= j.film.turn_big && log > j.film.turn_small && depth < j.most_depth && !(j.cut && j.inside && depth == 0) { j.pick(DIVIDE + 5 - log) }
+        else { log > j.film.turn_big || j.cut && j.inside && depth == 0 || uneven && depth == 0 && log > j.film.turn_small }
+    let lit: (bool, bool) = if j.film.grey { (false, false) } else { lit }
+    if log > 2 && !j.film.grey {
+        lit.0 = lit.0 && j.pick(LIT_COLOUR + depth)
+        lit.1 = lit.1 && j.pick(LIT_COLOUR + depth)
+    }
+    if more {
+        let half: u64 = 1u64 << (log - 1)
+        for i in 0..4u64 { read_turns(mut j, x + (i & 1) * half, y + (i >> 1) * half, x, y, log - 1, depth + 1, i, lit, uneven) }
+        return
+    }
+    let bright: bool = if j.inside || depth != 0 || lit.0 || lit.1 { j.pick(LIT + (if depth == 0 { 1 } else { 0u64 })) } else { true }
+    let (px, py, n) = (x >> 2, y >> 2, 1u64 << (log - 2))
+    seams_of(mut j, px, py, n, n, true)
+    let coloured: bool = lit.0 || lit.1
+    if bright || coloured {
+        if j.style.steps && !j.step_known { read_step(mut j) }
+        if j.head.shifted && !j.shift_known && coloured && !j.exact { read_shift(mut j) }
+    }
+    if bright { for r in py..py + n { let o: u64 = r * j.wide + px; for i in o..o + n { j.flags[i] |= CORRECTED } } }
+    let way: u8 = if j.inside { j.way[if j.cut { (if x >= j.square[0] + (1u64 << (j.square[2] - 1)) { 1 } else { 0u64 }) + (if y >= j.square[1] + (1u64 << (j.square[2] - 1)) { 2 } else { 0u64 }) } else { 0 }] } else { MOVED }
+    piece(mut j, x, y, log, 0, way, bright)
+    if !j.film.grey {
+        let way: u8 = if j.inside { j.way_colour } else { MOVED }
+        if log > 2 { piece(mut j, x, y, log - 1, 1, way, lit.0); piece(mut j, x, y, log - 1, 2, way, lit.1) }
+        // Four small ones share their colours, as those would be too small.
+        else if index == 3 { piece(mut j, base_x, base_y, 2, 1, way, lit.0); piece(mut j, base_x, base_y, 2, 2, way, lit.1) }
+    }
+    if j.inside { paint(mut j.marks, j.wide, px, py, n, n, j.mark) }
+}
+
+/// Reads how much coarser or finer it is here.
+@overflow(wrap)
+priv fn read_step(mut j: Job) {
+    j.step_known = true
+    let v: i32 = 0
+    if j.pick(STEP) {
+        v = 1
+        while v < 5 && j.pick(STEP + 1) { v += 1 }
+        if v == 5 {
+            let k: u64 = 0
+            while k < 16 && j.toss() { v += 1 << k.to_i32(); k += 1 }
+            v += tosses(mut j.odds, j.data, k).to_i32()
+        }
+        if j.toss() { v = -v }
+    }
+    let more: i32 = 6 * (j.film.deep[0] - 8)
+    if v < -26 - more / 2 || v > 25 + more / 2 { j.bad = true; return }
+    j.step = v
+    j.qp = (j.qp + v + 52 + 2 * more) % (52 + more) - more
+}
+
+@overflow(wrap)
+priv fn read_shift(mut j: Job) {
+    j.shift_known = true
+    j.shift = [0; 2]
+    if j.pick(SHIFT) {
+        let i: u64 = 0
+        while i + 1 < j.style.shifts.len() && j.pick(SHIFT + 1) { i += 1 }
+        j.shift = j.style.shifts[i]
+    }
+}
+
+priv const COLOUR_STEPS: [u8; 14] = [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37]
+
+/// Reads the corrections of one square of one plane, and adds it to the list if there's anything to do.
+@overflow(wrap)
+priv fn piece(mut j: Job, x: u64, y: u64, log: u64, plane: u64, way: u8, lit: bool) {
+    if !lit && way == MOVED { return }
+    let half: u64 = if plane == 0 { 0 } else { 1 }
+    let p: Piece = Piece { x: (x >> half).to_u16(), y: (y >> half).to_u16(), log: log.to_u8(), way }
+    if way != MOVED {
+        p.crisp = j.film.run_known && j.exact
+        // Which dots around it there are: up to twice its size to the right and down.
+        let px: u64 = x >> 2
+        let py: u64 = y >> 2
+        let n: u64 = 2u64 << (log - 2)
+        for i in 0..n {
+            if there(j, px + (i << half), py - 1) { p.up |= 1u16 << i.to_u16() }
+            if there(j, px - 1, py + (i << half)) { p.left |= 1u16 << i.to_u16() }
+        }
+        p.corner = there(j, px - 1, py - 1)
+    }
+    if lit {
+        let more: i32 = 6 * (j.film.deep[half] - 8)
+        let qp: i32 = j.qp + more
+        if plane > 0 {
+            let q: i32 = std.num.clamp(j.qp + j.head.colour[plane - 1] + (if j.head.shifted { j.shift[plane - 1] } else { 0 }), -more, 57)
+            qp = (if q < 30 { q } else if q >= 43 { q - 6 } else { COLOUR_STEPS[(q - 30).to_u64()].to_i32() }) + more
+        }
+        let (what, at) = read_rest(mut j, log, plane, way, qp)
+        p.what = what
+        p.at = at
+    }
+    j.pieces[plane].push(p)
+}
+
+@inline(always) @overflow(wrap)
+priv fn there(j: Job, x: u64, y: u64) -> bool { near(j, x, y) && (!j.style.strict || j.flags[y * j.wide + x] & INSIDE_ONE != 0) }

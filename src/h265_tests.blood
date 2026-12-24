@@ -1,0 +1,193 @@
+namespace bloodamp.h265
+
+/// Writes bits, for the start of a stream.
+priv struct Pen { d: Vec<u8> = [], left: u64 = 0 }
+
+priv fn Pen.put(mut p: Pen, v: u32, n: u64) {
+    for i in 0..n {
+        if p.left == 0 { p.d.push(0); p.left = 8 }
+        p.left -= 1
+        let last: u64 = p.d.len() - 1
+        if v >> (n - 1 - i).to_u32() & 1 == 1 { p.d[last] |= 1u8 << p.left.to_u8() }
+    }
+}
+/// Small numbers take fewer bits.
+priv fn Pen.number(mut p: Pen, v: u32) { let n: u64 = 32 - (v + 1).leading_zeros().to_u64(); p.put(0, n - 1); p.put(v + 1, n) }
+priv fn Pen.close(mut p: Pen) { p.put(1, 1); p.left = 0 }
+
+/// A part of a stream that starts with what kind it is, with the bytes put in that keep it from looking like a start.
+priv fn part(kind: u8, d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [kind << 1, 1]
+    let zeros: u64 = 0
+    for b in d {
+        if zeros >= 2 && b <= 3 { out.push(3); zeros = 0 }
+        out.push(b)
+        zeros = if b == 0 { zeros + 1 } else { 0 }
+    }
+    out
+}
+
+/// What a small film says about itself: 96 by 64 dots, large squares of 32.
+priv fn tiny_setup(deep: u32) -> [Vec<u8>; 2] {
+    let p: Pen = Pen {}
+    p.put(0, 4); p.put(0, 3); p.put(1, 1)
+    p.put(if deep == 8 { 1 } else { 2 }, 8); p.put(0x6000_0000, 32); p.put(0, 24); p.put(0, 24); p.put(93, 8)
+    for v in [0u32, 1, 96, 64] { p.number(v) }
+    p.put(0, 1)
+    for v in [deep - 8, deep - 8, 4] { p.number(v) }
+    p.put(1, 1)
+    // Room for three pictures, one of them ahead of its turn, and squares from 8 to 32 with corrections from 4 to 32.
+    for v in [2u32, 1, 0, 0, 2, 0, 3, 2, 2] { p.number(v) }
+    // Uneven divisions and evening out, no other scales nor squares stored as they are, movements from other pictures.
+    p.put(0, 1); p.put(1, 1); p.put(1, 1); p.put(0, 1)
+    p.number(0)
+    p.put(0, 1); p.put(1, 1); p.put(1, 1); p.put(0, 1); p.put(0, 1)
+    p.close()
+    let q: Pen = Pen {}
+    q.number(0); q.number(0)
+    q.put(0, 2); q.put(0, 3); q.put(1, 1); q.put(0, 1)
+    q.number(0); q.number(0); q.number(0)
+    q.put(0, 1); q.put(1, 1); q.put(0, 1)
+    q.number(0); q.number(0)
+    q.put(0, 1); q.put(0, 2); q.put(0, 3); q.put(1, 1); q.put(0, 1); q.put(0, 1); q.put(0, 1)
+    q.number(0)
+    q.put(0, 2)
+    q.close()
+    [part(33, p.d), part(34, q.d)]
+}
+
+/// A picture made of noise: any bits at all mean something.
+@overflow(wrap)
+priv fn noise(order: u32, back: Option<(u32, u32)>, seed: u64) -> Vec<u8> {
+    let p: Pen = Pen {}
+    p.put(1, 1)
+    if back.is_none() { p.put(0, 1) }
+    p.number(0)
+    p.number(if back.is_some() { B } else { I })
+    if back is .Some(r) {
+        p.put(order, 8)
+        // Refers to one picture before it, and to one after it if there's one.
+        p.put(0, 1)
+        p.number(1)
+        p.number(if r.1 > 0 { 1 } else { 0 })
+        p.number(r.0 - 1); p.put(1, 1)
+        if r.1 > 0 { p.number(r.1 - 1); p.put(1, 1) }
+        p.put(1, 1)
+    }
+    p.put(3, 2)
+    if back.is_some() { p.put(0, 1); p.put(0, 1); p.put(1, 1); p.number(0) }
+    p.number(0)
+    p.put(1, 1)
+    p.close()
+    let s: u64 = seed
+    for _ in 0..700u64 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; p.d.push((s >> 20 & 255).to_u8()) }
+    part(if back.is_none() { 19 } else { 1 }, p.d)
+}
+
+priv fn sum(mut h: u64, d: [u8]) { for b in d { h = (h ^ b.to_u64()).wrapping_mul(0x100_0000_01b3) } }
+
+/// Decodes four pictures that aren't stored in the order they're shown in, and answers one number for all of them.
+priv fn tiny_film(deep: u32) -> u64 needs { std.tasks.Tasks } {
+    let d: Decoder = decoder()
+    for x in tiny_setup(deep) { d.decode_part(x, 0) }
+    d.decode_part(noise(0, .None, 77), 0)
+    d.decode_part(noise(2, .Some((2, 0)), 123), 200)
+    d.decode_part(noise(1, .Some((1, 1)), 4567), 100)
+    d.decode_part(noise(3, .Some((1, 0)), 89), 300)
+    d.end()
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+    let n: u64 = 0
+    while d.picture(mut p) is .Some(t) {
+        if t != n * 100 || p.w != 96 || p.h != 64 || p.u.len() != 48 * 32 { return 0 }
+        sum(mut h, p.y); sum(mut h, p.u); sum(mut h, p.v)
+        n += 1
+    }
+    // The noise has to last for all squares of each.
+    for j in d.done { let there: u64 = 0; for q in j.squares { if q.mark != 0 { there += 1 } }; if there != 6 { return 6 } }
+    if n == 4 { h } else { n }
+}
+
+test "H.265 pictures come out as when they matched all official ones" {
+    provide { std.tasks.PoolTasks } {
+        assert tiny_film(8) == 1316168613459613240
+        assert tiny_film(10) == 5565219009704423011
+    }
+}
+
+test "damage to what a film says about itself does no harm" {
+    provide { std.tasks.PoolTasks } {
+        let picture: Vec<u8> = noise(0, .None, 5)
+        for which in 0..2u64 {
+            let good: [Vec<u8>; 2] = tiny_setup(8)
+            for bit in 16..good[which].len() * 8 {
+                let bad: [Vec<u8>; 2] = tiny_setup(8)
+                bad[which][bit / 8] ^= 1u8 << (bit % 8).to_u8()
+                // Some of them ask for pictures so large that this would take too long.
+                let d: Decoder = decoder()
+                for x in bad { d.decode_part(x, 0) }
+                if d.look() is .Some(l) { if l.w * l.h > 1_000_000 { continue } }
+                d.decode_part(picture, 0)
+                d.end()
+                let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+                while d.picture(mut p) is .Some(_) {}
+            }
+        }
+    }
+}
+
+/// How much of wave `k` there is at dot `x`.
+priv fn wave(rising: bool, size: u64, k: u64, x: u64) -> i64 {
+    if rising { return RISING[k * 4 + x].to_i64() }
+    // The right half is like the left one, turned over for odd waves.
+    let v: i64 = WAVES[(k * 32 / size) * 16 + (if x < size / 2 { x } else { size - 1 - x })].to_i64()
+    if x >= size / 2 && k % 2 == 1 { -v } else { v }
+}
+
+test "waves become dots as the plain way of doing it says" {
+    let s: u64 = 99
+    for log in 2..6u64 {
+        let size: u64 = 1u64 << log
+        for rising in [false, true] {
+            if rising && log != 2 { continue }
+            let from: [i16; 1040] = [0; 1040]
+            let few: u64 = std.num.min(size, 7)
+            for y in 0..few { for x in 0..few { s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); from[y * 32 + x] = ((s >> 40).to_i64() % 3000 - 1500).to_i16() } }
+            let half: [i16; 1040] = [0; 1040]
+            turn_down(from, mut half, log, few, few, rising)
+            let out: Vec<i16> = std.Vec.filled(size * size + 64, 0i16)
+            turn_across(half, mut out, 0, log, few, 12, rising)
+            for y in 0..size { for x in 0..size {
+                let v: i64 = 0
+                for i in 0..few {
+                    let w: i64 = 0
+                    for k in 0..few { w += from[k * 32 + i].to_i64() * wave(rising, size, k, y) }
+                    v += std.num.clamp((w + 64) >> 7, -32768, 32767) * wave(rising, size, i, x)
+                }
+                assert out[y * size + x].to_i64() == std.num.clamp((v + 2048) >> 12, -32768, 32767)
+            } }
+        }
+    }
+}
+
+test "bright films are brought down to a common screen" {
+    provide { std.tasks.PoolTasks } {
+        let film: Film = Film { w: 64, h: 8, deep: [10; 2], big: 4, tone: Tone { primaries: 9, curve: 16, matrix: 9, full: false } }
+        let d: Decoder = decoder()
+        let f: Frame = new_frame(mut d, film)
+        std.slice.fill(mut f.c[..], 512)
+        // Black, half as bright as white paper, white paper, ten times that, and nothing brighter than white.
+        for x in 0..64u64 { for y in 0..8u64 { f.y[y * f.stride + x] = if x < 16 { 64 } else if x < 32 { 510 } else if x < 48 { 573 } else { 940 } } }
+        let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+        tone_down(f, mut d.shades, mut p)
+        assert p.w == 64 && p.h == 8 && p.y[0] == 16 && p.u[0] == 128 && p.v[0] == 128
+        assert p.y[20] > 170 && p.y[20] < 190
+        assert p.y[40] > 200 && p.y[40] < 225
+        assert p.y[60] > 230 && p.y[60] <= 235
+        assert shown_as(f.tone, 8).matrix == 1
+        // Others are only rounded.
+        f.tone = Tone {}
+        tone_down(f, mut d.shades, mut p)
+        assert p.y[0] == 16 && p.y[40] == 143 && p.y[60] == 235
+    }
+}

@@ -1,0 +1,181 @@
+/// Brings pictures down to what a common screen shows: 8 bits for each dot, and no colours or lights beyond it.
+namespace bloodamp.h265
+
+/// How many steps there are along each side of the table of colours.
+priv const SIDE: u64 = 33
+
+/// What each colour becomes, as 16 times brightness, blue and red, for every 32nd of the 1024 steps each has.
+priv struct Shades { of: Tone = Tone {}, ready: bool = false, table: Vec<i16> = [] }
+
+/// Whether a film has colours that have to be brought down.
+priv fn is_wide(t: Tone) -> bool { t.curve == 16 || t.curve == 18 || t.matrix == 9 || t.matrix == 10 }
+
+/// How a film's colours are stored once they've been through `tone_down`.
+priv fn shown_as(t: Tone, _: u64) -> Tone { if is_wide(t) { Tone { primaries: 1, curve: 1, matrix: 1, full: false } } else { t } }
+
+/// How much light a stored number stands for, where 1 is as bright as white paper.
+priv fn light(curve: u32, v: f64) -> f64 {
+    if curve == 16 {
+        let p: f64 = std.f64.pow(v, 1.0 / 78.84375)
+        let n: f64 = std.num.max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p)
+        return std.f64.pow(n, 1.0 / 0.1593017578125) * 10000.0 / 203.0
+    }
+    if curve == 18 {
+        let e: f64 = if v <= 0.5 { v * v / 3.0 } else { (std.f64.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0 }
+        return e * 1000.0 / 203.0
+    }
+    std.f64.pow(v, 2.4)
+}
+
+/// Works out the table for a film.
+priv fn mix(mut s: Shades, t: Tone) {
+    s.of = t
+    s.ready = true
+    s.table = []
+    s.table.reserve(SIDE * SIDE * SIDE * 3 + 16)
+    let bright: bool = t.curve == 16 || t.curve == 18
+    // The brightest that's still told apart, next to white paper.
+    let peak: f64 = 1000.0 / 203.0
+    for r in 0..SIDE { for b in 0..SIDE { for y in 0..SIDE {
+        let (l, u, v) = (y.to_f64() * 32.0, b.to_f64() * 32.0 - 512.0, r.to_f64() * 32.0 - 512.0)
+        let (l, u, v) = if t.full { (l / 1023.0, u / 1023.0, v / 1023.0) } else { ((l - 64.0) / 876.0, u / 896.0, v / 896.0) }
+        let c: [f64; 3] = [l + 1.4746 * v, l - 0.16455 * u - 0.57135 * v, l + 1.8814 * u]
+        for i in 0..3u64 { c[i] = light(t.curve, std.num.clamp(c[i], 0.0, 1.0)) }
+        if t.curve == 18 {
+            // How bright the whole is makes it brighter still.
+            let k: f64 = std.f64.pow(std.num.max((0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2]) / peak, 0.000001), 0.2)
+            for i in 0..3u64 { c[i] *= k }
+        }
+        if bright {
+            let m: f64 = std.num.max(std.num.max(c[0], c[1]), std.num.max(c[2], 0.000001))
+            // Up to half as bright as paper it stays as it is, and what's above that is squeezed in more and more.
+            if m > 0.5 {
+                let far: f64 = std.num.min((m - 0.5) / (peak - 0.5), 1.0)
+                let steep: f64 = (peak - 0.5) / 0.5
+                let k: f64 = (0.5 + 0.5 * far * steep / (1.0 + far * (steep - 1.0))) / m
+                for i in 0..3u64 { c[i] *= k }
+            }
+        }
+        let d: [f64; 3] = [1.6605 * c[0] - 0.5876 * c[1] - 0.0728 * c[2], -0.1246 * c[0] + 1.1329 * c[1] - 0.0083 * c[2], -0.0182 * c[0] - 0.1006 * c[1] + 1.1187 * c[2]]
+        for i in 0..3u64 { d[i] = std.f64.pow(std.num.clamp(d[i], 0.0, 1.0), 1.0 / 2.4) }
+        let l: f64 = 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2]
+        s.table.push(((16.0 + 219.0 * l) * 16.0 + 0.5).to_i16())
+        s.table.push(((128.0 + 224.0 * (d[2] - l) / 1.8556) * 16.0 + 0.5).to_i16())
+        s.table.push(((128.0 + 224.0 * (d[0] - l) / 1.5748) * 16.0 + 0.5).to_i16())
+    } } }
+}
+
+/// Makes what's shown on a screen of a picture.
+@overflow(wrap)
+priv fn tone_down(f: Frame, mut s: Shades, mut p: bloodamp.vp8.Picture) needs { std.tasks.Tasks } {
+    let w: u64 = f.w - f.cut[0] - f.cut[1]
+    let h: u64 = f.h - f.cut[2] - f.cut[3]
+    let (cw, ch) = ((w + 1) / 2, (h + 1) / 2)
+    p.w = w
+    p.h = h
+    if p.y.len() != w * h { p.y = std.Vec.filled(w * h, 0u8) }
+    if p.u.len() != cw * ch { p.u = std.Vec.filled(cw * ch, 128u8); p.v = std.Vec.filled(cw * ch, 128u8) }
+    let y0: u64 = f.cut[2] * f.stride + f.cut[0]
+    let c0: u64 = f.cut[2] / 2 * (f.stride / 2) + f.cut[0] / 2
+    let c1: u64 = c0 + f.stride * f.rows / 4
+    let (half, stride) = (f.stride / 2, f.stride)
+    let rows: u64 = 32
+    if f.c.is_empty() {
+        std.tasks.par_for_chunks_mut(mut p.y[..], w * rows, |k, mut out| { round_off(mut out, f.y, y0 + k * rows * stride, stride, w, f.deep[0]) })
+        let _ = std.slice.fill(mut p.u[..], 128)
+        let _ = std.slice.fill(mut p.v[..], 128)
+        return
+    }
+    if is_wide(f.tone) {
+        if !s.ready || s.of != f.tone { mix(mut s, f.tone) }
+        let t: Vec<i16> = std.mem.replace(mut s.table, [])
+        std.tasks.par_for_chunks_mut(mut p.y[..], w * rows, |k, mut out| { shade(mut out, t, f, k * rows, w, y0, c0, c1) })
+        std.tasks.par_for_chunks_mut(mut p.u[..], cw * rows, |k, mut out| { tint(mut out, t, f, k * rows, cw, y0, c0, c1, 1) })
+        std.tasks.par_for_chunks_mut(mut p.v[..], cw * rows, |k, mut out| { tint(mut out, t, f, k * rows, cw, y0, c0, c1, 2) })
+        s.table = t
+        return
+    }
+    std.tasks.par_for_chunks_mut(mut p.y[..], w * rows, |k, mut out| { round_off(mut out, f.y, y0 + k * rows * stride, stride, w, f.deep[0]) })
+    std.tasks.par_for_chunks_mut(mut p.u[..], cw * rows, |k, mut out| { round_off(mut out, f.c, c0 + k * rows * half, half, cw, f.deep[1]) })
+    std.tasks.par_for_chunks_mut(mut p.v[..], cw * rows, |k, mut out| { round_off(mut out, f.c, c1 + k * rows * half, half, cw, f.deep[1]) })
+}
+
+/// Rounds rows of dots to 8 bits.
+@overflow(wrap)
+priv fn round_off(mut out: [u8], from: [i16], at: u64, stride: u64, w: u64, deep: i32) {
+    let down: i16 = (deep - 8).to_i16()
+    let up: i16 = if down > 0 { 1i16 << (down - 1) } else { 0 }
+    for y in 0..out.len() / w {
+        let row: [i16] = from[at + y * stride..at + y * stride + w]
+        let o: u64 = y * w
+        for x in 0..w { out[o + x] = std.num.clamp((row[x] + up) >> down, 0, 255).to_u8() }
+    }
+}
+
+/// The entries of the table around two numbers for colour, and how much of each it takes.
+@inline(always) @overflow(wrap)
+priv fn corners(u: i32, v: i32) -> ([u64; 4], [i32; 4]) {
+    let u: i32 = std.num.clamp(u, 0, 1023)
+    let v: i32 = std.num.clamp(v, 0, 1023)
+    let at: u64 = ((v >> 5).to_u64() * SIDE + (u >> 5).to_u64()) * SIDE * 3
+    let (a, b) = (u & 31, v & 31)
+    ([at, at + SIDE * 3, at + SIDE * SIDE * 3, at + SIDE * SIDE * 3 + SIDE * 3], [(32 - a) * (32 - b), a * (32 - b), (32 - a) * b, a * b])
+}
+
+/// Brings brightness down.
+@overflow(wrap)
+priv fn shade(mut out: [u8], t: [i16], f: Frame, top: u64, w: u64, y0: u64, c0: u64, c1: u64) {
+    let up: i32 = 10 - std.num.min(f.deep[0], 10)
+    let down: i32 = std.num.max(f.deep[0], 10) - 10
+    let cup: i32 = 10 - std.num.min(f.deep[1], 10)
+    let cdown: i32 = std.num.max(f.deep[1], 10) - 10
+    let rows: u64 = out.len() / w
+    let y: u64 = 0
+    while y < rows {
+        let from: u64 = y0 + (top + y) * f.stride
+        let c: u64 = (top + y) / 2 * (f.stride / 2)
+        let last: u64 = std.num.min(y + 2, rows)
+        for x in 0..(w + 1) / 2 {
+            let (at, part) = corners(f.c[c0 + c + x].to_i32() << cup >> cdown, f.c[c1 + c + x].to_i32() << cup >> cdown)
+            // The four dots that share a colour are mostly about as bright as each other.
+            let was: u64 = 999
+            let low: i32 = 0
+            let high: i32 = 0
+            for r in y..last { for i in x * 2..std.num.min(x * 2 + 2, w) {
+                let l: i32 = std.num.clamp(f.y[from + (r - y) * f.stride + i].to_i32() << up >> down, 0, 1023)
+                let k: u64 = (l >> 5).to_u64() * 3
+                if k != was {
+                    was = k
+                    low = 0
+                    high = 0
+                    for q in 0..4u64 { low += t[at[q] + k].to_i32() * part[q]; high += t[at[q] + k + 3].to_i32() * part[q] }
+                }
+                out[r * w + i] = ((low * (32 - (l & 31)) >> 5) + (high * (l & 31) >> 5) + 8192 >> 14).to_u8()
+            } }
+        }
+        y += 2
+    }
+}
+
+/// Brings one of the two colours down.
+@overflow(wrap)
+priv fn tint(mut out: [u8], t: [i16], f: Frame, top: u64, w: u64, y0: u64, c0: u64, c1: u64, which: u64) {
+    let up: i32 = 10 - std.num.min(f.deep[0], 10)
+    let down: i32 = std.num.max(f.deep[0], 10) - 10
+    let cup: i32 = 10 - std.num.min(f.deep[1], 10)
+    let cdown: i32 = std.num.max(f.deep[1], 10) - 10
+    for y in 0..out.len() / w {
+        let from: u64 = y0 + (top + y) * 2 * f.stride
+        let c: u64 = (top + y) * (f.stride / 2)
+        for x in 0..w {
+            let (at, part) = corners(f.c[c0 + c + x].to_i32() << cup >> cdown, f.c[c1 + c + x].to_i32() << cup >> cdown)
+            // As bright as the two dots above each other it goes with.
+            let l: i32 = std.num.clamp((f.y[from + x * 2].to_i32() + f.y[from + f.stride + x * 2].to_i32()) << up >> down + 1, 0, 1023)
+            let k: u64 = (l >> 5).to_u64() * 3 + which
+            let low: i32 = 0
+            let high: i32 = 0
+            for q in 0..4u64 { low += t[at[q] + k].to_i32() * part[q]; high += t[at[q] + k + 3].to_i32() * part[q] }
+            out[y * w + x] = ((low * (32 - (l & 31)) >> 5) + (high * (l & 31) >> 5) + 8192 >> 14).to_u8()
+        }
+    }
+}
