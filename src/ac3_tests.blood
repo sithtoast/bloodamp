@@ -98,10 +98,10 @@ test "a stream of AC-3 whose checksums are all wrong still plays" {
     assert d.bad == 0 && good == wrong
 }
 
-test "E-AC-3 isn't taken for AC-3" {
+test "what comes after E-AC-3 isn't taken for either" {
     let p: Vec<u8> = packets()[0].clone()
     assert bloodamp.ac3.is_ac3(p) && !bloodamp.ac3.is_ac3(p[..100])
-    p[5] = 16 << 3
+    p[5] = 17 << 3
     assert !bloodamp.ac3.is_ac3(p)
     let failed: bool = try { let _ = bloodamp.ac3.decoder(p)?; false } catch { bloodamp.pcm.Error { .. } => true }
     assert failed

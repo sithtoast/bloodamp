@@ -1,0 +1,659 @@
+/// What makes DTS lossless: the difference between the real sound and what a frame makes of it, or all of the sound.
+///
+/// The sound comes in sets of channels. Each one can go on top of the channels before it: those then have it mixed in, for
+/// loudspeakers that don't have a place for it, and it's taken out again here. Above 96 kHz each set has two bands.
+namespace bloodamp.dts
+
+/// Where something is in a packet, and how long it is.
+@derive(Copy)
+pub struct Span { pub at: u64 = 0, pub size: u64 = 0 }
+
+/// What's in the part after the frame, as its list of contents has it: where the lossless sound and further channels are,
+/// in bytes.
+pub struct Extension {
+    pub lossless: Span = Span {},
+    pub channels: Span = Span {},
+    /// Where in this packet a frame of lossless sound starts, if one does, and how many packets to wait before it plays.
+    pub sync: Option<u64> = .None,
+    pub delay: u64 = 0,
+    pub rate: u32 = 0,
+    /// The loudspeakers, two of a kind together.
+    pub speakers: u32 = 0,
+    /// Whether each channel is for one loudspeaker.
+    pub mapped: bool = true,
+}
+
+priv const RATES_ALL: [u32; 16] = [8000, 16000, 32000, 64000, 128000, 22050, 44100, 88200, 176400, 352800, 12000, 24000, 48000, 96000, 192000, 384000]
+/// Which bits of a list of loudspeakers stand for two, and which ones each bit stands for.
+priv const PAIRS: u32 = 0xae66
+priv const SINGLES: [u32; 16] = [
+    0x1, 0x6, 0x18, 0x20, 0x40, 0xa000, 0x180, 0x4000, 0x8_0000, 0x1800, 0x6_0000, 0x600, 0x1_0000, 0x30_0000, 0x40_0000, 0x180_0000,
+]
+
+priv fn ones(x: u32) -> u64 { let n: u64 = 0; for i in 0..32u32 { n += (x >> i & 1).to_u64() }; n }
+priv fn heard(mask: u32) -> u64 { ones(mask) + ones(mask & PAIRS) }
+priv fn singles(mask: u32) -> u32 { let x: u32 = 0; for i in 0..16u64 { if mask >> i.to_u32() & 1 == 1 { x |= SINGLES[i] } }; x }
+
+/// The checksum that goes with everything here. With its own two bytes at the end it's 0.
+@overflow(wrap)
+priv fn adds_up(d: [u8]) -> bool {
+    let x: u32 = 0xffff
+    for b in d { x ^= b.to_u32() << 8; for _ in 0..8u64 { x = if x & 0x8000 != 0 { (x << 1) ^ 0x1021 } else { x << 1 } }; x &= 0xffff }
+    x == 0
+}
+
+/// Reads the list of contents, which starts after a frame of `from` bytes.
+pub fn extension(p: [u8], from: u64) -> Option<Extension> {
+    let start: u64 = (from + 3) / 4 * 4
+    if start + 12 > p.len() || std.bytes.load_u32_be(p, start) != 0x6458_2025 { return .None }
+    let d: [u8] = p[start..]
+    let at: u64 = 40
+    let index: u64 = bloodamp.bits.read(d, mut at, 2)
+    let long: bool = bloodamp.bits.read(d, mut at, 1) == 1
+    let width: u64 = if long { 20 } else { 16 }
+    let header: u64 = bloodamp.bits.read(d, mut at, if long { 12 } else { 8 }) + 1
+    let size: u64 = bloodamp.bits.read(d, mut at, width) + 1
+    if header < 12 || size > d.len() || header > size || !adds_up(d[5..header]) { return .None }
+    let e: Extension = Extension {}
+    // How the sound may be mixed with other sound matters only as far as it's in the way.
+    let mixes: u64 = 0
+    let mix_channels: [u64; 4] = [0; 4]
+    let assets: u64 = 1
+    let presents: u64 = 1
+    let fixed: bool = bloodamp.bits.read(d, mut at, 1) == 1
+    let mixing: bool = false
+    if fixed {
+        at += 5
+        if bloodamp.bits.read(d, mut at, 1) == 1 { at += 36 }
+        presents = bloodamp.bits.read(d, mut at, 3) + 1
+        assets = bloodamp.bits.read(d, mut at, 3) + 1
+        let active: [u64; 8] = [0; 8]
+        for i in 0..presents { active[i] = bloodamp.bits.read(d, mut at, index + 1) }
+        for i in 0..presents { for k in 0..index + 1 { if active[i] >> k & 1 == 1 { at += 8 } } }
+        mixing = bloodamp.bits.read(d, mut at, 1) == 1
+        if mixing {
+            at += 2
+            let bits: u64 = (bloodamp.bits.read(d, mut at, 2) + 1) * 4
+            mixes = bloodamp.bits.read(d, mut at, 2) + 1
+            for i in 0..mixes { mix_channels[i] = heard(bloodamp.bits.read(d, mut at, bits).to_u32()) }
+        }
+    }
+    at += width * assets
+    // Only the first one is played.
+    at += 12
+    let stereo: bool = false
+    let six: bool = false
+    let count: u64 = 0
+    if fixed {
+        if bloodamp.bits.read(d, mut at, 1) == 1 { at += 4 }
+        if bloodamp.bits.read(d, mut at, 1) == 1 { at += 24 }
+        if bloodamp.bits.read(d, mut at, 1) == 1 { let n: u64 = bloodamp.bits.read(d, mut at, 10) + 1; at += n * 8 }
+        at += 5
+        e.rate = RATES_ALL[bloodamp.bits.read(d, mut at, 4)]
+        count = bloodamp.bits.read(d, mut at, 8) + 1
+        e.mapped = bloodamp.bits.read(d, mut at, 1) == 1
+        if e.mapped {
+            if count > 2 { stereo = bloodamp.bits.read(d, mut at, 1) == 1 }
+            if count > 6 { six = bloodamp.bits.read(d, mut at, 1) == 1 }
+            let bits: u64 = 16
+            if bloodamp.bits.read(d, mut at, 1) == 1 {
+                bits = (bloodamp.bits.read(d, mut at, 2) + 1) * 4
+                e.speakers = bloodamp.bits.read(d, mut at, bits).to_u32()
+            }
+            let sets: u64 = bloodamp.bits.read(d, mut at, 3)
+            let there: [u64; 8] = [0; 8]
+            for i in 0..sets { there[i] = heard(bloodamp.bits.read(d, mut at, bits).to_u32()) }
+            for i in 0..sets {
+                let from: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+                for _ in 0..there[i] { let n: u64 = ones(bloodamp.bits.read(d, mut at, from).to_u32()); at += n * 5 }
+            }
+        } else { at += 3 }
+    }
+    let ranged: bool = bloodamp.bits.read(d, mut at, 1) == 1
+    if ranged { at += 8 }
+    if bloodamp.bits.read(d, mut at, 1) == 1 { at += 5 }
+    if ranged && stereo { at += 8 }
+    if mixing && bloodamp.bits.read(d, mut at, 1) == 1 {
+        at += 7
+        let how: u64 = bloodamp.bits.read(d, mut at, 2)
+        at += if how < 3 { 3 } else { 8 }
+        let each: bool = bloodamp.bits.read(d, mut at, 1) == 1
+        for i in 0..mixes { at += if each { mix_channels[i] * 6 } else { 6 } }
+        let sources: u64 = count + if six { 6 } else { 0 } + if stereo { 2 } else { 0 }
+        for i in 0..mixes { for _ in 0..sources { let n: u64 = ones(bloodamp.bits.read(d, mut at, mix_channels[i]).to_u32()); at += n * 6 } }
+    }
+    let kind: u64 = bloodamp.bits.read(d, mut at, 2)
+    // The parts are one after the other, in this order.
+    let next: u64 = start + header
+    let parts: u64 = if kind == 0 { bloodamp.bits.read(d, mut at, 12) } else if kind == 1 { 0x200 } else { 0 }
+    if parts & 0x10 != 0 { next += bloodamp.bits.read(d, mut at, 14) + 1; if bloodamp.bits.read(d, mut at, 1) == 1 { at += 2 } }
+    if parts & 0x20 != 0 { next += bloodamp.bits.read(d, mut at, 14) + 1 }
+    if parts & 0x40 != 0 { let n: u64 = bloodamp.bits.read(d, mut at, 14) + 1; e.channels = Span { at: next, size: n }; next += n }
+    if parts & 0x80 != 0 { next += bloodamp.bits.read(d, mut at, 12) + 1 }
+    if parts & 0x100 != 0 { next += bloodamp.bits.read(d, mut at, 14) + 1; if bloodamp.bits.read(d, mut at, 1) == 1 { at += 2 } }
+    if parts & 0x200 != 0 {
+        let n: u64 = bloodamp.bits.read(d, mut at, width) + 1
+        e.lossless = Span { at: next, size: n }
+        next += n
+        if bloodamp.bits.read(d, mut at, 1) == 1 {
+            at += 4
+            let bits: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+            e.delay = bloodamp.bits.read(d, mut at, bits)
+            e.sync = .Some(bloodamp.bits.read(d, mut at, width))
+        }
+    }
+    if at > header * 8 || next > start + size { return .None }
+    .Some(e)
+}
+
+/// A band of a set, which is all of it up to 96 kHz.
+priv struct Half {
+    /// How its channels were moved around to put similar ones next to each other, and how much of the first of two is in
+    /// the second.
+    paired: bool = false,
+    order: [u8; 16] = [0; 16],
+    pairs: [i32; 8] = [0; 8],
+    /// How many samples each one's guess goes by, and the numbers for that, or how many times it's a difference.
+    guess: [u8; 16] = [0; 16],
+    most: u64 = 0,
+    by: Vec<i32> = [],
+    again: [u8; 16] = [0; 16],
+    mixed: bool = false,
+    /// How long the part with the last bits is, how many of those each has, and how many are missing.
+    tail_size: u64 = 0,
+    tails: [u8; 16] = [0; 16],
+    missing: [u8; 16] = [0; 16],
+    /// Each channel's samples, one channel after the other, and their last bits.
+    top: Vec<i32> = [],
+    tail: Vec<i32> = [],
+    /// How the codes of a part are written: all alike, in which way, and how long. It can stay for the next part.
+    alike: bool = false,
+    rice: [bool; 16] = [false; 16],
+    big: [u8; 16] = [0; 16],
+    first: [u8; 16] = [0; 16],
+    size: [u8; 16] = [0; 16],
+}
+
+/// A set of channels.
+priv struct Set {
+    count: u64 = 0,
+    /// Which channels have all of their sound here, a bit each.
+    whole: u32 = 0,
+    bits: u32 = 0,
+    /// How long the lengths of its codes are.
+    long: u64 = 0,
+    rate: u32 = 0,
+    /// Whether the ones before have this one mixed in, whether it counts as one of them, and what it's for.
+    mixed: bool = false,
+    listed: bool = false,
+    speakers: u32 = 0,
+    places: [u8; 16] = [0; 16],
+    /// How many channels come before it, how much quieter they are for it, and what undoes that and takes it out.
+    from: u64 = 0,
+    less: [i32; 16] = [0; 16],
+    undo: [i32; 16] = [0; 16],
+    into: Vec<i32> = [],
+    halves: Vec<Half> = [],
+    /// What the filter for two bands has to start with.
+    before: Vec<i32> = [],
+}
+
+pub struct Lossless {
+    /// The rate of the first band, and of all of them together, and the bits in a sample.
+    pub rate: u32 = 0,
+    pub full_rate: u32 = 0,
+    pub bits: u32 = 0,
+    priv sets: Vec<Set> = [],
+    /// Samples of each channel in a band, and in one part of that.
+    priv count: u64 = 0,
+    priv each: u64 = 0,
+    /// How wide the last bits are if that's always the same.
+    priv fixed: u32 = 0,
+    /// What came early, and how many packets to wait until it can play.
+    priv saved: Vec<u8> = [],
+    priv wait: u64 = 0,
+}
+
+pub fn Lossless.cut(mut l: Lossless) { l.saved.clear(); l.wait = 0 }
+
+/// The most that can come early.
+priv const EARLY: u64 = 1_000_000
+
+/// Takes a packet's part of the sound, and reads a frame if there's a whole one. They needn't start where packets do.
+pub fn Lossless.unpack(mut l: Lossless, p: [u8], sync: Option<u64>, delay: u64, mapped: bool) fails { Broken } {
+    if l.saved.is_empty() {
+        let d: [u8] = p
+        if d.len() < 4 || std.bytes.load_u32_be(d, 0) != START {
+            // It's from the middle. The next frame can start in here, and play a little later.
+            let .Some(from) = sync else { fail Broken {} }
+            if from >= d.len() { fail Broken {} }
+            d = d[from..]
+            if delay > 0 { l.saved.push_bytes(d); l.wait = delay; fail Broken {} }
+        }
+        let size: u64 = l.read(d, mapped)?
+        if size < d.len() { l.saved.push_bytes(d[size..]) }
+        return
+    }
+    if l.saved.len() + p.len() > EARLY { l.cut(); fail Broken {} }
+    l.saved.push_bytes(p)
+    if l.wait > 0 { l.wait -= 1; if l.wait > 0 { fail Broken {} } }
+    let d: Vec<u8> = std.mem.replace(mut l.saved, [])
+    let size: u64 = l.read(d, mapped)?
+    l.saved.push_bytes(d[size..])
+}
+
+priv const START: u32 = 0x41a2_9547
+
+/// The next set after this one that's mixed into those before it, or how many there are.
+priv fn next_mixed(sets: Vec<Set>, n: u64) -> u64 { let i: u64 = n + 1; while i < sets.len() && !sets[i].mixed { i += 1 }; i }
+
+/// Reads a frame. Answers how long it is.
+priv fn Lossless.read(mut l: Lossless, d: [u8], mapped: bool) -> u64 fails { Broken } {
+    if d.len() < 16 || std.bytes.load_u32_be(d, 0) != START { fail Broken {} }
+    let at: u64 = 32
+    let version: u64 = bloodamp.bits.read(d, mut at, 4) + 1
+    let header: u64 = bloodamp.bits.read(d, mut at, 8) + 1
+    let bits: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+    let size: u64 = bloodamp.bits.read(d, mut at, bits) + 1
+    let count: u64 = bloodamp.bits.read(d, mut at, 4) + 1
+    let parts: u64 = 1u64 << bloodamp.bits.read(d, mut at, 4)
+    l.each = 1u64 << bloodamp.bits.read(d, mut at, 4)
+    l.count = parts * l.each
+    let width: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+    let sums: u64 = bloodamp.bits.read(d, mut at, 2)
+    let split: bool = bloodamp.bits.read(d, mut at, 1) == 1
+    let mask_bits: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+    l.fixed = if split { bloodamp.bits.read(d, mut at, 4).to_u32() } else { 0 }
+    if version > 1 || size > d.len() || header > size || header < 12 || l.count > 8192 || !adds_up(d[4..header]) { fail Broken {} }
+    let d: [u8] = d[..size]
+    let next: u64 = header
+    l.sets.clear()
+    let before: u64 = 0
+    for _ in 0..count {
+        let own: u64 = bloodamp.bits.peek(d, next * 8) >> 54
+        if next + own + 1 > size || !adds_up(d[next..next + own + 1]) { fail Broken {} }
+        let s: Set = Set { from: before }
+        s.open(d[next..next + own + 1], count, mask_bits, width, split, mapped)?
+        if s.listed { before += s.count }
+        if before > 16 { fail Broken {} }
+        l.sets.push(s)
+        next += own + 1
+    }
+    // What a set takes out is quieter by as much as the set after it made both of them.
+    for back in 1..std.num.max(count, 2) - 1 {
+        let n: u64 = count - 1 - back
+        let after: u64 = next_mixed(l.sets, n)
+        if !l.sets[n].mixed || after == count { continue }
+        let own: u64 = l.sets[n].count
+        let from: u64 = l.sets[n].from
+        for i in 0..from {
+            let (less, undo) = (l.sets[after].less[i], l.sets[after].undo[i])
+            l.sets[n].less[i] = times(l.sets[n].less[i], less, 15)
+            l.sets[n].undo[i] = times(l.sets[n].undo[i], undo, 16)
+            for c in 0..own { let by: i32 = times(l.sets[n].into[i * own + c], l.sets[after].undo[from + c], 16); l.sets[n].into[i * own + c] = times(by, less, 15) }
+        }
+    }
+    let halves: u64 = 1
+    for s in l.sets { halves = std.num.max(halves, s.halves.len()); if s.rate != l.sets[0].rate || s.halves.len() != l.sets[0].halves.len() { fail Broken {} } }
+    // A list of how long every piece is.
+    let sizes: Vec<u64> = []
+    at = next * 8
+    for _ in 0..halves * parts * count { sizes.push(bloodamp.bits.read(d, mut at, width) + 1) }
+    let to: u64 = (at + 7) / 8 + 2
+    if to > size || !adds_up(d[next..to]) { fail Broken {} }
+    next = to
+    for s in mut l.sets {
+        let room: u64 = s.count * l.count
+        for h in mut s.halves {
+            h.top = std.Vec.filled(room, 0i32)
+            if h.tail_size > 0 { h.tail = std.Vec.filled(room, 0i32) }
+        }
+    }
+    let i: u64 = 0
+    for h in 0..halves {
+        for part in 0..parts {
+            for s in 0..count {
+                let to: u64 = next + sizes[i]
+                if to > size { fail Broken {} }
+                // Checksums at the end aren't part of the last bits.
+                let sum: u64 = if h == 0 && sums >= 2 || h > 0 && sums == 3 { 2 } else { 0 }
+                l.sets[s].piece(d[..to], next * 8, h, part, l.each, sum)?
+                next = to
+                i += 1
+            }
+        }
+    }
+    l.full_rate = l.sets[0].rate
+    l.rate = l.full_rate / halves.to_u32()
+    l.bits = 0
+    for s in l.sets { l.bits = std.num.max(l.bits, s.bits) }
+    size
+}
+
+/// Turns 0, 1, 2, 3 into 0, -1, 1, -2.
+@inline(always) @overflow(wrap)
+priv fn signed(x: u64) -> i32 { ((x >> 1) ^ (0u64 - (x & 1))).to_i32() }
+
+/// How loud a channel is in a mix: nine bits, of which the first is off for a negative one.
+priv fn mix_code(d: [u8], mut at: u64) -> (u64, bool) { let x: u64 = bloodamp.bits.read(d, mut at, 9); (x & 0xff, x >> 8 == 0) }
+
+/// Reads what the start of a frame says about a set.
+@overflow(wrap)
+priv fn Set.open(mut s: Set, d: [u8], sets: u64, mask_bits: u64, width: u64, split: bool, mapped: bool) fails { Broken } {
+    let at: u64 = 10
+    s.count = bloodamp.bits.read(d, mut at, 4) + 1
+    s.whole = bloodamp.bits.read(d, mut at, s.count).to_u32()
+    s.bits = bloodamp.bits.read(d, mut at, 5).to_u32() + 1
+    let stored: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+    s.rate = RATES_ALL[bloodamp.bits.read(d, mut at, 4)]
+    // Sound at a rate of its own, or in place of other sound, isn't for here.
+    if bloodamp.bits.read(d, mut at, 4) != 0 || s.bits > 24 || stored > 24 || s.count > 8 || s.rate > 192_000 { fail Broken {} }
+    let embedded: bool = false
+    s.listed = true
+    if mapped {
+        let main: bool = bloodamp.bits.read(d, mut at, 1) == 1
+        let coded: bool = bloodamp.bits.read(d, mut at, 1) == 1
+        if coded { embedded = bloodamp.bits.read(d, mut at, 1) == 1 }
+        // The first sets can say how to mix them for fewer loudspeakers, which isn't needed here.
+        let rows: u64 = s.from
+        if coded && main { rows = [1u64, 2, 2, 3, 3, 4, 4, 0][bloodamp.bits.read(d, mut at, 3)] }
+        s.listed = bloodamp.bits.read(d, mut at, 1) == 1
+        s.mixed = embedded && !main && s.listed
+        if coded {
+            for i in 0..rows {
+                let undo: i32 = 0
+                if !main {
+                    let (n, minus) = mix_code(d, mut at)
+                    if n < 41 || n > 241 { fail Broken {} }
+                    undo = UNMIX[n - 41]
+                    s.less[i] = if minus { - MIX[n] } else { MIX[n] }
+                    s.undo[i] = if minus { - undo } else { undo }
+                }
+                for _ in 0..s.count {
+                    let (n, minus) = mix_code(d, mut at)
+                    if n > 241 { fail Broken {} }
+                    let by: i32 = if main { MIX[n] } else { times(undo, MIX[n], 16) }
+                    s.into.push(if minus { - by } else { by })
+                }
+            }
+        }
+        if bloodamp.bits.read(d, mut at, 1) == 1 { s.speakers = bloodamp.bits.read(d, mut at, mask_bits).to_u32() } else { at += 25 * s.count }
+    }
+    else if bloodamp.bits.read(d, mut at, 1) == 1 { fail Broken {} }
+    if s.speakers == 0 && s.count <= 2 { s.speakers = if s.count == 1 { 1 } else { 6 } }
+    if ones(s.speakers) != s.count { fail Broken {} }
+    let n: u64 = 0
+    for i in 0..32u8 { if s.speakers >> i.to_u32() & 1 == 1 { s.places[n] = i; n += 1 } }
+    let halves: u64 = 1
+    if s.rate > 96_000 { halves = 2; if bloodamp.bits.read(d, mut at, 1) == 1 { fail Broken {} } }
+    let wide: u64 = 0
+    while 1u64 << wide < s.count { wide += 1 }
+    s.long = if stored > 16 { 5 } else if stored > 8 { 4 } else { 3 }
+    if (sets > 1 || halves > 1) && s.long < 5 { s.long += 1 }
+    for k in 0..halves {
+        let h: Half = Half {}
+        h.paired = bloodamp.bits.read(d, mut at, 1) == 1
+        for c in 0..s.count { h.order[c] = if h.paired { bloodamp.bits.read(d, mut at, wide).to_u8() } else { c.to_u8() }; if h.order[c].to_u64() >= s.count { fail Broken {} } }
+        if h.paired { for c in 0..s.count / 2 { if bloodamp.bits.read(d, mut at, 1) == 1 { h.pairs[c] = signed(bloodamp.bits.read(d, mut at, 7)) } } }
+        for c in 0..s.count { h.guess[c] = bloodamp.bits.read(d, mut at, 4).to_u8(); h.most = std.num.max(h.most, h.guess[c].to_u64()) }
+        for c in 0..s.count { if h.guess[c] == 0 { h.again[c] = bloodamp.bits.read(d, mut at, 2).to_u8() } }
+        for c in 0..s.count { for _ in 0..h.guess[c].to_u64() { h.by.push(signed(bloodamp.bits.read(d, mut at, 8))) } }
+        h.mixed = if k == 0 { embedded } else { embedded && bloodamp.bits.read(d, mut at, 1) == 1 }
+        let tail: bool = if k == 0 { split } else { bloodamp.bits.read(d, mut at, 1) == 1 }
+        if tail {
+            h.tail_size = bloodamp.bits.read(d, mut at, width)
+            for c in 0..s.count { h.tails[c] = bloodamp.bits.read(d, mut at, 4).to_u8() }
+        }
+        if if k == 0 { split } else { bloodamp.bits.read(d, mut at, 1) == 1 } { for c in 0..s.count { h.missing[c] = bloodamp.bits.read(d, mut at, 4).to_u8() } }
+        s.halves.push(h)
+    }
+    if at > d.len() * 8 { fail Broken {} }
+}
+
+/// Reads one part of a band, up to the end of `d`.
+@overflow(wrap)
+priv fn Set.piece(mut s: Set, d: [u8], from: u64, k: u64, part: u64, each: u64, sum: u64) fails { Broken } {
+    let at: u64 = from
+    let end: u64 = d.len() * 8
+    let long: u64 = s.long
+    let total: u64 = s.halves[k].top.len() / s.count
+    let h: Half = std.mem.replace(mut s.halves[k], Half {})
+    if part == 0 || bloodamp.bits.read(d, mut at, 1) == 0 {
+        h.alike = bloodamp.bits.read(d, mut at, 1) == 1
+        let kinds: u64 = if h.alike { 1 } else { s.count }
+        for i in 0..kinds {
+            h.rice[i] = bloodamp.bits.read(d, mut at, 1) == 1
+            h.big[i] = if !h.alike && h.rice[i] && bloodamp.bits.read(d, mut at, 1) == 1 { bloodamp.bits.read(d, mut at, long).to_u8() + 1 } else { 0 }
+        }
+        for i in 0..kinds {
+            // Plain numbers have a sign, so one bit of them would be too few.
+            if part == 0 { h.first[i] = bloodamp.bits.read(d, mut at, long).to_u8(); if !h.rice[i] && h.first[i] > 0 { h.first[i] += 1 } }
+            h.size[i] = bloodamp.bits.read(d, mut at, long).to_u8()
+            if !h.rice[i] && h.size[i] > 0 { h.size[i] += 1 }
+        }
+    }
+    let row: [u8; 512] = [0; 512]
+    for c in 0..s.count {
+        let i: u64 = if h.alike { 0 } else { c }
+        // The first samples of a frame have nothing to guess by, so they're bigger.
+        let start: u64 = if part > 0 { 0 } else if h.alike { h.most } else { h.guess[c].to_u64() }
+        if start > each { fail Broken {} }
+        let o: u64 = c * total + part * each
+        let ok: bool = true
+        if start > 0 { ok = numbers(d, mut at, h.rice[i], h.first[i].to_u64(), mut h.top[o..o + start]) }
+        if h.rice[i] && h.big[i] > 0 {
+            // A few that stand out are written plainly.
+            let bits: u64 = each.trailing_zeros()
+            let count: u64 = bloodamp.bits.read(d, mut at, bits)
+            if each > 512 { fail Broken {} }
+            row = [0; 512]
+            for _ in 0..count { let n: u64 = bloodamp.bits.read(d, mut at, bits); if n >= each - start { fail Broken {} }; row[n] = 1 }
+            for n in 0..each - start {
+                let to: u64 = o + start + n
+                ok = ok && numbers(d, mut at, row[n] == 0, if row[n] == 0 { h.size[i] } else { h.big[i] }.to_u64(), mut h.top[to..to + 1])
+            }
+        }
+        else { ok = ok && numbers(d, mut at, h.rice[i], h.size[i].to_u64(), mut h.top[o + start..o + each]) }
+        if !ok || at > end { fail Broken {} }
+    }
+    // The upper band's filter needs a few samples of before.
+    if part == 0 && k == 1 {
+        let bits: u64 = bloodamp.bits.read(d, mut at, 5) + 1
+        s.before = std.Vec.filled(s.count * 8, 0i32)
+        for c in 0..s.count { for i in 1..8u64 { s.before[c * 8 + i] = bloodamp.bits.read_signed(d, mut at, bits).to_i32() } }
+    }
+    if h.tail_size > 0 {
+        let size: u64 = (h.tail_size + sum) * 8
+        if from + size > end || at > end - size { fail Broken {} }
+        at = end - size
+        for c in 0..s.count {
+            let o: u64 = c * total + part * each
+            let bits: u64 = h.tails[c].to_u64()
+            if bits > 0 { for i in 0..each { h.tail[o + i] = bloodamp.bits.read(d, mut at, bits).to_i32() } }
+        }
+    }
+    if at > end { fail Broken {} }
+    s.halves[k] = h
+}
+
+/// Reads some whole numbers, as Rice codes or plainly. Answers whether they were all there.
+@overflow(wrap)
+priv fn numbers(d: [u8], mut at: u64, rice: bool, bits: u64, mut out: [i32]) -> bool {
+    if rice { return bloodamp.flac.rice(d, mut at, bits, mut out) }
+    if bits > 0 { for i in 0..out.len() { out[i] = signed(bloodamp.bits.read(d, mut at, bits)) } }
+    true
+}
+
+/// Undoes what made a band's numbers small.
+@overflow(wrap)
+priv fn Half.undo(mut h: Half, count: u64, total: u64) {
+    let used: u64 = 0
+    for c in 0..count {
+        let n: u64 = h.guess[c].to_u64()
+        if n > 0 {
+            let by: [i32; 16] = [0; 16]
+            for j in 0..n {
+                let v: i32 = h.by[used + j]
+                let r: i32 = if v < 0 { - STEEP[(- v).to_u64()] } else { STEEP[v.to_u64()] }
+                for k in 0..(j + 1) / 2 {
+                    let (a, b) = (by[k], by[j - 1 - k])
+                    by[k] = a + times(r, b, 16)
+                    by[j - 1 - k] = b + times(r, a, 16)
+                }
+                by[j] = r
+            }
+            used += n
+            for i in n..total {
+                let sum: i64 = 0
+                for k in 0..n { sum += h.top[c * total + i - 1 - k].to_i64() * by[k].to_i64() }
+                h.top[c * total + i] -= clip(((sum + 0x8000) >> 16).to_i32())
+            }
+        }
+        for _ in 0..h.again[c].to_u64() { for i in 1..total { h.top[c * total + i] += h.top[c * total + i - 1] } }
+    }
+    if !h.paired { return }
+    for p in 0..count / 2 {
+        let by: i32 = h.pairs[p]
+        if by == 0 { continue }
+        let o: u64 = 2 * p * total
+        for i in o..o + total { h.top[i + total] += times(h.top[i], by, 3) }
+    }
+    let moved: Vec<i32> = h.top.clone()
+    for c in 0..count { let o: u64 = h.order[c].to_u64() * total; for i in 0..total { moved[o + i] = h.top[c * total + i] } }
+    h.top = moved
+}
+
+/// How far a channel's numbers are moved up to make room for their last bits.
+priv fn Half.shift(h: Half, c: u64, fixed: u32) -> u32 {
+    let (bits, missing) = (h.tails[c].to_u32(), h.missing[c].to_u32())
+    if fixed > 0 { fixed } else if bits > 0 && missing > 0 { bits + missing - 1 } else { bits + missing }
+}
+
+@overflow(wrap)
+priv fn Half.add_tail(mut h: Half, count: u64, total: u64, fixed: u32) {
+    for c in 0..count {
+        let up: i32 = h.shift(c, fixed).to_i32()
+        if up == 0 { continue }
+        let there: bool = h.tail_size > 0 && h.tails[c] > 0
+        for i in c * total..(c + 1) * total { h.top[i] = (h.top[i] << up) + if there { h.tail[i] << h.missing[c].to_i32() } else { 0 } }
+    }
+}
+
+/// The filter that puts two bands together, which isn't in the standard, only that there is one.
+priv const LIFTS: [i32; 20] = [
+    868669, -5931642, -1228483, 4194304, -20577, 122631, -393647, 904476, -1696305, 2825313, -4430736, 6791313,
+    41153, -245210, 785564, -1788164, 3259333, -5074941, 6928550, -8204883,
+]
+
+@overflow(wrap)
+priv fn lift(mut x: [i32], y: [i32], by: i32, bits: i64) { for i in 0..x.len() { x[i] -= times(y[i], by, bits) } }
+
+/// Puts the two bands of a channel together, for twice the rate.
+priv fn both(before: [i32], low: [i32], mut high: Vec<i32>, mut out: [i32]) {
+    let n: u64 = low.len()
+    let x: Vec<i32> = []
+    for v in before { x.push(v) }
+    for v in low { x.push(v) }
+    lift(mut x[8..], high, LIFTS[0], 22)
+    lift(mut high, x[8..], LIFTS[1], 22)
+    lift(mut x[8..], high, LIFTS[2], 22)
+    lift(mut high, x[8..], LIFTS[3], 22)
+    for i in 0..8u64 {
+        let o: u64 = 8 - i
+        lift(mut x[o..o + n], high, LIFTS[4 + i], 23)
+        lift(mut high, x[o..o + n], LIFTS[12 + i], 23)
+        lift(mut x[o..o + n], high, LIFTS[4 + i], 23)
+    }
+    for i in 0..n { out[2 * i] = high[i]; out[2 * i + 1] = x[1 + i] }
+}
+
+/// Makes the real sound, on top of that of the frame if there's one at this rate.
+@overflow(wrap)
+pub fn Decoder.rebuild(mut d: Decoder, rate: u32) fails { Broken } {
+    let sets: Vec<Set> = std.mem.replace(mut d.lossless.sets, [])
+    let total: u64 = d.lossless.count
+    let fixed: u32 = d.lossless.fixed
+    // Sets for more loudspeakers than there can be here stay mixed into the others.
+    let active: u64 = 0
+    let all: u64 = 0
+    while active < sets.len() && all + sets[active].count <= 8 { all += sets[active].count; active += 1 }
+    if active == 0 { fail Broken {} }
+    let halves: u64 = sets[0].halves.len()
+    for n in 0..active {
+        let count: u64 = sets[n].count
+        for h in mut sets[n].halves { h.undo(count, total) }
+        // The set that's mixed into this one, if any, made it quieter.
+        let after: u64 = next_mixed(sets, n)
+        for c in 0..count {
+            if sets[n].whole >> c.to_u32() & 1 == 1 { continue }
+            let from: u64 = d.own(sets[n].places[c].to_u64())
+            if rate != d.lossless.rate || d.made != total || !d.there(from) { fail Broken {} }
+            let down: i32 = 24 - sets[n].bits.to_i32() + sets[n].halves[0].shift(c, fixed).to_i32()
+            if down > 24 { fail Broken {} }
+            let round: i32 = if down > 0 { 1i32 << (down - 1) } else { 0 }
+            let undo: i32 = if sets[n].listed && after < sets.len() { sets[after].undo[sets[n].from + c] } else { 0 }
+            let o: u64 = c * total
+            for i in 0..total {
+                let x: i32 = d.sound[from][i]
+                sets[n].halves[0].top[o + i] += if undo != 0 { clip((times(x, undo, 16) + round) >> down) } else { (x + round) >> down }
+            }
+        }
+        for h in mut sets[n].halves { h.add_tail(count, total, fixed) }
+    }
+    for n in 1..std.num.min(active + 1, sets.len()) {
+        if !sets[n].mixed { continue }
+        let s: Set = std.mem.replace(mut sets[n], Set {})
+        let i: u64 = 0
+        for m in 0..n {
+            if !sets[m].listed || i >= s.from { continue }
+            for c in 0..sets[m].count {
+                for k in 0..halves {
+                    if !s.halves[k].mixed { continue }
+                    if n == active { for t in 0..total { sets[m].halves[k].top[c * total + t] = times(sets[m].halves[k].top[c * total + t], s.less[i], 15) }; continue }
+                    for q in 0..s.count {
+                        let by: i32 = s.into[i * s.count + q]
+                        if by == 0 { continue }
+                        for t in 0..total { sets[m].halves[k].top[c * total + t] -= times(s.halves[k].top[q * total + t], by, 15) }
+                        if k == 1 { for t in 0..8u64 { sets[m].before[c * 8 + t] -= times(s.before[q * 8 + t], by, 15) } }
+                    }
+                }
+                i += 1
+            }
+        }
+        sets[n] = s
+    }
+    d.has = 0
+    d.made = total * halves
+    for n in 0..active {
+        let up: i32 = 24 - sets[n].bits.to_i32()
+        let most: i32 = 0x80_0000 >> up
+        for c in 0..sets[n].count {
+            let to: u64 = sets[n].places[c].to_u64()
+            d.room(to, d.made)
+            let o: u64 = c * total
+            if halves == 1 { let _ = std.slice.copy_from(mut d.sound[to][..total], sets[n].halves[0].top[o..o + total]) }
+            else {
+                let high: Vec<i32> = sets[n].halves[1].top[o..o + total].to_vec()
+                both(sets[n].before[c * 8..c * 8 + 8], sets[n].halves[0].top[o..o + total], mut high, mut d.sound[to][..2 * total])
+            }
+            for i in 0..d.made {
+                let x: i32 = d.sound[to][i]
+                // Sound that's far too loud isn't sound.
+                if x > 2 * most || x < -2 * most { fail Broken {} }
+                d.sound[to][i] = clip(x << up)
+            }
+        }
+    }
+}
+
+/// What the numbers for guessing stand for, times 2 to the 16th.
+priv const STEEP: [i32; 129] = [
+    0, 3070, 5110, 7140, 9156, 11154, 13132, 15085, 17010, 18904, 20764, 22588, 24373, 26117, 27818, 29474, 31085, 32648,
+    34164, 35631, 37049, 38418, 39738, 41008, 42230, 43404, 44530, 45609, 46642, 47630, 48575, 49477, 50337, 51157, 51937, 52681,
+    53387, 54059, 54697, 55302, 55876, 56421, 56937, 57426, 57888, 58326, 58741, 59132, 59502, 59852, 60182, 60494, 60789, 61066,
+    61328, 61576, 61809, 62029, 62236, 62431, 62615, 62788, 62951, 63105, 63250, 63386, 63514, 63635, 63749, 63855, 63956, 64051,
+    64140, 64224, 64302, 64376, 64446, 64512, 64573, 64631, 64686, 64737, 64785, 64830, 64873, 64913, 64950, 64986, 65019, 65050,
+    65079, 65107, 65133, 65157, 65180, 65202, 65222, 65241, 65259, 65275, 65291, 65306, 65320, 65333, 65345, 65357, 65368, 65378,
+    65387, 65396, 65405, 65413, 65420, 65427, 65434, 65440, 65446, 65451, 65456, 65461, 65466, 65470, 65474, 65478, 65481, 65485,
+    65488, 65491, 65495,
+]

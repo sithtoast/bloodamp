@@ -1,0 +1,723 @@
+/// DTS sound: up to five channels and a low one, and what its extensions add: channels, and in `dts_lossless.blood` all
+/// that the rest leaves out.
+///
+/// It follows ETSI TS 102 114. A packet is a frame, with a few subframes of up to 32 samples in each of 32 bands. A band
+/// is written as whole numbers with a loudness, as the difference from a guess, or by the number of a pattern.
+namespace bloodamp.dts
+
+/// The channels, in the order of the standard's list of loudspeakers. More are known by their number only.
+priv const MIDDLE: u64 = 0
+priv const LEFT: u64 = 1
+priv const RIGHT: u64 = 2
+priv const LEFT_BACK: u64 = 3
+priv const RIGHT_BACK: u64 = 4
+priv const LOW_ONE: u64 = 5
+priv const BEHIND: u64 = 6
+priv const LEFT_REAR: u64 = 7
+priv const LEFT_WIDE: u64 = 17
+priv const RIGHT_REAR: u64 = 8
+priv const LEFT_SIDE: u64 = 9
+priv const RIGHT_SIDE: u64 = 10
+
+/// Which channels a frame has, for each way to arrange them. Two that stand for others count as left and right.
+priv const LAYOUTS: [[u64; 5]; 10] = [
+    [MIDDLE, 0, 0, 0, 0], [LEFT, RIGHT, 0, 0, 0], [LEFT, RIGHT, 0, 0, 0], [LEFT, RIGHT, 0, 0, 0], [LEFT, RIGHT, 0, 0, 0],
+    [MIDDLE, LEFT, RIGHT, 0, 0], [LEFT, RIGHT, BEHIND, 0, 0], [MIDDLE, LEFT, RIGHT, BEHIND, 0], [LEFT, RIGHT, LEFT_BACK, RIGHT_BACK, 0],
+    [MIDDLE, LEFT, RIGHT, LEFT_BACK, RIGHT_BACK],
+]
+priv const COUNTS: [u64; 10] = [1, 2, 2, 2, 2, 3, 3, 4, 4, 5]
+priv const RATES: [u32; 16] = [0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 0, 0]
+
+/// The most channels that a frame can have, with those of an extension but without the low one.
+priv const MOST: u64 = 8
+/// A band's room: its last four samples of before, and those of a frame.
+priv const LINE: u64 = 132
+
+/// For each size of numbers: how many Huffman books there are, which is the first, how many levels, and how many bits
+/// four of them take together.
+priv const CHOICES: [u32; 10] = [1, 3, 3, 3, 3, 7, 7, 7, 7, 7]
+priv const FIRST_BOOK: [u64; 10] = [14, 15, 18, 21, 24, 27, 34, 41, 48, 55]
+priv const LEVELS: [u32; 7] = [3, 5, 7, 9, 13, 17, 25]
+priv const FOUR_BITS: [u32; 7] = [7, 10, 12, 13, 15, 17, 19]
+/// The first books for bit counts, loudness and the times of bangs.
+priv const SIZE_BOOKS: u64 = 0
+priv const TIME_BOOKS: u64 = 5
+priv const LOUD_BOOKS: u64 = 9
+priv const FINER: [i32; 4] = [4194304, 4718592, 5242880, 6029312]
+
+/// What the start of a frame says about it.
+@derive(Copy)
+pub struct Head {
+    /// Its size in bytes, and how many samples each band has.
+    size: u64 = 0,
+    count: u64 = 0,
+    mode: u64 = 0,
+    rate: u32 = 0,
+    /// Whether it's at the highest rate, with finer steps.
+    fine: bool = false,
+    ranged: bool = false,
+    /// Whether it has an extension, and of which kind.
+    more: bool = false,
+    kind: u32 = 0,
+    synced: bool = false,
+    /// How many samples the low channel's filter makes of one, or 0 without a low channel.
+    low: u64 = 0,
+    /// Whether guesses may go by the frame before.
+    follows: bool = false,
+    summed: bool = false,
+    exact: bool = false,
+    /// Whether the front or the back is kept as sum and difference, and whether the back has a channel mixed in.
+    front: bool = false,
+    back: bool = false,
+    mixed: bool = false,
+    /// Where the rest starts, in bits.
+    at: u64 = 0,
+}
+
+/// How one channel of a frame is written.
+@derive(Copy)
+pub struct Part {
+    /// How many bands it has, and from which one on they're patterns.
+    bands: u64 = 0,
+    patterns: u64 = 0,
+    /// The channel whose bands it goes on with, plus one, and how loud those are.
+    like: u64 = 0,
+    joint: [i32; 32] = [0; 32],
+    size_book: u32 = 0,
+    loud_book: u32 = 0,
+    time_book: u32 = 0,
+    choice: [u32; 10] = [0; 10],
+    finer: [i32; 10] = [0; 10],
+    /// For each band: how to guess, plus one, how big its numbers are, when it gets louder, and how loud it is before
+    /// and after.
+    guess: [u16; 32] = [0; 32],
+    sizes: [u8; 32] = [0; 32],
+    times: [u8; 32] = [0; 32],
+    loud: [[i32; 2]; 32] = [[0; 2]; 32],
+}
+
+/// Channels that go with a frame, and how they're mixed into the ones it has.
+@derive(Copy)
+pub struct Extra {
+    pub count: u64 = 0,
+    /// Which loudspeakers they're for, and which ones the frame itself has.
+    pub speakers: u32 = 0,
+    pub known: u32 = 0,
+    mixed: bool = false,
+    undo: i32 = 0,
+    /// For each new channel, how loud it is in each of the others.
+    into: [[i32; 32]; 2] = [[0; 32]; 2],
+}
+
+/// The codes, laid out for looking them up.
+pub struct Books {
+    /// For the first nine bits of a code, the first entry that it can be.
+    quick: Vec<u16> = [],
+    /// Where each entry's code starts, in sixteen bits.
+    starts: Vec<u32> = [],
+}
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    /// Packets that were damaged.
+    pub bad: u64 = 0,
+    priv books: Books,
+    priv turn: Turn = turner(),
+    priv parts: [Part; 8] = [Part {}; 8],
+    /// Each channel's 32 bands, with `LINE` samples each.
+    priv bands: Vec<i32> = std.Vec.filled(33792, 0i32),
+    priv pasts: Vec<Past> = [],
+    /// Whether the filters are in the middle of sound at twice the rate.
+    priv wide: bool = false,
+    /// The low channel's samples after its last seven, and its last one that was filled in.
+    priv low: Vec<i32> = std.Vec.filled(7, 0i32),
+    priv low_last: i32 = 0,
+    /// How many eights of samples each subframe has.
+    priv steps: [u64; 16] = [0; 16],
+    /// The sound of each loudspeaker of a frame, which of them it has, and how much there is.
+    priv sound: Vec<Vec<i32>> = [],
+    priv has: u32 = 0,
+    priv made: u64 = 0,
+    priv extra: Extra = Extra {},
+    priv lossless: Lossless = Lossless {},
+    /// How much sound the last packet had.
+    priv usual: u64 = 512,
+    /// A packet with some zeros after it, where in it we are, in bits, and where the frame ends.
+    priv data: Vec<u8> = [],
+    priv at: u64 = 0,
+    priv end: u64 = 0,
+}
+
+pub struct Broken {}
+
+priv const SYNC: u64 = 0x7ffe_8001
+
+priv fn head(d: [u8]) -> Option<Head> {
+    if d.len() < 16 || std.bytes.load_u64_be(d, 0) >> 32 != SYNC { return .None }
+    let at: u64 = 32
+    let whole: bool = bloodamp.bits.read(d, mut at, 1) == 1
+    let short: u64 = bloodamp.bits.read(d, mut at, 5)
+    if whole && short != 31 { return .None }
+    let h: Head = Head {}
+    h.summed = bloodamp.bits.read(d, mut at, 1) == 1
+    h.count = bloodamp.bits.read(d, mut at, 7) + 1
+    h.size = bloodamp.bits.read(d, mut at, 14) + 1
+    h.mode = bloodamp.bits.read(d, mut at, 6)
+    h.rate = RATES[bloodamp.bits.read(d, mut at, 4)]
+    h.fine = bloodamp.bits.read(d, mut at, 5) == 31
+    if h.count < 8 || h.count & 7 != 0 || h.size < 96 || h.mode > 9 || h.rate == 0 { return .None }
+    let _ = bloodamp.bits.read(d, mut at, 1)
+    h.ranged = bloodamp.bits.read(d, mut at, 1) == 1
+    let _ = bloodamp.bits.read(d, mut at, 3)
+    h.kind = bloodamp.bits.read(d, mut at, 3).to_u32()
+    h.more = bloodamp.bits.read(d, mut at, 1) == 1
+    h.synced = bloodamp.bits.read(d, mut at, 1) == 1
+    let low: u64 = bloodamp.bits.read(d, mut at, 2)
+    if low == 3 { return .None }
+    h.low = if low == 1 { 128 } else if low == 2 { 64 } else { 0 }
+    h.follows = bloodamp.bits.read(d, mut at, 1) == 1
+    if h.summed { let _ = bloodamp.bits.read(d, mut at, 16) }
+    h.exact = bloodamp.bits.read(d, mut at, 1) == 1
+    let _ = bloodamp.bits.read(d, mut at, 6)
+    h.mixed = bloodamp.bits.read(d, mut at, 3) & 1 == 1
+    h.front = bloodamp.bits.read(d, mut at, 1) == 1
+    h.back = bloodamp.bits.read(d, mut at, 1) == 1
+    let _ = bloodamp.bits.read(d, mut at, 4)
+    h.at = at
+    .Some(h)
+}
+
+/// Whether a packet can be played: it has a whole frame, or lossless sound without one.
+pub fn is_dts(p: [u8]) -> bool { if head(p) is .Some(h) { h.size <= p.len() } else { extension(p, 0) is .Some(e) && e.lossless.size > 0 } }
+
+priv fn books() -> Books {
+    let b: Books = Books {}
+    for n in 0..BOOK_STARTS.len() - 1 {
+        let code: u32 = 0
+        let next: u32 = 0
+        for i in BOOK_STARTS[n]..BOOK_STARTS[n + 1] {
+            b.starts.push(code)
+            code += 1u32 << (16 - BOOK_BITS[i].to_u32())
+            while next < 512 && next << 7 < code { b.quick.push(i.to_u16()); next += 1 }
+        }
+    }
+    // Past the last code, so that looking for it always ends.
+    b.starts.push(0)
+    b
+}
+
+/// What to play it as goes by the first packet.
+pub fn decoder(p: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: "DTS", format: bloodamp.pcm.Format { rate: 48000, channels: 6 } }
+    if !is_dts(p) { fail bloodamp.pcm.Error { why: "its DTS sound isn't of a kind that Bloodamp knows" } }
+    let d: Decoder = Decoder { info, books: books() }
+    for _ in 0..MOST { d.pasts.push(Past {}) }
+    for _ in 0..32u64 { d.sound.push([]) }
+    let (rate, has, bits) = d.packet(p)
+    let e: Extension = extension(p, if head(p) is .Some(h) { h.size } else { 0 }) ?? Extension {}
+    // Lossless sound can take a few packets to get going. Until then only the list of contents tells what it'll be.
+    if e.lossless.size > 0 && bits == 0 {
+        rate = std.num.max(rate, e.rate)
+        has |= singles(e.speakers)
+    }
+    if rate == 0 || has == 0 { fail bloodamp.pcm.Error { why: "its sound is damaged" } }
+    let count: u32 = 0
+    for i in 0..32u32 { count += has >> i & 1 }
+    let low: u32 = has >> LOW_ONE.to_u32() & 1
+    // One or two in front, five and a low one, or more. Anything else has some that stay silent.
+    d.info.format.rate = rate
+    d.info.format.channels = if count - low == 1 { 1 } else if count - low == 2 { 2 } else if count - low <= 5 { 6 } else if count - low == 6 { 7 } else { 8 }
+    d.info.bits = bits
+    if e.lossless.size > 0 { d.info.kind = "DTS-HD Master Audio" }
+    let _ = bloodamp.pcm.check(d.info.format)?
+    d.cut()
+    d
+}
+
+@inline(always) @overflow(wrap)
+priv fn Decoder.take(mut d: Decoder, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let i: u64 = d.at >> 3
+    if i + 8 > d.data.len() { return 0 }
+    let x: u64 = std.bytes.load_u64_be(d.data, i) << (d.at & 7)
+    d.at += n.to_u64()
+    (x >> (64 - n.to_u64())).to_u32()
+}
+
+/// The next code of a book.
+@inline(always) @overflow(wrap)
+priv fn Decoder.code(mut d: Decoder, book: u64) -> i32 {
+    let i: u64 = d.at >> 3
+    if i + 4 > d.data.len() { return 0 }
+    let x: u32 = (std.bytes.load_u32_be(d.data, i) << (d.at & 7).to_u32()) >> 16
+    let n: u64 = d.books.quick[book * 512 + (x >> 7).to_u64()].to_u64()
+    let end: u64 = BOOK_STARTS[book + 1] - 1
+    while n < end && d.books.starts[n + 1] <= x { n += 1 }
+    d.at += BOOK_BITS[n].to_u64()
+    BOOK_VALUES[n].to_i32()
+}
+
+/// After a jump, nothing goes on from before.
+pub fn Decoder.cut(mut d: Decoder) {
+    std.slice.fill(mut d.bands, 0)
+    std.slice.fill(mut d.low, 0)
+    d.low_last = 0
+    for p in mut d.pasts { p.clear() }
+    d.lossless.cut()
+}
+
+/// Decodes a packet and adds its sound to `out`. Answers how many samples of each channel that is.
+pub fn Decoder.feed(mut d: Decoder, p: [u8], mut out: Vec<f32>) -> u64 {
+    let channels: u64 = d.info.format.channels.to_u64()
+    let (rate, _, _) = d.packet(p)
+    if rate != d.info.format.rate || d.made == 0 {
+        // Better a gap than a bang. Sound at another rate would play at the wrong pitch.
+        for _ in 0..d.usual * channels { out.push(0.0) }
+        d.bad += 1
+        return d.usual
+    }
+    d.usual = d.made
+    d.give(mut out)
+    d.made
+}
+
+/// Decodes a packet into the sound of its loudspeakers. Answers its rate, which ones it has, and how many bits its
+/// samples have if they're all there.
+priv fn Decoder.packet(mut d: Decoder, p: [u8]) -> (u32, u32, u32) {
+    d.made = 0
+    d.has = 0
+    d.extra = Extra {}
+    let h: Head = head(p) ?? Head {}
+    if h.size > p.len() { h = Head {} }
+    let e: Extension = extension(p, h.size) ?? Extension {}
+    d.data.clear()
+    d.data.push_bytes(p)
+    for _ in 0..16u64 { d.data.push(0) }
+    let good: bool = h.size > 0
+    if good { try { d.frame(h, e)? } catch { Broken {} => { good = false; d.made = 0; for x in mut d.bands { x = 0 } } } }
+    let twice: bool = d.info.kind != "DTS" && d.info.format.rate == h.rate * 2
+    if e.lossless.size > 0 {
+        try {
+            d.lossless.unpack(d.data[e.lossless.at..e.lossless.at + e.lossless.size], e.sync, e.delay, e.mapped)?
+            // What it goes on top of has to be made just as whoever took the difference made it.
+            let rate: u32 = 0
+            if good { rate = if d.lossless.rate == h.rate * 2 { h.rate * 2 } else { h.rate }; d.turn_bands(h, rate != h.rate) }
+            d.rebuild(rate)?
+            return (d.lossless.full_rate, d.has, d.lossless.bits)
+        } catch { Broken {} => () }
+    }
+    if !good { return (0, 0, 0) }
+    // The rest will do. But where all of it is expected, it has to come at the same rate.
+    if d.made == 0 || d.wide != twice { d.turn_bands(h, twice) }
+    d.unmix(h)
+    (if twice { h.rate * 2 } else { h.rate }, d.has, 0)
+}
+
+/// Reads all bands of a frame and of the channels that go with it.
+priv fn Decoder.frame(mut d: Decoder, h: Head, e: Extension) fails { Broken } {
+    let base: u64 = COUNTS[h.mode]
+    d.at = h.at
+    d.end = h.size * 8
+    // The low channel's last seven samples stay for the next ones.
+    let last: u64 = d.low.len() - 7
+    for i in 0..7u64 { d.low[i] = d.low[last + i] }
+    d.low.truncate(7)
+    if !h.follows { for x in mut d.bands { x = 0 } }
+    let subframes: u64 = d.take(4).to_u64() + 1
+    if d.take(3).to_u64() + 1 != base { fail Broken {} }
+    d.coding(0, base)?
+    if h.summed { d.at += 16 }
+    d.all_bands(h, subframes, 0, base)?
+    if h.low > 0 { while d.low.len() < 7 + h.count * 32 / h.low { d.low.push(0) } }
+    let near: u64 = d.at
+    // Further channels don't spoil the first ones if they're damaged.
+    try {
+        if h.more && h.kind == 0 {
+            let at: u64 = d.find_one(h, near)
+            if at > 0 { d.at = at; d.coding(base, 1)?; if h.summed { d.at += 16 }; d.all_bands(h, subframes, base, 1)?; d.extra = Extra { count: 1, speakers: 1u32 << BEHIND.to_u32() } }
+        }
+        if h.more && h.kind == 6 {
+            let i: u64 = (near + 31) / 32 * 4
+            while i + 4 <= h.size && std.bytes.load_u32_be(d.data, i) != MORE_CHANNELS { i += 4 }
+            if i + 4 <= h.size { d.more_channels(h, subframes, i, h.size)? }
+        }
+        if d.extra.count == 0 && e.channels.size > 0 { d.more_channels(h, subframes, e.channels.at, e.channels.at + e.channels.size)? }
+    } catch { Broken {} => { d.extra = Extra {}; d.bad += 1; d.silence(base) } }
+    for c in base + d.extra.count..MOST { d.quiet(c) }
+}
+
+/// The bands of channels that aren't there are silent, and so is what the next frame would go on from.
+priv fn Decoder.quiet(mut d: Decoder, c: u64) { std.slice.fill(mut d.bands[c * 32 * LINE..(c + 1) * 32 * LINE], 0) }
+priv fn Decoder.silence(mut d: Decoder, from: u64) { for c in from..MOST { d.quiet(c) } }
+
+/// The start of one more channel, which is found from the end of the frame. Answers where, in bits.
+priv fn Decoder.find_one(d: Decoder, h: Head, from: u64) -> u64 {
+    let i: u64 = h.size / 4 * 4
+    while i >= 4 && (i - 4) * 8 >= from {
+        i -= 4
+        if std.bytes.load_u32_be(d.data, i) != 0x5a5a_5a5a { continue }
+        let x: u32 = std.bytes.load_u32_be(d.data, i + 4)
+        let size: u64 = (x >> 22).to_u64() + 1
+        // It has one channel and says so twice.
+        if (size == h.size - i || size == h.size - i + 1) && x >> 15 & 0x7f == 8 { return i * 8 + 49 }
+    }
+    0
+}
+
+priv const MORE_CHANNELS: u32 = 0x4700_4a03
+
+/// Reads up to two more channels, which start at byte `at`.
+priv fn Decoder.more_channels(mut d: Decoder, h: Head, subframes: u64, at: u64, end: u64) fails { Broken } {
+    if at + 12 > end || std.bytes.load_u32_be(d.data, at) != MORE_CHANNELS { fail Broken {} }
+    d.at = at * 8 + 32
+    d.end = end * 8
+    let header: u64 = d.take(6).to_u64() + 1
+    let _ = d.take(1)
+    let width: u32 = d.take(5) + 1
+    let sets: u32 = d.take(2) + 1
+    let _ = d.take(14)
+    if width <= 6 || sets > 1 { fail Broken {} }
+    let x: Extra = Extra { known: d.take(width) }
+    d.at = (at + header) * 8
+    let own: u64 = d.at
+    let own_size: u64 = d.take(7).to_u64() + 1
+    x.count = d.take(3).to_u64() + 1
+    x.speakers = d.take(width - 6) << 6
+    let count: u64 = 0
+    for i in 0..32u32 { count += (x.speakers >> i & 1).to_u64() }
+    if x.count > 2 || count != x.count || x.speakers & x.known != 0 { fail Broken {} }
+    if d.take(1) == 1 {
+        x.mixed = d.take(1) == 1
+        let undo: u64 = d.take(6).to_u64() * 4
+        if undo < 44 || undo - 44 > 200 { fail Broken {} }
+        x.undo = UNMIX[undo - 44]
+        let into: [u32; 2] = [0; 2]
+        for c in 0..x.count { into[c] = d.take(width); if into[c] & x.known != into[c] { fail Broken {} } }
+        for c in 0..x.count {
+            for i in 0..width {
+                if into[c] >> i & 1 == 0 { continue }
+                let code: u32 = d.take(7)
+                if code & 63 > 61 { fail Broken {} }
+                let by: i32 = if code & 63 > 0 { MIX[(code & 63).to_u64() * 4 - 3] } else { 0 }
+                x.into[c][i.to_u64()] = if code >> 6 == 1 { by } else { - by }
+            }
+        }
+    }
+    let base: u64 = COUNTS[h.mode]
+    d.coding(base, x.count)?
+    d.at = own + own_size * 8
+    d.all_bands(h, subframes, base, x.count)?
+    d.extra = x
+}
+
+/// Reads how `count` channels are written, the first of which is `base`.
+priv fn Decoder.coding(mut d: Decoder, base: u64, count: u64) fails { Broken } {
+    let to: u64 = base + count
+    for c in base..to { d.parts[c] = Part { bands: d.take(5).to_u64() + 2 }; if d.parts[c].bands > 32 { fail Broken {} } }
+    for c in base..to { d.parts[c].patterns = d.take(5).to_u64() + 1 }
+    for c in base..to {
+        let like: u64 = d.take(3).to_u64()
+        // Channels of an extension count from its first one.
+        if like > 0 && base > 0 && count > 1 { like += base }
+        if like > to { fail Broken {} }
+        d.parts[c].like = like
+    }
+    for c in base..to { d.parts[c].time_book = d.take(2) }
+    for c in base..to { d.parts[c].loud_book = d.take(3); if d.parts[c].loud_book == 7 { fail Broken {} } }
+    for c in base..to { d.parts[c].size_book = d.take(3); if d.parts[c].size_book == 7 { fail Broken {} } }
+    for n in 0..10u64 { for c in base..to { d.parts[c].choice[n] = d.take(if n == 0 { 1 } else if n < 5 { 2 } else { 3 }) } }
+    for n in 0..10u64 { for c in base..to { if d.parts[c].choice[n] < CHOICES[n] { d.parts[c].finer[n] = FINER[d.take(2).to_u64()] } } }
+    if d.at > d.end { fail Broken {} }
+}
+
+/// Reads all the bands of some channels.
+priv fn Decoder.all_bands(mut d: Decoder, h: Head, subframes: u64, base: u64, count: u64) fails { Broken } {
+    let done: u64 = 0
+    for n in 0..subframes { d.subframe(h, n, base, count, mut done)? }
+    // One that ends early leaves nothing of before.
+    for c in base..base + count { for b in 0..32u64 { let o: u64 = (c * 32 + b) * LINE + 4; for i in done..h.count { d.bands[o + i] = 0 } } }
+    for c in base..base + count {
+        let bands: u64 = d.parts[c].bands
+        if d.parts[c].like > 0 { bands = std.num.max(bands, d.parts[d.parts[c].like - 1].bands) }
+        for b in 0..32u64 {
+            let o: u64 = (c * 32 + b) * LINE
+            if b >= bands { std.slice.fill(mut d.bands[o..o + LINE], 0) }
+        }
+    }
+}
+
+/// The next loudness, which some books write as the difference from the last one.
+@inline(always)
+pub fn Decoder.loudness(mut d: Decoder, book: u32, mut was: i32) {
+    if book < 5 { was += d.code(LOUD_BOOKS + book.to_u64()) } else { was = d.take(book + 1).to_i32() }
+}
+
+priv fn loud_as(book: u32, n: i32) -> i32 fails { Broken } {
+    if n < 0 || n >= (if book > 5 { 125 } else { 63 }) { fail Broken {} }
+    if book > 5 { LOUD_FINE[n.to_u64()] } else { LOUD[n.to_u64()] }
+}
+
+/// Reads a subframe: how its bands are written, and then the samples in them.
+@overflow(wrap)
+priv fn Decoder.subframe(mut d: Decoder, h: Head, n: u64, base: u64, count: u64, mut done: u64) fails { Broken } {
+    let to: u64 = base + count
+    if base == 0 { d.steps[n] = d.take(2).to_u64() + 1; let _ = d.take(3) }
+    let steps: u64 = d.steps[n]
+    let samples: u64 = steps * 8
+    if done + samples > h.count { fail Broken {} }
+    for c in base..to { for b in 0..d.parts[c].bands { d.parts[c].guess[b] = d.take(1).to_u16() } }
+    for c in base..to { for b in 0..d.parts[c].bands { if d.parts[c].guess[b] > 0 { d.parts[c].guess[b] = d.take(12).to_u16() + 1 } } }
+    for c in base..to {
+        let book: u32 = d.parts[c].size_book
+        for b in 0..d.parts[c].patterns {
+            let size: i32 = if book < 5 { d.code(SIZE_BOOKS + book.to_u64()) } else { d.take(book - 1).to_i32() }
+            if size > 26 { fail Broken {} }
+            d.parts[c].sizes[b] = size.to_u8()
+        }
+    }
+    for c in base..to {
+        d.parts[c].times = [0; 32]
+        if steps == 1 { continue }
+        let book: u64 = TIME_BOOKS + d.parts[c].time_book.to_u64()
+        for b in 0..d.parts[c].patterns { if d.parts[c].sizes[b] > 0 { d.parts[c].times[b] = d.code(book).to_u8() } }
+    }
+    for c in base..to {
+        let book: u32 = d.parts[c].loud_book
+        let was: i32 = 0
+        for b in 0..std.num.max(d.parts[c].bands, d.parts[c].patterns) {
+            let pattern: bool = b >= d.parts[c].patterns
+            d.parts[c].loud[b] = [0; 2]
+            if !pattern && d.parts[c].sizes[b] == 0 { continue }
+            d.loudness(book, mut was)
+            d.parts[c].loud[b][0] = loud_as(book, was)?
+            if pattern || d.parts[c].times[b] == 0 { continue }
+            d.loudness(book, mut was)
+            d.parts[c].loud[b][1] = loud_as(book, was)?
+        }
+    }
+    let joint_book: [u32; 8] = [0; 8]
+    for c in base..to { if d.parts[c].like > 0 { joint_book[c] = d.take(3); if joint_book[c] == 7 { fail Broken {} } } }
+    for c in base..to {
+        if d.parts[c].like == 0 { continue }
+        for b in d.parts[c].bands..d.parts[d.parts[c].like - 1].bands {
+            let by: i32 = 0
+            d.loudness(joint_book[c], mut by)
+            by += 64
+            if by < 0 || by > 128 { fail Broken {} }
+            d.parts[c].joint[b] = JOINT[by.to_u64()]
+        }
+    }
+    if h.ranged && base == 0 { let _ = d.take(8) }
+    if h.summed { let _ = d.take(16) }
+    // From here on there are samples: patterns, the low channel, and all the rest in steps of eight.
+    for c in base..to {
+        for b in d.parts[c].patterns..d.parts[c].bands {
+            let from: u64 = d.take(10).to_u64() * 32
+            let o: u64 = (c * 32 + b) * LINE + 4 + done
+            let by: i32 = d.parts[c].loud[b][0]
+            for i in 0..samples { d.bands[o + i] = clip((HIGHS[from + i].to_i32() * by + 8) >> 4) }
+        }
+    }
+    if base == 0 && h.low > 0 {
+        let at: u64 = d.low.len()
+        for _ in 0..samples * 32 / h.low { d.low.push(d.take(8).to_i8().to_i32()) }
+        let by: u64 = d.take(8).to_u64()
+        if by > 124 { fail Broken {} }
+        let scale: i32 = times(4697620, LOUD_FINE[by], 23)
+        for i in at..d.low.len() { d.low[i] = clip((d.low[i] * scale) >> 4) }
+    }
+    for s in 0..steps {
+        for c in base..to { for b in 0..d.parts[c].patterns { d.eight(h, c, b, s, (c * 32 + b) * LINE + 4 + done + s * 8)? } }
+        if (s == steps - 1 || h.synced) && d.take(16) != 0xffff { fail Broken {} }
+        if d.at > d.end { fail Broken {} }
+    }
+    for c in base..to {
+        for b in 0..d.parts[c].bands { if d.parts[c].guess[b] > 0 { guessed(d.parts[c].guess[b].to_u64() - 1, mut d.bands[(c * 32 + b) * LINE + done..(c * 32 + b) * LINE + done + 4 + samples]) } }
+    }
+    for c in base..to {
+        if d.parts[c].like == 0 { continue }
+        let from: u64 = d.parts[c].like - 1
+        for b in d.parts[c].bands..d.parts[from].bands {
+            let by: i32 = d.parts[c].joint[b]
+            let (o, i) = ((c * 32 + b) * LINE + 4 + done, (from * 32 + b) * LINE + 4 + done)
+            for k in 0..samples { d.bands[o + k] = clip(times(d.bands[i + k], by, 17)) }
+        }
+    }
+    done += samples
+}
+
+/// Reads the next eight samples of a band.
+@overflow(wrap)
+priv fn Decoder.eight(mut d: Decoder, h: Head, c: u64, b: u64, s: u64, o: u64) fails { Broken } {
+    let size: u64 = d.parts[c].sizes[b].to_u64()
+    if size == 0 { for i in 0..8u64 { d.bands[o + i] = 0 }; return }
+    let x: [i32; 8] = [0; 8]
+    let time: u64 = d.parts[c].times[b].to_u64()
+    let scale: i32 = d.parts[c].loud[b][if time == 0 || s < time { 0u64 } else { 1 }]
+    let choice: u32 = if size <= 10 { d.parts[c].choice[size - 1] } else { 0 }
+    if size <= 10 && choice < CHOICES[size - 1] {
+        let book: u64 = FIRST_BOOK[size - 1] + choice.to_u64()
+        for i in 0..8u64 { x[i] = d.code(book) }
+        scale = clip(times(d.parts[c].finer[size - 1], scale, 22))
+    } else if size <= 7 {
+        // Four in one number.
+        let levels: u32 = LEVELS[size - 1]
+        let four: [u32; 2] = [0; 2]
+        for k in 0..2u64 { four[k] = d.take(FOUR_BITS[size - 1]) }
+        for k in 0..2u64 {
+            let n: u32 = four[k]
+            for i in 0..4u64 { x[k * 4 + i] = (n % levels).to_i32() - (levels / 2).to_i32(); n /= levels }
+            if n > 0 { fail Broken {} }
+        }
+    } else {
+        let bits: u32 = size.to_u32() - 3
+        for i in 0..8u64 { x[i] = (d.take(bits) << (32 - bits)).to_i32() >> (32 - bits).to_i32() }
+    }
+    let by: i64 = (if h.fine { STEPS_FINE[size] } else { STEPS[size] }).to_i64() * scale.to_i64()
+    let less: i64 = 0
+    if by > 0x80_0000 { less = 64 - (by >> 23).to_u64().leading_zeros().to_i64(); by = by >> less }
+    let down: i64 = 22 - less
+    for i in 0..8u64 { d.bands[o + i] = clip(((x[i].to_i64() * by + (1i64 << (down - 1))) >> down).to_i32()) }
+}
+
+/// Adds what was guessed from the four samples before, one after the other.
+@overflow(wrap)
+priv fn guessed(n: u64, mut x: [i32]) {
+    for i in 4..x.len() {
+        let sum: i64 = 0
+        for k in 0..4u64 { sum += GUESSES[n * 4 + k].to_i64() * x[i - 1 - k].to_i64() }
+        x[i] = clip(x[i] + clip(((sum + 4096) >> 13).to_i32()))
+    }
+}
+
+/// A loudspeaker's place in the sound, with room for this much.
+pub fn Decoder.room(mut d: Decoder, speaker: u64, size: u64) {
+    if d.sound[speaker].len() < size { d.sound[speaker] = std.Vec.filled(size, 0i32) }
+    d.has |= 1u32 << speaker.to_u32()
+}
+
+/// Which loudspeaker a channel is for.
+priv fn Decoder.speaker(d: Decoder, h: Head, c: u64) -> u64 {
+    if c < COUNTS[h.mode] { return LAYOUTS[h.mode][c] }
+    let skip: u64 = c - COUNTS[h.mode]
+    for i in 0..32u64 { if d.extra.speakers >> i.to_u32() & 1 == 1 { if skip == 0 { return i }; skip -= 1 } }
+    0
+}
+
+/// Makes sound out of all the bands of a frame, at its rate or at `twice` that.
+@overflow(wrap)
+priv fn Decoder.turn_bands(mut d: Decoder, h: Head, twice: bool) {
+    if twice != d.wide { d.wide = twice; for p in mut d.pasts { p.clear() } }
+    let size: u64 = h.count * if twice { 64 } else { 32 }
+    let count: u64 = COUNTS[h.mode] + d.extra.count
+    d.has = 0
+    d.made = size
+    for c in 0..count {
+        let s: u64 = d.speaker(h, c)
+        d.room(s, size)
+        let from: u64 = c * 32 * LINE + 4
+        let filter: [i32] = if twice { WIDE[..] } else if h.exact { EXACT[..] } else { SHARP[..] }
+        d.turn.sound(mut d.pasts[c], d.bands[from..(c + 1) * 32 * LINE], LINE, h.count, filter, mut d.sound[s][..size])
+    }
+    // The samples of its bands that the next frame needs.
+    for c in 0..count { for b in 0..32u64 { let o: u64 = (c * 32 + b) * LINE; for i in 0..4u64 { d.bands[o + i] = d.bands[o + h.count + i] } } }
+    if h.low == 0 { d.low_last = 0; return }
+    d.room(LOW_ONE, size)
+    if !twice { fill_low(d.low, h.low, mut d.sound[LOW_ONE][..size]); return }
+    let x: Vec<i32> = std.Vec.filled(size / 2, 0i32)
+    fill_low(d.low, h.low, mut x)
+    let was: i64 = d.low_last.to_i64()
+    for i in 0..x.len() {
+        let v: i64 = x[i].to_i64()
+        d.sound[LOW_ONE][2 * i] = clip(((v * 2097471 + was * 6291137 + 0x40_0000) >> 23).to_i32())
+        d.sound[LOW_ONE][2 * i + 1] = clip(((v * 6291137 + was * 2097471 + 0x40_0000) >> 23).to_i32())
+        was = v
+    }
+    d.low_last = was.to_i32()
+}
+
+/// Takes the further channels out of the ones they're mixed into, and undoes sums and differences.
+@overflow(wrap)
+priv fn Decoder.unmix(mut d: Decoder, h: Head) {
+    let size: u64 = d.made
+    if d.extra.count == 0 {
+        if h.front && h.mode > 0 || h.mode == 3 { d.differ(LEFT, RIGHT) }
+        if h.back && h.mode >= 8 { d.differ(LEFT_BACK, RIGHT_BACK) }
+        return
+    }
+    if d.extra.known == 0 {
+        if h.mixed && h.mode >= 8 { for s in LEFT_BACK..RIGHT_BACK + 1 { for i in 0..size { d.sound[s][i] = clip(d.sound[s][i] - times(d.sound[BEHIND][i], 5931520, 23)) } } }
+        return
+    }
+    let x: Extra = d.extra
+    if x.mixed {
+        for s in 0..32u64 { if x.known >> s.to_u32() & 1 == 1 { let at: u64 = d.own(s); for i in 0..d.sound[at].len() { d.sound[at][i] = times(d.sound[at][i], x.undo, 16) } } }
+        for c in 0..x.count {
+            let from: u64 = d.speaker(h, COUNTS[h.mode] + c)
+            for s in 0..32u64 {
+                let by: i32 = x.into[c][s]
+                if by == 0 { continue }
+                by = times(by, x.undo, 16)
+                let at: u64 = d.own(s)
+                if d.sound[at].len() < size { continue }
+                for i in 0..size { d.sound[at][i] -= times(d.sound[from][i], by, 15) }
+            }
+        }
+        for s in 0..32u64 { if x.known >> s.to_u32() & 1 == 1 { let at: u64 = d.own(s); clip_all(mut d.sound[at]) } }
+    }
+    // With more channels, the ones behind can turn out to be at the sides.
+    for k in 0..2u64 {
+        if x.known >> (LEFT_SIDE + k).to_u32() & 1 == 0 || d.own(LEFT_SIDE + k) != LEFT_BACK + k { continue }
+        d.sound[LEFT_SIDE + k] = std.mem.replace(mut d.sound[LEFT_BACK + k], [])
+        d.has = d.has & ~(1u32 << (LEFT_BACK + k).to_u32()) | 1u32 << (LEFT_SIDE + k).to_u32()
+    }
+}
+
+/// Where a loudspeaker's sound is in a frame that may only know ones behind, or only ones at the sides.
+pub fn Decoder.own(d: Decoder, s: u64) -> u64 {
+    if d.there(s) { return s }
+    let other: u64 = match s { 3 => LEFT_SIDE, 4 => RIGHT_SIDE, 9 => LEFT_BACK, 10 => RIGHT_BACK, _ => s }
+    if d.there(other) { other } else { s }
+}
+
+/// Makes left and right of their sum and difference.
+@overflow(wrap)
+priv fn Decoder.differ(mut d: Decoder, a: u64, b: u64) {
+    for i in 0..d.made { let (x, y) = (d.sound[a][i], d.sound[b][i]); d.sound[a][i] = clip(x + y); d.sound[b][i] = clip(x - y) }
+}
+
+pub fn Decoder.there(d: Decoder, s: u64) -> bool { d.has >> s.to_u32() & 1 == 1 }
+
+/// Two loudspeakers that go together and have no place of their own, like high ones, if there are any.
+priv fn Decoder.odd_pair(d: Decoder) -> u64 {
+    for s in [11u64, 13, 20, 23] { if d.there(s) { return s } }
+    LEFT_REAR
+}
+
+/// Adds the sound of the loudspeakers to `out`, in the order players want them.
+priv fn Decoder.give(mut d: Decoder, mut out: Vec<f32>) {
+    let channels: u64 = d.info.format.channels.to_u64()
+    let size: u64 = d.made
+    // Where there are sides and backs, both have a place. Anything out of the ordinary takes the place at the back.
+    // Wide ones, between the front and the sides, are at the sides, and then the usual two are at the back.
+    let wide: bool = channels == 8 && d.there(LEFT_WIDE) && !d.there(LEFT_SIDE) && !d.there(LEFT_REAR)
+    let side: u64 = if wide { LEFT_WIDE } else if d.there(LEFT_SIDE) { LEFT_SIDE } else { LEFT_BACK }
+    let rear: u64 = if d.there(LEFT_REAR) { LEFT_REAR } else if (wide || side == LEFT_SIDE) && d.there(LEFT_BACK) { LEFT_BACK } else { d.odd_pair() }
+    let from: [u64; 8] = match channels {
+        1 => [if d.there(MIDDLE) { MIDDLE } else { LEFT }, 0, 0, 0, 0, 0, 0, 0], 2 => [LEFT, RIGHT, 0, 0, 0, 0, 0, 0],
+        6 => [LEFT, RIGHT, MIDDLE, LOW_ONE, side, side + 1, 0, 0], 7 => [LEFT, RIGHT, MIDDLE, LOW_ONE, BEHIND, side, side + 1, 0],
+        _ => [LEFT, RIGHT, MIDDLE, LOW_ONE, rear, rear + 1, side, side + 1],
+    }
+    let start: u64 = out.len()
+    for _ in 0..size * channels { out.push(0.0) }
+    for c in 0..channels {
+        let (s, by) = (from[c], 1.1920929e-7f32)
+        // One in the middle goes to both sides where it has no place of its own.
+        if !d.there(s) && channels == 2 && d.there(MIDDLE) { s = MIDDLE; by *= 0.70710677 }
+        if !d.there(s) && c >= 4 && channels != 7 && d.there(BEHIND) { s = BEHIND; by *= 0.70710677 }
+        // The high ones in front are the only pair with another one between them.
+        if s == 14 && c == 5 { s = 15 }
+        if !d.there(s) { continue }
+        for i in 0..size { out[start + i * channels + c] = d.sound[s][i].to_f32() * by }
+    }
+}

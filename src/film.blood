@@ -38,7 +38,7 @@ pub struct Decoder {
 }
 
 /// What makes the sound.
-priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Ac3 { d: bloodamp.ac3.Decoder }, Silent }
+priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Ac3 { d: bloodamp.ac3.Decoder }, Mp3 { d: bloodamp.mp3.Packets }, Flac { d: bloodamp.flac.Decoder }, Dts { d: bloodamp.dts.Decoder }, TrueHd { d: bloodamp.truehd.Decoder }, Silent }
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
@@ -46,8 +46,8 @@ pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 priv fn named(codec: str) -> str {
     match codec {
         "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265",
-        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_DTS" => "DTS",
-        _ => if codec.starts_with("A_AAC") { "AAC" } else if codec.starts_with("A_AC3") { "AC-3" } else { codec.clone() },
+        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_TRUEHD" => "TrueHD", "A_MLP" => "MLP", "A_MPEG/L2" => "MP2",
+        _ => if codec.starts_with("A_AAC") { "AAC" } else if codec.starts_with("A_DTS") { "DTS" } else if codec.starts_with("A_AC3") { "AC-3" } else { codec.clone() },
     }
 }
 
@@ -88,6 +88,11 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
         s.h = h - t.cut[1] - t.cut[3]
     }
     if wide == 0 { if t.show_w > 0 && t.show_h > 0 { wide = t.show_w; high = t.show_h } else { wide = s.w; high = s.h } }
+    // Some files only say how wide it is for its height, like 16 by 9. It's shown no smaller than it is.
+    if wide > 0 && high > 0 && wide < s.w && high < s.h {
+        let (w, h): (u64, u64) = (wide, high)
+        if w * s.h >= h * s.w { wide = (w * s.h + h / 2) / h; high = s.h } else { wide = s.w; high = (h * s.w + w / 2) / w }
+    }
     // A file can ask for any shape, but not for one that nobody could make out.
     let odd: bool = wide / 20 > high || high / 20 > wide
     s.wide = if odd { s.w } else { wide }.to_f32()
@@ -119,11 +124,11 @@ priv fn voice(d: [u8]) -> bloodamp.vorbis.Decoder fails { bloodamp.pcm.Error } {
     v
 }
 
-/// The first packet of a track of AC-3 that's whole. Files say little about such sound, but every packet says it all.
-priv fn first(mut r: bloodamp.reader.Reader, number: u64) -> Vec<u8> needs { std.sys.Fs } {
+/// The first packet of a track that's whole, for sound that files say little about but whose packets say it all.
+priv fn first(mut r: bloodamp.reader.Reader, number: u64, whole: fn([u8]) -> bool) -> Vec<u8> needs { std.sys.Fs } {
     let from: bloodamp.reader.Place = r.place(number)
     let p: Vec<u8> = []
-    for _ in 0..20u64 { if r.next(number, mut p).is_none() || bloodamp.ac3.is_ac3(p) { break } }
+    for _ in 0..300u64 { if r.next(number, mut p).is_none() || whole(p) { break } }
     r.go_back(number, from)
     p
 }
@@ -152,11 +157,36 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
                 sound = if v.dull { "HE-AAC without its high tones" } else { "AAC" }
                 heard = .Aac { d: v }
             }
-            else if t.codec.starts_with("A_AC3") {
-                let v: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(first(mut r, t.number))?
+            else if t.codec.starts_with("A_AC3") || t.codec == "A_EAC3" {
+                let v: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(first(mut r, t.number, bloodamp.ac3.is_ac3))?
                 format = .Some(v.info.format)
-                sound = "AC-3"
+                sound = v.info.kind.clone()
                 heard = .Ac3 { d: v }
+            }
+            else if t.codec.starts_with("A_DTS") {
+                let v: bloodamp.dts.Decoder = bloodamp.dts.decoder(first(mut r, t.number, bloodamp.dts.is_dts))?
+                format = .Some(v.info.format)
+                sound = v.info.kind.clone()
+                heard = .Dts { d: v }
+            }
+            else if t.codec == "A_TRUEHD" || t.codec == "A_MLP" {
+                let v: bloodamp.truehd.Decoder = bloodamp.truehd.decoder(first(mut r, t.number, bloodamp.truehd.is_truehd))?
+                format = .Some(v.info.format)
+                sound = v.info.kind.clone()
+                heard = .TrueHd { d: v }
+            }
+            else if t.codec == "A_MPEG/L3" {
+                let v: bloodamp.mp3.Packets = bloodamp.mp3.packets(first(mut r, t.number, bloodamp.mp3.is_frame))?
+                format = .Some(v.info.format)
+                sound = "MP3"
+                heard = .Mp3 { d: v }
+            }
+            else if t.codec == "A_FLAC" {
+                if !bloodamp.flac.is_flac(t.setup) { fail bloodamp.pcm.Error { why: "its sound is damaged" } }
+                let v: bloodamp.flac.Decoder = bloodamp.flac.open(t.setup)?
+                format = .Some(v.info.format)
+                sound = "FLAC"
+                heard = .Flac { d: v }
             }
             else { fail bloodamp.pcm.Error { why: "" } }
             track = t.number
@@ -181,7 +211,7 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Erro
     Decoder { info, reader: r, shape: shown, track, voice: heard, end }
 }
 
-pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Silent => 0 } }
+pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Silent => 0 } }
 
 /// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end.
 pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
@@ -230,6 +260,10 @@ priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
         .Vorbis { d } => { let n: u64 = d.feed(p, mut out); v = .Vorbis { d }; n },
         .Aac { d } => { let n: u64 = d.feed(p, mut out); v = .Aac { d }; n },
         .Ac3 { d } => { let n: u64 = d.feed(p, mut out); v = .Ac3 { d }; n },
+        .Mp3 { d } => { let n: u64 = d.feed(p, mut out); v = .Mp3 { d }; n },
+        .Flac { d } => { let n: u64 = d.feed(p, mut out); v = .Flac { d }; n },
+        .Dts { d } => { let n: u64 = d.feed(p, mut out); v = .Dts { d }; n },
+        .TrueHd { d } => { let n: u64 = d.feed(p, mut out); v = .TrueHd { d }; n },
         .Silent => 0,
     }
 }
@@ -239,6 +273,10 @@ priv fn Voice.cut(mut v: Voice) {
         .Vorbis { d } => { d.cut(); v = .Vorbis { d } },
         .Aac { d } => { d.cut(); v = .Aac { d } },
         .Ac3 { d } => { d.cut(); v = .Ac3 { d } },
+        .Mp3 { d } => { d.cut(); v = .Mp3 { d } },
+        .Flac { d } => v = .Flac { d },
+        .Dts { d } => { d.cut(); v = .Dts { d } },
+        .TrueHd { d } => { d.cut(); v = .TrueHd { d } },
         .Silent => (),
     }
 }

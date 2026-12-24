@@ -38,3 +38,12 @@
 > Copyright 2003-2010, VisualOn, Inc.
 >
 > Licensed under the Apache License, Version 2.0. Its text is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
+
+These numbers are copied from libavcodec, a part of [FFmpeg](https://ffmpeg.org), which is under the GNU Lesser General Public License, version 2.1 or later:
+
+- in `src/dts_tables.blood`: `GUESSES`, `HIGHS`, `LOW_EXACT`, `JOINT`, and the step tables and filters where the standard's rounding differs
+- in `src/dts_turn.blood`: the constant tables of the transforms
+- in `src/dts_lossless.blood`: `LIFTS`
+- in `src/truehd.blood`: `NOISE`
+
+No code was copied. `src/truehd.blood` is written anew, but after what FFmpeg's decoder does. Anyone who wants to publish Bloodamp should first settle what that licence asks for here.

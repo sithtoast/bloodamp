@@ -1,0 +1,566 @@
+/// TrueHD and MLP sound, which is lossless: up to eight channels, in tiny packets of 40 samples at 48 kHz.
+///
+/// There's no public standard that says all of it. What isn't in one here is what FFmpeg's decoder makes of it, written
+/// anew. A packet has up to four parts. The first is stereo, and each further one adds the channels that it takes to get
+/// more loudspeakers out of what's there; mixes that can be undone exactly go from one to the other. The fourth part, which
+/// has Atmos's moving sounds, isn't needed for the others and isn't used.
+namespace bloodamp.truehd
+
+/// The loudspeakers, in the order that TrueHD numbers those it has.
+priv const LEFT: u8 = 0
+priv const RIGHT: u8 = 1
+priv const MIDDLE: u8 = 2
+priv const LOW: u8 = 3
+priv const LEFT_BACK: u8 = 4
+priv const RIGHT_BACK: u8 = 5
+priv const LEFT_REAR: u8 = 10
+priv const RIGHT_REAR: u8 = 11
+priv const BEHIND: u8 = 12
+/// How many loudspeakers each bit of a list stands for.
+priv const PAIRS: [u8; 13] = [2, 1, 1, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1]
+
+/// The most samples that a packet has for a channel, at four times the rate.
+priv const MOST: u64 = 160
+/// Channels, and two more for noise.
+priv const ALL: u64 = 10
+
+/// What a packet says every now and then about all the ones after it.
+@derive(Copy)
+pub struct Head {
+    pub rate: u32 = 0,
+    /// Samples of each channel in a packet.
+    count: u64 = 0,
+    parts: u64 = 0,
+    /// The loudspeakers, and how many there are.
+    speakers: [u8; 8] = [0; 8],
+    pub channels: u64 = 0,
+    old: bool = false,
+    bits: u32 = 24,
+    /// How long this is, in bytes.
+    size: u64 = 0,
+}
+
+/// How a channel is written: as the difference from what two filters make of the samples before.
+@derive(Copy)
+priv struct Channel {
+    order: u64 = 0,
+    by: [i32; 8] = [0; 8],
+    /// A filter that goes by the differences themselves.
+    back_order: u64 = 0,
+    back_by: [i32; 4] = [0; 4],
+    down: i64 = 0,
+    offset: i32 = 0,
+    book: u32 = 0,
+    low_bits: u32 = 24,
+    /// The last samples and differences, the newest last.
+    past: [i32; 8] = [0; 8],
+    rest: [i32; 8] = [0; 8],
+}
+
+/// How two or more channels were mixed, which is undone here.
+@derive(Copy)
+priv struct Mix {
+    into: u64 = 0,
+    /// Whether each sample has its last bit written by itself.
+    spare: bool = false,
+    by: [i32; 10] = [0; 10],
+    noise: i64 = 0,
+}
+
+/// One of a packet's parts.
+priv struct Part {
+    /// Whether there was a start yet.
+    started: bool = false,
+    /// Whether noise comes out of a table instead of as two more channels.
+    table: bool = false,
+    /// The channels it has, which can be none, and the last one that comes out when mixes are undone.
+    from: u64 = 0,
+    to: u64 = 0,
+    top: u64 = 0,
+    noise_up: i32 = 0,
+    seed: u32 = 0,
+    checked: bool = false,
+    /// For each loudspeaker, its channel.
+    places: [u8; 8] = [0; 8],
+    /// What can change from block to block, a bit each.
+    can: u32 = 0xff,
+    mixes: [Mix; 8] = [Mix {}; 8],
+    mix_count: u64 = 0,
+    block: u64 = 8,
+    at: u64 = 0,
+    up: [i32; 8] = [0; 8],
+    steps: [u32; 8] = [0; 8],
+    channels: [Channel; 8] = [Channel {}; 8],
+}
+
+pub struct Decoder {
+    pub info: bloodamp.pcm.Info,
+    /// Packets that were damaged.
+    pub bad: u64 = 0,
+    priv head: Head,
+    priv parts: Vec<Part> = [],
+    /// Each channel's samples, and the last bits for each mix.
+    priv sound: Vec<i32> = std.Vec.filled(1600, 0i32),
+    priv spare: Vec<u8> = std.Vec.filled(1280, 0u8),
+    priv noise: Vec<i32> = std.Vec.filled(256, 0i32),
+    /// A part of a packet with some zeros after it, and where in it we are, in bits.
+    priv data: Vec<u8> = [],
+    priv at: u64 = 0,
+}
+
+pub struct Broken {}
+
+/// The checksum of the first `n` bytes with this polynomial, eight or sixteen bits of it.
+@overflow(wrap)
+priv fn sum_of(d: [u8], bits: u32, by: u32, start: u32) -> u32 {
+    let x: u32 = start
+    let top: u32 = 1u32 << (bits - 1)
+    for b in d { x ^= b.to_u32() << (bits - 8); for _ in 0..8u64 { x = if x & top != 0 { (x << 1) ^ by } else { x << 1 } } }
+    x & ((top << 1) - 1)
+}
+
+priv fn rate_of(x: u64) -> u32 { if x & 7 > 2 { 0 } else { (if x & 8 == 0 { 48000u32 } else { 44100 }) << (x & 7).to_u32() } }
+
+/// The loudspeakers of MLP, which has a number for each way to arrange them: a 1 for each of left and right, the middle,
+/// the low one, two behind, and one behind.
+priv const OLD: [u32; 21] = [2, 1, 17, 9, 5, 21, 13, 3, 19, 11, 7, 23, 15, 19, 11, 7, 23, 15, 13, 11, 15]
+
+/// Reads the part of a packet that only some have, at byte 4.
+priv fn head(p: [u8]) -> Option<Head> {
+    if p.len() < 32 { return .None }
+    let word: u32 = std.bytes.load_u32_be(p, 4)
+    if word != 0xf872_6fba && word != 0xf872_6fbb { return .None }
+    let h: Head = Head { size: 28, old: word & 1 == 1 }
+    if !h.old && p[29] & 1 == 1 { h.size += 2 + (p[30] >> 4).to_u64() * 2 }
+    if p.len() < 4 + h.size { return .None }
+    let d: [u8] = p[4..4 + h.size]
+    let end: u64 = h.size - 4
+    let sum: u32 = sum_of(d[..end], 16, 0x2d, 0) ^ std.bytes.load_u16_be(d, end).to_u32()
+    if sum != std.bytes.load_u16_be(d, end + 2).to_u32() { return .None }
+    let at: u64 = 32
+    let pace: u64 = 0
+    if h.old {
+        let bits: u64 = bloodamp.bits.read(d, mut at, 4)
+        h.bits = if bits == 0 { 16 } else if bits == 1 { 20 } else { 24 }
+        at += 4
+        pace = bloodamp.bits.read(d, mut at, 4)
+        at += 15
+        let mode: u64 = bloodamp.bits.read(d, mut at, 5)
+        if mode > 20 { return .None }
+        let list: u32 = OLD[mode]
+        let all: [(u32, u8); 7] = [(1, LEFT), (1, RIGHT), (2, MIDDLE), (4, LOW), (8, LEFT_BACK), (8, RIGHT_BACK), (16, BEHIND)]
+        for (bit, s) in all { if list & bit != 0 { h.speakers[h.channels] = s; h.channels += 1 } }
+    } else {
+        pace = bloodamp.bits.read(d, mut at, 4)
+        at += 8
+        let few: u64 = bloodamp.bits.read(d, mut at, 5)
+        at += 2
+        let many: u64 = bloodamp.bits.read(d, mut at, 13)
+        h.parts = bloodamp.bits.peek(d, 128) >> 60
+        let list: u64 = if h.parts > 2 && many != 0 { many } else { few }
+        let s: u8 = 0
+        for i in 0..13u64 {
+            for _ in 0..PAIRS[i].to_u64() {
+                if list >> i & 1 == 1 { if h.channels == 8 { return .None }; h.speakers[h.channels] = s; h.channels += 1 }
+                s += 1
+            }
+        }
+    }
+    h.rate = rate_of(pace)
+    h.count = 40u64 << (pace & 7)
+    h.parts = bloodamp.bits.peek(d, 128) >> 60
+    if h.rate == 0 || h.parts == 0 || h.parts > 4 || h.channels == 0 { return .None }
+    .Some(h)
+}
+
+/// How long a packet says it is, in bytes.
+priv fn size_of(p: [u8]) -> u64 { if p.len() < 4 { 0 } else { (std.bytes.load_u16_be(p, 0).to_u64() & 0xfff) * 2 } }
+
+/// Whether it's a packet that sound can start with.
+pub fn is_truehd(p: [u8]) -> bool { head(p).is_some() && size_of(p) >= 32 && size_of(p) <= p.len() }
+
+pub fn decoder(p: [u8]) -> Decoder fails { bloodamp.pcm.Error } {
+    let .Some(h) = head(p) else { fail bloodamp.pcm.Error { why: "its sound is damaged" } }
+    let low: u64 = 0
+    for s in h.speakers[..h.channels] { if s == LOW { low += 1 } }
+    let full: u64 = h.channels - low
+    // One or two in front, five and a low one, or more. Anything else has some that stay silent.
+    let channels: u32 = if full == 1 { 1 } else if full == 2 { 2 } else if full <= 5 { 6 } else if full == 6 { 7 } else { 8 }
+    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: if h.old { "MLP" } else { "TrueHD" }, format: bloodamp.pcm.Format { rate: h.rate, channels }, bits: h.bits }
+    let _ = bloodamp.pcm.check(info.format)?
+    let d: Decoder = Decoder { info, head: h }
+    for _ in 0..3u64 { d.parts.push(Part {}) }
+    d
+}
+
+/// After a jump, everything waits for a new start.
+pub fn Decoder.cut(mut d: Decoder) { for p in mut d.parts { p.started = false } }
+
+@inline(always) @overflow(wrap)
+priv fn Decoder.take(mut d: Decoder, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let i: u64 = d.at >> 3
+    if i + 8 > d.data.len() { return 0 }
+    let x: u64 = std.bytes.load_u64_be(d.data, i) << (d.at & 7)
+    d.at += n.to_u64()
+    (x >> (64 - n.to_u64())).to_u32()
+}
+
+/// A signed number of 1 to 16 bits.
+@inline(always) @overflow(wrap)
+priv fn Decoder.signed(mut d: Decoder, n: u32) -> i32 { (d.take(n) << (32 - n)).to_i32() >> (32 - n).to_i32() }
+
+@inline(always)
+priv fn Decoder.flag(mut d: Decoder) -> bool { d.take(1) == 1 }
+
+/// Decodes a packet and adds its sound to `out`. Answers how many samples of each channel that is.
+pub fn Decoder.feed(mut d: Decoder, p: [u8], mut out: Vec<f32>) -> u64 {
+    let made: u64 = 0
+    loop (at: u64 = 0) {
+        let size: u64 = size_of(p[at..])
+        let good: bool = size >= 4 && at + size <= p.len()
+        // Anything after the first one that isn't one is only filling.
+        if !good && at > 0 { break }
+        let waits: bool = !d.parts[d.last()].started
+        if good { try { d.packet(p[at..at + size])? } catch { Broken {} => { good = false; d.cut() } } }
+        if good { d.give(mut out) }
+        else {
+            // Better a gap than a bang. After a jump there's nothing until the next start.
+            if !waits { d.bad += 1 }
+            for _ in 0..d.head.count * d.info.format.channels.to_u64() { out.push(0.0) }
+            made += d.head.count
+            if size < 4 || at + size > p.len() { break }
+            continue(at + size)
+        }
+        made += d.parts[d.last()].at
+        continue(at + size)
+    }
+    made
+}
+
+/// The last part that's needed.
+priv fn Decoder.last(d: Decoder) -> u64 { std.num.min(d.head.parts, 3) - 1 }
+
+/// Reads a packet's parts.
+@overflow(wrap)
+priv fn Decoder.packet(mut d: Decoder, p: [u8]) fails { Broken } {
+    let from: u64 = 4
+    let anew: bool = false
+    if head(p) is .Some(h) {
+        // Sound at another rate would play at the wrong pitch.
+        if h.rate != d.info.format.rate { fail Broken {} }
+        d.head = h
+        anew = true
+        from += h.size
+    }
+    // The first four bits, together with a list of how long each part is, make all bits even.
+    let ends: [u64; 4] = [0; 4]
+    let sums: [bool; 4] = [false; 4]
+    let at: u64 = from * 8
+    for i in 0..d.head.parts {
+        let long: bool = bloodamp.bits.read(p, mut at, 1) == 1
+        let on: bool = bloodamp.bits.read(p, mut at, 1) == 1
+        sums[i] = bloodamp.bits.read(p, mut at, 1) == 1
+        at += 1
+        ends[i] = bloodamp.bits.read(p, mut at, 12) * 2
+        if long { if d.head.old { fail Broken {} }; at += 16 }
+        if on == anew { fail Broken {} }
+    }
+    let start: u64 = at / 8
+    if start > p.len() { fail Broken {} }
+    let all: u8 = 0
+    for b in p[..4] { all ^= b }
+    for b in p[from..start] { all ^= b }
+    if (all >> 4 ^ all) & 15 != 15 { fail Broken {} }
+    let before: u64 = 0
+    for i in 0..d.last() + 1 {
+        if ends[i] < before || start + ends[i] > p.len() { fail Broken {} }
+        d.part(i, p[start + before..start + ends[i]], sums[i])?
+        before = ends[i]
+    }
+}
+
+/// Reads a part: its blocks, and what may be after them.
+@overflow(wrap)
+priv fn Decoder.part(mut d: Decoder, n: u64, p: [u8], sum: bool) fails { Broken } {
+    let end: u64 = p.len()
+    if sum {
+        if end < 4 { fail Broken {} }
+        end -= 2
+        let all: u8 = 0
+        for b in p[..end] { all ^= b }
+        if p[end] ^ all != 0xa9 || p[end + 1].to_u32() != sum_of(p[..end - 1], 8, 0x63, 0x3c) ^ p[end - 1].to_u32() { fail Broken {} }
+    }
+    d.data.clear()
+    d.data.push_bytes(p[..end])
+    for _ in 0..16u64 { d.data.push(0) }
+    d.at = 0
+    d.parts[n].at = 0
+    loop {
+        if d.flag() {
+            if d.flag() { d.start(n)? }
+            if !d.parts[n].started { fail Broken {} }
+            d.settings(n)?
+        }
+        if !d.parts[n].started { fail Broken {} }
+        d.block(n)?
+        if d.at >= end * 8 { fail Broken {} }
+        if d.flag() { break }
+    }
+    d.at = (d.at + 15) / 16 * 16
+    if end * 8 >= d.at + 32 {
+        // The end of it all, which can be in the middle of a packet.
+        if d.take(16) != 0xd234 { fail Broken {} }
+        let less: u32 = d.take(16)
+        if !d.head.old && less & 0x2000 != 0 { d.parts[n].at -= std.num.min((less & 0x1fff).to_u64(), d.parts[n].at) }
+    }
+    if d.at != end * 8 { fail Broken {} }
+}
+
+/// Starts a part anew, without anything from before but the last samples.
+priv fn Decoder.start(mut d: Decoder, n: u64) fails { Broken } {
+    if d.take(13) != 0x31ea >> 1 { fail Broken {} }
+    let table: bool = d.flag()
+    if table && d.head.old { fail Broken {} }
+    d.at += 16
+    let (from, to, most) = (d.take(4).to_u64(), d.take(4).to_u64(), d.take(4).to_u64())
+    if to > (if d.head.old { 5 } else { 7 }) || most > to || from > to + 1 { fail Broken {} }
+    let q: Part = std.mem.replace(mut d.parts[n], Part {})
+    q.table = table
+    q.from = from
+    q.to = to
+    q.top = most
+    q.noise_up = d.take(4).to_i32()
+    q.seed = d.take(23)
+    d.at += 19
+    q.checked = d.flag()
+    d.at += 8 + 16
+    q.places = [0; 8]
+    for c in 0..most + 1 { let s: u64 = d.take(6).to_u64(); if s > most { fail Broken {} }; q.places[s] = c.to_u8() }
+    d.at += 8
+    q.can = 0xff
+    q.mix_count = 0
+    q.block = 8
+    q.up = [0; 8]
+    q.steps = [0; 8]
+    for c in from..to + 1 { q.channels[c] = Channel { past: q.channels[c].past, rest: q.channels[c].rest } }
+    q.started = true
+    d.parts[n] = q
+}
+
+/// Reads what changes with this block.
+@overflow(wrap)
+priv fn Decoder.settings(mut d: Decoder, n: u64) fails { Broken } {
+    if d.parts[n].can & 1 != 0 && d.flag() { d.parts[n].can = d.take(8) }
+    let can: u32 = d.parts[n].can
+    let (from, to, top) = (d.parts[n].from, d.parts[n].to, d.parts[n].top)
+    if can & 0x80 != 0 && d.flag() {
+        d.parts[n].block = d.take(9).to_u64()
+        if d.parts[n].block < 8 || d.parts[n].block > d.head.count { fail Broken {} }
+    }
+    if can & 0x40 != 0 && d.flag() {
+        d.parts[n].mix_count = d.take(4).to_u64()
+        if d.parts[n].mix_count > 8 { fail Broken {} }
+        for m in 0..d.parts[n].mix_count {
+            let x: Mix = Mix { into: d.take(4).to_u64() }
+            let bits: u32 = d.take(4)
+            x.spare = d.flag()
+            if x.into > top || bits > 14 { fail Broken {} }
+            for c in 0..top + if d.parts[n].table { 1 } else { 3 } { if d.flag() { x.by[c] = d.signed(bits + 2) << (14 - bits).to_i32() } }
+            if d.parts[n].table { x.noise = d.take(4).to_i64() }
+            d.parts[n].mixes[m] = x
+        }
+    }
+    if can & 0x20 != 0 && d.flag() { for c in 0..top + 1 { d.parts[n].up[c] = d.signed(4); if d.parts[n].up[c] < 0 { fail Broken {} } } }
+    if can & 0x10 != 0 && d.flag() { for c in 0..to + 1 { d.parts[n].steps[c] = d.take(4) } }
+    for c in from..to + 1 {
+        if d.flag() {
+            let x: Channel = d.parts[n].channels[c]
+            if can & 8 != 0 && d.flag() {
+                x.order = d.take(4).to_u64()
+                if x.order > 8 { fail Broken {} }
+                x.down = 0
+                if x.order > 0 {
+                    x.down = d.take(4).to_i64()
+                    let (bits, up) = (d.take(5), d.take(3))
+                    if bits == 0 || bits + up > 16 { fail Broken {} }
+                    for i in 0..x.order { x.by[i] = d.signed(bits) << up.to_i32() }
+                    if d.flag() { fail Broken {} }
+                }
+            }
+            if can & 4 != 0 && d.flag() {
+                x.back_order = d.take(4).to_u64()
+                if x.back_order > 4 { fail Broken {} }
+                if x.back_order > 0 {
+                    let down: i64 = d.take(4).to_i64()
+                    let (bits, up) = (d.take(5), d.take(3))
+                    if bits == 0 || bits + up > 16 || x.order > 0 && down != x.down { fail Broken {} }
+                    x.down = down
+                    for i in 0..x.back_order { x.back_by[i] = d.signed(bits) << up.to_i32() }
+                    if d.flag() {
+                        let (bits, up) = (d.take(4), d.take(4))
+                        for i in 0..x.back_order { x.rest[7 - i] = if bits > 0 { d.signed(bits) << up.to_i32() } else { 0 } }
+                    }
+                }
+            }
+            if x.order + x.back_order > 8 { fail Broken {} }
+            if can & 2 != 0 && d.flag() { x.offset = d.signed(15) }
+            x.book = d.take(2)
+            x.low_bits = d.take(5)
+            if x.low_bits > 24 { fail Broken {} }
+            d.parts[n].channels[c] = x
+        }
+        if d.parts[n].channels[c].low_bits < d.parts[n].steps[c] { fail Broken {} }
+    }
+}
+
+/// The next number of a book. Each has a few short codes for small numbers, and long ones that go down or up from there.
+@inline(always) @overflow(wrap)
+priv fn Decoder.code(mut d: Decoder, book: u32) -> i32 fails { Broken } {
+    let i: u64 = d.at >> 3
+    if i + 4 > d.data.len() { fail Broken {} }
+    let x: u32 = std.bytes.load_u32_be(d.data, i) << (d.at & 7).to_u32()
+    if x >> 31 == 1 {
+        let bits: u32 = 3 - book
+        d.at += bits.to_u64() + 1
+        return 7 + (x << 1 >> 1 >> (31 - bits)).to_i32()
+    }
+    let up: bool = x >> 30 == 1
+    let zeros: u32 = (x << 2).leading_zeros()
+    if up {
+        if zeros > 6 { fail Broken {} }
+        d.at += zeros.to_u64() + 3
+        return 7 + (1i32 << (3 - book).to_i32()) + zeros.to_i32()
+    }
+    if zeros > 6 { fail Broken {} }
+    d.at += zeros.to_u64() + 3
+    6 - zeros.to_i32()
+}
+
+/// Reads a block of samples and undoes its channels' filters.
+@overflow(wrap)
+priv fn Decoder.block(mut d: Decoder, n: u64) fails { Broken } {
+    let (from, to, at, size) = (d.parts[n].from, d.parts[n].to, d.parts[n].at, d.parts[n].block)
+    let until: u64 = 0
+    if d.parts[n].checked { let here: u64 = d.at; until = here + d.take(16).to_u64() }
+    if at + size > d.head.count { fail Broken {} }
+    let mixes: u64 = d.parts[n].mix_count
+    let starts: [i32; 8] = [0; 8]
+    let low: [u32; 8] = [0; 8]
+    for c in from..to + 1 {
+        let x: Channel = d.parts[n].channels[c]
+        low[c] = x.low_bits - d.parts[n].steps[c]
+        // The numbers of a block are around this one.
+        let half: i32 = low[c].to_i32() + if x.book > 0 { 2 - x.book.to_i32() } else { -1 }
+        starts[c] = x.offset - if x.book > 0 { 7i32 << low[c].to_i32() } else { 0 } - if half >= 0 { 1i32 << half } else { 0 }
+    }
+    let spares: bool = false
+    for m in 0..mixes { spares = spares || d.parts[n].mixes[m].spare }
+    for i in at..at + size {
+        for m in 0..8u64 { d.spare[m * MOST + i] = 0 }
+        if spares { for m in 0..mixes { if d.parts[n].mixes[m].spare { d.spare[m * MOST + i] = d.take(1).to_u8() } } }
+        for c in from..to + 1 {
+            let book: u32 = d.parts[n].channels[c].book
+            let x: i32 = if book > 0 { d.code(book)? } else { 0 }
+            if low[c] > 0 { x = (x << low[c].to_i32()) + d.take(low[c]).to_i32() }
+            d.sound[c * MOST + i] = (x + starts[c]) << d.parts[n].steps[c].to_i32()
+        }
+    }
+    for c in from..to + 1 {
+        let x: Channel = d.parts[n].channels[c]
+        let mask: i32 = -1i32 << d.parts[n].steps[c].to_i32()
+        let o: u64 = c * MOST + at
+        let past: [i32; 168] = [0; 168]
+        let rest: [i32; 168] = [0; 168]
+        for i in 0..8u64 { past[i] = x.past[i]; rest[i] = x.rest[i] }
+        for i in 0..size {
+            let sum: i64 = 0
+            for k in 0..x.order { sum += past[7 + i - k].to_i64() * x.by[k].to_i64() }
+            for k in 0..x.back_order { sum += rest[7 + i - k].to_i64() * x.back_by[k].to_i64() }
+            let guess: i32 = (sum >> x.down).to_i32()
+            let v: i32 = (guess + d.sound[o + i]) & mask
+            past[8 + i] = v
+            rest[8 + i] = v - guess
+            d.sound[o + i] = v
+        }
+        for i in 0..8u64 { d.parts[n].channels[c].past[i] = past[size + i]; d.parts[n].channels[c].rest[i] = rest[size + i] }
+    }
+    d.parts[n].at = at + size
+    if d.parts[n].checked { if d.at != until { fail Broken {} }; d.at += 8 }
+}
+
+/// Undoes the mixes of the last part, and adds the sound to `out` in the order players want.
+@overflow(wrap)
+priv fn Decoder.give(mut d: Decoder, mut out: Vec<f32>) {
+    let n: u64 = d.last()
+    let (count, all) = (d.parts[n].at, d.parts[n].top + 1)
+    let sources: u64 = all
+    let seed: u32 = d.parts[n].seed
+    if d.parts[n].table {
+        for i in 0..d.head.count * 8 / 5 { let x: u32 = seed >> 15 & 0xff; d.noise[i] = NOISE[x.to_u64()].to_i32(); seed = (seed << 8) ^ x ^ (x << 5) }
+    } else {
+        sources += 2
+        for i in 0..count {
+            let x: u32 = seed >> 7 & 0xffff
+            d.sound[all * MOST + i] = (seed >> 15).to_i8().to_i32() << d.parts[n].noise_up
+            d.sound[(all + 1) * MOST + i] = x.to_i8().to_i32() << d.parts[n].noise_up
+            seed = (seed << 16) ^ x ^ (x << 5)
+        }
+    }
+    d.parts[n].seed = seed
+    for m in 0..d.parts[n].mix_count {
+        let x: Mix = d.parts[n].mixes[m]
+        let mask: i32 = -1i32 << d.parts[n].steps[x.into].to_i32()
+        let skip: u64 = d.parts[n].mix_count - m
+        for i in 0..count {
+            let sum: i64 = 0
+            for c in 0..sources { sum += d.sound[c * MOST + i].to_i64() * x.by[c].to_i64() }
+            if x.noise > 0 { sum += d.noise[(skip + i * (2 * skip + 1)) % (d.head.count * 8 / 5)].to_i64() << (x.noise + 7) }
+            d.sound[x.into * MOST + i] = ((sum >> 14).to_i32() & mask) + d.spare[m * MOST + i].to_i32()
+        }
+    }
+    let channels: u64 = d.info.format.channels.to_u64()
+    let there: [u8; 24] = [255; 24]
+    for i in 0..std.num.min(all, d.head.channels) { there[d.head.speakers[i].to_u64()] = d.parts[n].places[i] }
+    // Anything out of the ordinary takes the place at the back.
+    let rear: u64 = LEFT_REAR.to_u64()
+    if there[rear] == 255 { for s in [16u64, 8, 6, 14] { if there[s] != 255 { rear = s; break } } }
+    let side: u64 = LEFT_BACK.to_u64()
+    let behind: u64 = BEHIND.to_u64()
+    let to: [u64; 8] = match channels {
+        1 => [if there[2] != 255 { 2 } else { 0 }, 0, 0, 0, 0, 0, 0, 0], 7 => [0, 1, 2, 3, behind, side, side + 1, 0], 8 => [0, 1, 2, 3, rear, rear + 1, side, side + 1],
+        _ => [0, 1, 2, 3, side, side + 1, 0, 0],
+    }
+    let start: u64 = out.len()
+    for _ in 0..count * channels { out.push(0.0) }
+    for k in 0..channels {
+        let (s, by) = (to[k], 1.1920929e-7f32)
+        // One in the middle goes to both sides where it has no place of its own.
+        if there[s] == 255 && channels == 2 { s = 2; by *= 0.70710677 }
+        if there[s] == 255 && k >= 4 && channels != 7 { s = behind; by *= 0.70710677 }
+        if there[s] == 255 { continue }
+        let c: u64 = there[s].to_u64()
+        let up: i32 = 8 + d.parts[n].up[c]
+        for i in 0..count { out[start + i * channels + k] = ((d.sound[c * MOST + i] << up) >> 8).to_f32() * by }
+    }
+}
+
+/// The noise that some mixes have in them, as every decoder has it.
+priv const NOISE: [i8; 256] = [
+    30, 51, 22, 54, 3, 7, -4, 38, 14, 55, 46, 81, 22, 58, -3, 2,
+    52, 31, -7, 51, 15, 44, 74, 30, 85, -17, 10, 33, 18, 80, 28, 62,
+    10, 32, 23, 69, 72, 26, 35, 17, 73, 60, 8, 56, 2, 6, -2, -5,
+    51, 4, 11, 50, 66, 76, 21, 44, 33, 47, 1, 26, 64, 48, 57, 40,
+    38, 16, -10, -28, 92, 22, -18, 29, -10, 5, -13, 49, 19, 24, 70, 34,
+    61, 48, 30, 14, -6, 25, 58, 33, 42, 60, 67, 17, 54, 17, 22, 30,
+    67, 44, -9, 50, -11, 43, 40, 32, 59, 82, 13, 49, -14, 55, 60, 36,
+    48, 49, 31, 47, 15, 12, 4, 65, 1, 23, 29, 39, 45, -2, 84, 69,
+    0, 72, 37, 57, 27, 41, -15, -16, 35, 31, 14, 61, 24, 0, 27, 24,
+    16, 41, 55, 34, 53, 9, 56, 12, 25, 29, 53, 5, 20, -20, -8, 20,
+    13, 28, -3, 78, 38, 16, 11, 62, 46, 29, 21, 24, 46, 65, 43, -23,
+    89, 18, 74, 21, 38, -12, 19, 12, -19, 8, 15, 33, 4, 57, 9, -8,
+    36, 35, 26, 28, 7, 83, 63, 79, 75, 11, 3, 87, 37, 47, 34, 40,
+    39, 19, 20, 42, 27, 34, 39, 77, 13, 42, 59, 64, 45, -1, 32, 37,
+    45, -5, 53, -6, 7, 36, 50, 23, 6, 32, 9, -21, 18, 71, 27, 52,
+    -25, 31, 35, 42, -1, 68, 63, 52, 26, 43, 66, 37, 41, 25, 40, 70,
+]

@@ -29,6 +29,10 @@ pub struct Track {
     pub setup: Vec<u8> = [],
     /// Packed or locked in a way that isn't supported.
     pub packed: bool = false,
+    /// What every packet starts with, when the file leaves it out to be smaller.
+    pub same: Vec<u8> = [],
+    /// How much sound to leave out at the start, in billionths of a second. The packets' times count it too.
+    pub delay: u64 = 0,
     pub w: u64 = 0,
     pub h: u64 = 0,
     /// What to cut off: left, top, right and bottom.
@@ -294,7 +298,8 @@ priv fn track(d: [u8]) -> Track {
             0x83 => t.kind = whole(d, p),
             0x86 => t.codec = text(d, p),
             0x63a2 => t.setup = e.to_vec(),
-            0x6d80 => t.packed = true,
+            0x6d80 => match same(e) { .Some(x) => t.same = x, .None => t.packed = true },
+            0x56aa => t.delay = std.num.min(whole(d, p), 1_000_000_000),
             0xe0 => loop (at: u64 = 0) {
                 let .Some(q) = child(e, mut at) else { break }
                 let n: u64 = whole(e, q)
@@ -329,6 +334,32 @@ priv fn track(d: [u8]) -> Track {
         continue(at)
     }
     t
+}
+
+/// What to put back at the start of every packet, if that's all that was done to them.
+priv fn same(d: [u8]) -> Option<Vec<u8>> {
+    let what: Vec<u8> = []
+    let at: u64 = 0
+    let .Some(p) = child(d, mut at) else { return .None }
+    // Two things done, one after the other, would need undoing in order.
+    if p.id != 0x6240 || child(d, mut at).is_some() { return .None }
+    let e: [u8] = d[p.from..p.to]
+    let how: u64 = 0
+    loop (at: u64 = 0) {
+        let .Some(q) = child(e, mut at) else { break }
+        // Only for packets, and only packed rather than locked.
+        if q.id == 0x5032 && whole(e, q) != 1 || q.id == 0x5033 && whole(e, q) != 0 { return .None }
+        if q.id == 0x5034 {
+            let c: [u8] = e[q.from..q.to]
+            loop (at: u64 = 0) {
+                let .Some(k) = child(c, mut at) else { break }
+                if k.id == 0x4254 { how = whole(c, k) } else if k.id == 0x4255 { what = c[k.from..k.to].to_vec() }
+                continue(at)
+            }
+        }
+        continue(at)
+    }
+    if how == 3 { .Some(what) } else { .None }
 }
 
 /// The first cluster from `at` on that starts before `to`.

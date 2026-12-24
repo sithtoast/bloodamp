@@ -140,6 +140,13 @@ test "a picture keeps its shape in any window" {
     assert bloodamp.paint.fit(f, bloodamp.paint.Box { x: 10, w: 2048, h: 288 }) == bloodamp.paint.Box { x: 10 + 768, w: 512, h: 288 }
 }
 
+test "a shape that's only a ratio still gives a film its size" {
+    for (w, h, show_w, show_h, wide, high) in [(1280u64, 720u64, 16u64, 9u64, 1280.0f32, 720.0f32), (1280, 544, 40, 17, 1280.0, 544.0), (720, 576, 16, 9, 1024.0, 576.0), (720, 480, 4, 3, 720.0, 540.0), (720, 576, 1024, 576, 1024.0, 576.0)] {
+        let s: bloodamp.film.Shape = bloodamp.film.shape(bloodamp.webm.Track { codec: "V_VP8", w, h, show_w, show_h }) ?? bloodamp.film.Shape {}
+        assert s.wide == wide && s.high == high
+    }
+}
+
 test "white, black and red look like it at any size" {
     provide { std.tasks.PoolTasks } {
         let a: bloodamp.paint.Painter = bloodamp.paint.painter()

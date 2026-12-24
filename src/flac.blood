@@ -305,7 +305,7 @@ priv fn residual(d: [u8], mut bit: u64, order: u64, mut out: [i32]) -> bool {
 
 /// Reads Rice codes with parameter `k`: a count of zeros, a one, then `k` more bits.
 @overflow(wrap)
-priv fn rice(d: [u8], mut bit: u64, k: u64, mut out: [i32]) -> bool {
+pub fn rice(d: [u8], mut bit: u64, k: u64, mut out: [i32]) -> bool {
     let at: u64 = bit
     let low: u64 = 63 - k
     for i in 0..out.len() {
@@ -381,4 +381,18 @@ pub fn Decoder.seek(mut f: Decoder, d: [u8], frame: u64) {
     f.at = low
     f.from = frame
     f.pos = frame
+}
+
+/// Decodes one frame that came by itself, as in a film, and adds its sound to `out`. Answers how much that is.
+pub fn Decoder.feed(mut f: Decoder, p: [u8], mut out: Vec<f32>) -> u64 {
+    let h: Head = head(f, p, 0) ?? Head { pos: 0, block: 0, rate: 0, channels: 0, side: 0, bits: 0, len: 0 }
+    if h.block > 0 && f.frame(p, h, 0) > 0 {
+        f.give(h, 0, mut out)
+        return h.block
+    }
+    f.bad += 1
+    // Better a gap than a bang.
+    let n: u64 = if h.block > 0 { h.block } else { f.block }
+    for _ in 0..n * f.info.format.channels.to_u64() { out.push(0.0) }
+    n
 }

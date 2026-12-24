@@ -175,3 +175,46 @@ pub fn Decoder.seek(mut m: Decoder, d: [u8], frame: u64) {
     }
     m.state.reset()
 }
+
+/// MP3 that comes a frame at a time, as in a film.
+pub struct Packets {
+    pub info: bloodamp.pcm.Info,
+    priv first: Header,
+    priv state: State = State {},
+    priv block: Vec<f32> = [],
+    /// Whether what frames borrow from those before is all there.
+    priv full: bool = false,
+    pub bad: u64 = 0,
+}
+
+pub fn is_frame(p: [u8]) -> bool { header(p, 0).is_some() }
+
+pub fn packets(p: [u8]) -> Packets fails { bloodamp.pcm.Error } {
+    let .Some(first) = header(p, 0) else { fail bloodamp.pcm.Error { why: "its sound is damaged" } }
+    let format: bloodamp.pcm.Format = bloodamp.pcm.check(bloodamp.pcm.Format { rate: first.rate(), channels: first.channels().to_u32() })?
+    Packets { info: bloodamp.pcm.Info { kind: "MP3", format }, first }
+}
+
+/// Decodes a frame and adds its sound to `out`. Answers how much that is.
+pub fn Packets.feed(mut m: Packets, p: [u8], mut out: Vec<f32>) -> u64 {
+    let channels: u64 = m.info.format.channels.to_u64()
+    let samples: u64 = m.first.samples()
+    let h: Header = header(p, 0) ?? m.first
+    let n: u64 = h.channels()
+    if m.block.len() < samples * 2 { m.block = std.Vec.filled(samples * 2, 0.0f32) }
+    let size: u64 = if h.free() { p.len() } else { std.num.min(h.size(0), p.len()) }
+    let good: bool = is_frame(p) && m.first.fits(h) && size > 40 && m.state.decode(h, p[..size], mut m.block[0..samples * n])
+    if good { m.full = true } else {
+        std.slice.fill(mut m.block, 0.0f32)
+        // The first ones after a jump may well lack something.
+        if m.full { m.bad += 1 }
+    }
+    for i in 0..samples {
+        if n == channels { for c in 0..n { out.push(limit(m.block[i * n + c])) } }
+        else if n == 1 { out.push(limit(m.block[i])); out.push(limit(m.block[i])) }
+        else { out.push(limit((m.block[i * 2] + m.block[i * 2 + 1]) * 0.5)) }
+    }
+    samples
+}
+
+pub fn Packets.cut(mut m: Packets) { m.state.reset(); m.full = false }

@@ -1,0 +1,513 @@
+/// What E-AC-3, or Dolby Digital Plus, adds to AC-3.
+///
+/// It's annex E of ETSI TS 102 366. A frame says most things once instead of in every block. Steady sounds can have
+/// the six blocks of a frame turned once more, across the blocks, and high frequencies can be made from lower ones.
+/// More than 5.1 channels come as further frames that go with the first one.
+namespace bloodamp.ac3
+
+/// What a frame says once for all its blocks.
+pub struct Plan {
+    /// For each block: whether it says who shares, whether anyone does, and how the sizes of each part are written.
+    told: [bool; 6] = [false; 6],
+    sharing: [bool; 6] = [false; 6],
+    how: [[u32; 7]; 6] = [[0; 7]; 6],
+    /// Which things the blocks say something about at all.
+    splits: bool = false,
+    hisses: bool = false,
+    curves: bool = false,
+    gains: bool = false,
+    changes: bool = false,
+    filling: bool = false,
+    /// How often blocks say how far the mask is moved, and what the frame says if they don't.
+    moves: u32 = 0,
+    coarse: i32 = 0,
+    fine: i32 = 0,
+    /// Which channels had no loudness yet for what they share or copy, and whether the shared part had no leak.
+    fresh: [bool; 5] = [true; 5],
+    fresh_copies: [bool; 5] = [true; 5],
+    fresh_leak: bool = true,
+    /// Which sub-bands belong to the one before, for the ways to share and for copies.
+    joined: [bool; 18] = JOINED,
+    joined_more: [bool; 22] = JOINED_MORE,
+    joined_copies: [bool; 17] = JOINED_COPIES,
+    /// Whether shared bands are the simpler and finer ones.
+    finer: bool = false,
+    /// Copies: whether any channel has them, from which sub-band they're taken, where they start and end, and how many
+    /// sub-bands each band has.
+    copying: bool = false,
+    source: u64 = 0,
+    from: u64 = 0,
+    to: u64 = 0,
+    bands: u64 = 0,
+    wide: [u64; 17] = [0; 17],
+}
+
+/// Some bits of `d`, from bit `at` on, or zeros past the end.
+priv fn bits(d: [u8], at: u64, n: u64) -> u32 {
+    let x: u32 = 0
+    for i in at..at + n { x = x << 1 | (if i / 8 < d.len() { d[i / 8] >> (7 - i % 8).to_u8() & 1 } else { 0u8 }).to_u32() }
+    x
+}
+
+/// What an E-AC-3 frame says at its start.
+pub fn head_plus(d: [u8]) -> Option<Head> {
+    let kind: u32 = bits(d, 16, 2)
+    let pace: u64 = bits(d, 32, 2).to_u64()
+    if kind == 3 || pace == 3 { return .None }
+    let mode: u64 = bits(d, 36, 3).to_u64()
+    let h: Head = Head {
+        size: (bits(d, 21, 11).to_u64() + 1) * 2, rate: [48000u32, 44100, 32000][pace], pace, mode, count: COUNTS[mode], low: bits(d, 39, 1) == 1,
+        middle: 0.70710677, behind: 0.70710677, plus: true, blocks: [1u64, 2, 3, 6][bits(d, 34, 2).to_u64()], kind, id: bits(d, 18, 3),
+    }
+    if h.size < 16 { return .None }
+    if kind == 1 {
+        let at: u64 = 45
+        for _ in 0..(if mode == 0 { 2u64 } else { 1u64 }) { at += 6; if bits(d, at - 1, 1) == 1 { at += 8 } }
+        if bits(d, at, 1) == 1 { h.map = bits(d, at + 1, 16) }
+    }
+    .Some(h)
+}
+
+/// Goes past what a frame says about mixing it with others. Only how loud the middle and the back are in front matters.
+priv fn Decoder.mixing(mut d: Decoder, h: Head) -> Head {
+    let h: Head = h
+    let levels: [f32; 8] = [1.4142135, 1.1892071, 1.0, 0.8408964, 0.70710677, 0.59460354, 0.5, 0.0]
+    if h.mode > 2 { d.at += 2 }
+    if h.mode & 1 == 1 && h.mode > 2 { d.at += 3; h.middle = levels[d.take(3).to_u64()] }
+    if h.mode & 4 != 0 { d.at += 3; h.behind = levels[std.num.max(d.take(3), 3).to_u64()] }
+    if h.low && d.flag() { d.at += 5 }
+    if h.kind != 0 { return h }
+    for _ in 0..(if h.mode == 0 { 3u64 } else { 2u64 }) { if d.flag() { d.at += 6 } }
+    match d.take(2) {
+        1 => d.at += 5,
+        2 => d.at += 12,
+        3 => { let long: u64 = d.take(5).to_u64(); d.at += long * 8 + 11 },
+        _ => {},
+    }
+    if h.mode < 2 { for _ in 0..(if h.mode == 0 { 2u64 } else { 1u64 }) { if d.flag() { d.at += 14 } } }
+    if d.flag() {
+        if h.blocks == 1 { d.at += 5 } else { for _ in 0..h.blocks { if d.flag() { d.at += 5 } } }
+    }
+    h
+}
+
+/// Reads what an E-AC-3 frame says before its first block.
+pub fn Decoder.start_plus(mut d: Decoder, h: Head) -> Head fails { Broken } {
+    let h: Head = h
+    let two: u64 = if h.mode == 0 { 2 } else { 1 }
+    d.at = 45
+    for _ in 0..two { d.at += 5; if d.flag() { d.at += 8 } }
+    if h.kind == 1 && d.flag() { d.at += 16 }
+    if d.flag() { h = d.mixing(h) }
+    if d.flag() {
+        d.at += 5
+        if h.mode == 2 { d.at += 4 }
+        if h.mode >= 6 { d.at += 2 }
+        for _ in 0..two { if d.flag() { d.at += 8 } }
+        d.at += 1
+    }
+    if h.kind == 0 && h.blocks != 6 { d.at += 1 }
+    if h.kind == 2 && (h.blocks == 6 || d.flag()) { d.at += 6 }
+    if d.flag() { let more: u64 = d.take(6).to_u64(); d.at += (more + 1) * 8 }
+
+    let p: Plan = Plan {}
+    let each: bool = h.blocks != 6 || d.flag()
+    let deep: bool = h.blocks == 6 && d.flag()
+    p.moves = d.take(2)
+    let mended: bool = d.flag()
+    p.splits = d.flag()
+    p.hisses = d.flag()
+    p.curves = d.flag()
+    p.gains = d.flag()
+    p.changes = d.flag()
+    p.filling = d.flag()
+    let seams: bool = d.flag()
+    let shared: u64 = 0
+    if h.mode > 1 {
+        for n in 0..h.blocks {
+            p.told[n] = n == 0 || d.flag()
+            p.sharing[n] = if p.told[n] { d.flag() } else { p.sharing[n - 1] }
+            if p.sharing[n] { shared += 1 }
+        }
+    }
+    if each {
+        for n in 0..h.blocks {
+            if p.sharing[n] { p.how[n][SHARED] = d.take(2) }
+            for c in 0..h.count { p.how[n][c] = d.take(2) }
+        }
+    } else {
+        if shared > 0 { let x: u64 = d.take(5).to_u64(); for n in 0..6u64 { p.how[n][SHARED] = PLANS[x][n] } }
+        for c in 0..h.count { let x: u64 = d.take(5).to_u64(); for n in 0..6u64 { p.how[n][c] = PLANS[x][n] } }
+    }
+    if h.low { for n in 0..h.blocks { p.how[n][LOW] = d.take(1) } }
+    // How an AC-3 encoder would write the sizes, for turning this into AC-3.
+    if h.kind == 0 && (h.blocks == 6 || d.flag()) { d.at += 5 * h.count }
+    if deep {
+        // Only parts that say their sizes once can have their blocks turned together.
+        for c in [SHARED, 0, 1, 2, 3, 4, LOW] {
+            if c < 5 && c >= h.count || c == LOW && !h.low || c == SHARED && shared != 6 { continue }
+            let times: u64 = 0
+            for n in 0..6u64 { if p.how[n][c] != 0 || c == SHARED && p.told[n] { times += 1 } }
+            if times == 1 { d.parts[c].deep = d.flag() }
+        }
+    }
+    if p.moves == 0 { p.coarse = d.take(6).to_i32(); p.fine = d.take(4).to_i32() }
+    // Sounds before a sudden one that could be painted over with earlier ones. That's left out.
+    if mended { for _ in 0..h.count { if d.flag() { d.at += 18 } } }
+    if seams { for c in 0..h.count { if d.flag() { d.parts[c].seam = d.take(5) + 1 } } }
+    if h.blocks != 1 && d.flag() {
+        let long: u64 = 0
+        while 1u64 << long < h.size / 2 { long += 1 }
+        d.at += (h.blocks - 1) * (4 + long)
+    }
+    if p.moves == 3 || d.at > d.end { fail Broken {} }
+    d.plan = p
+    h
+}
+
+/// Reads which channels have copies for their high frequencies, and how loud those are.
+priv fn Decoder.copies(mut d: Decoder, h: Head, first: bool) fails { Broken } {
+    if first || d.flag() {
+        d.plan.copying = d.flag()
+        for c in 0..h.count { d.parts[c].copies = d.plan.copying && (h.mode == 1 || d.flag()) }
+        if d.plan.copying {
+            d.plan.source = d.take(2).to_u64()
+            let from: u64 = d.take(3).to_u64()
+            let to: u64 = d.take(3).to_u64()
+            d.plan.from = if from < 6 { from + 2 } else { from * 2 - 3 }
+            d.plan.to = if to < 3 { to + 5 } else { to * 2 + 3 }
+            if d.plan.from >= d.plan.to || d.plan.source >= d.plan.from { fail Broken {} }
+            if d.flag() { for b in d.plan.from + 1..d.plan.to { d.plan.joined_copies[b] = d.flag() } }
+            d.plan.bands = 1
+            d.plan.wide[0] = 12
+            for b in d.plan.from + 1..d.plan.to {
+                if d.plan.joined_copies[b] { d.plan.wide[d.plan.bands - 1] += 12 } else { d.plan.wide[d.plan.bands] = 12; d.plan.bands += 1 }
+            }
+        }
+    }
+    for c in 0..h.count {
+        if !d.parts[c].copies { d.plan.fresh_copies[c] = true; continue }
+        if !d.plan.fresh_copies[c] && !d.flag() { continue }
+        d.plan.fresh_copies[c] = false
+        let blend: f32 = d.take(5).to_f32() / 32.0
+        let more: u32 = d.take(2) * 3
+        let at: u64 = 25 + 12 * d.plan.from
+        for b in 0..d.plan.bands {
+            let e: u32 = d.take(4)
+            let m: f32 = d.take(2).to_f32()
+            d.parts[c].copy_loud[b] = (if e == 15 { m / 4.0 } else { (m + 4.0) / 8.0 }) * 32.0 * d.scales[(e + more).to_u64()]
+            let wide: u64 = d.plan.wide[b]
+            d.parts[c].copy_noise[b] = std.num.clamp((at.to_f32() + wide.to_f32() * 0.5) / (25 + 12 * d.plan.to).to_f32() - blend, 0.0, 1.0)
+            at += wide
+        }
+    }
+}
+
+/// Reads which channels share frequencies, and which those are.
+priv fn Decoder.sharers(mut d: Decoder, h: Head) fails { Broken } {
+    d.plan.finer = d.sharing && d.flag()
+    for c in 0..h.count { d.parts[c].shares = d.sharing && (h.mode == 2 || d.flag()) }
+    d.flipping = false
+    if !d.sharing { d.plan.fresh = [true; 5]; d.plan.fresh_leak = true; return }
+    d.bands = 0
+    if d.plan.finer {
+        let x: u64 = d.take(4).to_u64()
+        let from: u64 = if x < 3 { x * 2 } else if x < 13 { x + 2 } else { x * 2 - 10 }
+        // Copies start where the shared ones end.
+        let to: u64 = if d.plan.copying { d.plan.from + 3 } else { d.take(4).to_u64() + 7 }
+        if from >= to { fail Broken {} }
+        if d.flag() { for b in std.num.max(9u64, from + 1)..to { d.plan.joined_more[b] = d.flag() } }
+        for b in from..to {
+            if b == from || !d.plan.joined_more[b] { d.bands += 1 }
+            for i in (FINER[b] - 13) / 6..(FINER[b + 1] - 13) / 6 { d.band_of[i] = d.bands - 1 }
+        }
+        d.parts[SHARED].from = FINER[from]
+        d.parts[SHARED].to = FINER[to]
+    } else {
+        d.flipping = h.mode == 2 && d.flag()
+        let from: u64 = d.take(4).to_u64()
+        let to: u64 = if d.plan.copying { d.plan.from - 1 } else { d.take(4).to_u64() + 3 }
+        if from >= to { fail Broken {} }
+        if d.flag() { for b in from + 1..to { d.plan.joined[b] = d.flag() } }
+        for b in from..to {
+            if b == from || !d.plan.joined[b] { d.bands += 1 }
+            d.band_of[4 + 2 * b] = d.bands - 1
+            d.band_of[5 + 2 * b] = d.bands - 1
+        }
+        d.parts[SHARED].from = 37 + 12 * from
+        d.parts[SHARED].to = 37 + 12 * to
+    }
+}
+
+/// Where the finer shared sub-bands start.
+priv const FINER: [u64; 23] = [13, 19, 25, 31, 37, 49, 61, 73, 85, 97, 109, 121, 133, 145, 157, 169, 181, 193, 205, 217, 229, 241, 253]
+
+/// Reads how loud the shared frequencies are in each channel.
+priv fn Decoder.shared_loudness(mut d: Decoder, h: Head) {
+    let told: bool = false
+    let leader: Option<u64> = .None
+    if d.plan.finer { d.at += 1 }
+    for c in 0..h.count {
+        if !d.parts[c].shares { d.plan.fresh[c] = true; continue }
+        let fresh: bool = d.plan.fresh[c]
+        d.plan.fresh[c] = false
+        let now: bool = fresh || d.flag()
+        if d.plan.finer {
+            // Room for things that no decoder needs to know.
+            let follows: bool = leader is .Some(_)
+            let more: bool = follows && (fresh || d.flag())
+            if leader is .None { leader = .Some(c) }
+            if now {
+                for b in 0..d.bands {
+                    let x: u64 = d.take(5).to_u64()
+                    d.parts[c].loud[b] = if x == 31 { 0.0 } else { FINER_LOUD[(x + 3) % 4] * d.scales[(x + 3) / 4] }
+                }
+            }
+            if more { d.at += 9 * (d.bands - 1) }
+            if follows { d.at += 1 }
+            continue
+        }
+        if !now { continue }
+        told = true
+        let more: u32 = d.take(2) * 3
+        for b in 0..d.bands {
+            let e: u32 = d.take(4)
+            let m: f32 = d.take(4).to_f32()
+            d.parts[c].loud[b] = (if e == 15 { m / 16.0 } else { (m + 16.0) / 32.0 }) * 8.0 * d.scales[(e + more).to_u64()]
+        }
+    }
+    if d.flipping && told { for b in 0..d.bands { d.flipped[b] = d.flag() } }
+    if !d.flipping { d.flipped = [false; 22] }
+}
+
+/// Steps of about 1.5 dB, which come again and again, each time half as loud. The first one is twice the last.
+priv const FINER_LOUD: [f32; 4] = [1.6875, 1.4375, 1.1875, 1.0]
+
+/// Reads block `n` of an E-AC-3 frame into the channels' frequencies.
+pub fn Decoder.block_plus(mut d: Decoder, h: Head, n: u64) fails { Broken } {
+    let first: bool = n == 0
+    for c in 0..h.count { d.parts[c].split = d.plan.splits && d.flag() }
+    for c in 0..h.count { d.parts[c].hiss = !d.plan.hisses || d.flag() }
+    for i in 0..(if h.mode == 0 { 2u64 } else { 1u64 }) { if d.flag() { d.volumes[i] = volume(d.take(8)) } }
+    if h.mode != 0 { d.volumes[1] = d.volumes[0] }
+    d.copies(h, first)?
+    let was_sharing: bool = d.sharing
+    d.sharing = d.plan.sharing[n]
+    if d.plan.told[n] { d.sharers(h)? }
+    if d.sharing { d.shared_loudness(h) }
+    if h.mode == 2 && (first || d.flag()) {
+        // As many bands as are below what's shared or copied.
+        let from: u64 = if d.sharing { d.parts[SHARED].from } else if d.plan.copying { 25 + 12 * d.plan.from } else { 253 }
+        let many: u64 = if from <= 13 { 0 } else if from <= 25 { 1 } else if from <= 37 { 2 } else if from <= 61 { 3 } else { 4 }
+        for i in 0..many { d.summed[i] = d.flag() }
+    }
+
+    // How small each frequency is.
+    let how: [u32; 7] = d.plan.how[n]
+    for c in 0..h.count {
+        let to: u64 = d.parts[c].to
+        if d.parts[c].shares { to = d.parts[SHARED].from }
+        else if d.parts[c].copies { to = 25 + 12 * d.plan.from }
+        else if how[c] != 0 {
+            let wide: u64 = d.take(6).to_u64()
+            if wide > 60 { fail Broken {} }
+            to = 37 + 3 * (wide + 12)
+        }
+        if how[c] == 0 && (first || to != d.parts[c].to) { fail Broken {} }
+        d.parts[c].to = to
+    }
+    let anew: [bool; 7] = [false; 7]
+    if d.sharing {
+        if how[SHARED] == 0 && (first || !was_sharing) { fail Broken {} }
+        if how[SHARED] != 0 { d.sizes(SHARED, how[SHARED])?; anew[SHARED] = true }
+    }
+    for c in 0..h.count { if how[c] != 0 { d.sizes(c, how[c])?; d.at += 2; anew[c] = true } }
+    if h.low {
+        if how[LOW] == 0 && first { fail Broken {} }
+        d.parts[LOW].to = 7
+        if how[LOW] != 0 { d.sizes(LOW, 1)?; anew[LOW] = true }
+    }
+    d.curve(h, first, mut anew)?
+    if d.plan.changes && d.flag() { d.corrections(h, mut anew)? }
+    d.masks(h, anew, n)
+    if d.plan.filling && d.flag() { let skip: u32 = d.take(9); d.at += skip.to_u64() * 8 }
+    if d.at > d.end { fail Broken {} }
+
+    d.left = [0; 3]
+    let shared: bool = false
+    for c in 0..h.count {
+        d.numbers(c, n)?
+        if d.parts[c].shares && !shared { d.numbers(SHARED, n)?; shared = true }
+    }
+    if h.low { d.numbers(LOW, n)? }
+    if d.at > d.end { fail Broken {} }
+    for c in 0..h.count { if d.parts[c].shares { d.share(c) } }
+    if h.mode == 2 { d.unsum() }
+    for c in 0..h.count { if d.parts[c].copies { d.raise(c) } }
+}
+
+/// Reads what the masking curve looks like. Marks in `anew` whose mask that changes.
+priv fn Decoder.curve(mut d: Decoder, h: Head, first: bool, mut anew: [bool; 7]) fails { Broken } {
+    let all: bool = first
+    if d.plan.curves && d.flag() {
+        d.slow = SLOW_FALLS[d.take(2).to_u64()]
+        d.fast = FAST_FALLS[d.take(2).to_u64()]
+        d.slow_gain = SLOW_GAINS[d.take(2).to_u64()]
+        d.knee = KNEES[d.take(2).to_u64()]
+        d.floor = FLOORS[d.take(3).to_u64()]
+        all = true
+    } else if first {
+        if d.plan.curves { fail Broken {} }
+        d.slow = SLOW_FALLS[2]
+        d.fast = FAST_FALLS[1]
+        d.slow_gain = SLOW_GAINS[1]
+        d.knee = KNEES[2]
+        d.floor = FLOORS[7]
+    }
+    let moves: u32 = d.plan.moves
+    if moves == 0 {
+        d.coarse = d.plan.coarse
+        for p in mut d.parts { p.fine = d.plan.fine }
+    } else if first || d.flag() {
+        d.coarse = d.take(6).to_i32()
+        if moves == 1 { let fine: i32 = d.take(4).to_i32(); for p in mut d.parts { p.fine = fine } }
+        else {
+            if d.sharing { d.parts[SHARED].fine = d.take(4).to_i32() }
+            for c in 0..h.count { d.parts[c].fine = d.take(4).to_i32() }
+            if h.low { d.parts[LOW].fine = d.take(4).to_i32() }
+        }
+        all = true
+    }
+    let told: bool = d.plan.gains && d.flag()
+    for c in [SHARED, 0, 1, 2, 3, 4, LOW] {
+        if c < 5 && c >= h.count || c == LOW && !h.low || c == SHARED && !d.sharing { continue }
+        let gain: i32 = (if told { d.take(3).to_i32() + 1 } else { 5 }) * 128
+        if gain != d.parts[c].gain { d.parts[c].gain = gain; anew[c] = true }
+    }
+    if h.kind == 0 && d.flag() { d.at += 10 }
+    if d.sharing && (d.plan.fresh_leak || d.flag()) {
+        d.plan.fresh_leak = false
+        d.leak_fast = (d.take(3).to_i32() << 8) + 768
+        d.leak_slow = (d.take(3).to_i32() << 8) + 768
+        anew[SHARED] = true
+    }
+    if all { anew = [true; 7] }
+}
+
+/// Reads the numbers of a part whose six blocks were turned together, and turns them back.
+@overflow(wrap)
+pub fn Decoder.numbers_deep(mut d: Decoder, mut p: Part, n: u64) {
+    if n == 0 { d.six(mut p) }
+    for i in p.from..p.to {
+        let x: f32 = if p.ways[i] != 0 { p.six[i * 6 + n] } else if p.hiss { d.hiss() } else { 0.0 }
+        p.lines[i] = x * d.scales[p.small[i].to_u64()]
+    }
+}
+
+@overflow(wrap)
+priv fn Decoder.six(mut d: Decoder, mut p: Part) {
+    p.six = std.Vec.filled(1536, 0.0f32)
+    // Some numbers can have been made louder, by 2 or 4, if they're small enough.
+    let gains: u32 = d.take(2)
+    let end: u8 = if gains < 2 { 12 } else { 17 }
+    let louder: [u32; 256] = [0; 256]
+    if gains > 0 {
+        let (left, x): (u32, u32) = (0, 0)
+        for i in p.from..p.to {
+            if p.ways[i] < 8 || p.ways[i] >= end { continue }
+            if gains < 3 { louder[i] = d.take(1) * gains; continue }
+            if left == 0 { x = std.num.min(d.take(5), 26); left = 3 }
+            left -= 1
+            louder[i] = [x % 3, x / 3 % 3, x / 9][left.to_u64()]
+        }
+    }
+    for i in p.from..p.to {
+        let way: u64 = p.ways[i].to_u64()
+        if way == 0 { continue }
+        let y: [f32; 6] = [0.0; 6]
+        if way < 8 {
+            let at: u64 = (SETS[way] + d.take(SET_BITS[way]).to_u64()) * 6
+            for k in 0..6u64 { y[k] = SIXES[at + k].to_f32() / 32768.0 }
+        } else {
+            let long: u32 = DEEP_BITS[way - 8]
+            let by: u32 = louder[i]
+            for k in 0..6u64 { y[k] = d.one_of_six(way - 8, long, by) }
+        }
+        // The six are what a cosine transform made of the blocks' numbers.
+        let (a, b): (f32, f32) = (y[2] * 1.2247449, y[4] * 0.70710677)
+        let evens: [f32; 3] = [y[0] + a + b, y[0] - y[4] * 1.4142135, y[0] - a + b]
+        let odds: [f32; 3] = [
+            y[1] * 1.3660254 + y[3] + y[5] * 0.36602542,
+            y[1] - y[3] - y[5],
+            y[1] * 0.36602542 - y[3] + y[5] * 1.3660254,
+        ]
+        for k in 0..3u64 { p.six[i * 6 + k] = evens[k] + odds[k]; p.six[i * 6 + 5 - k] = evens[k] - odds[k] }
+    }
+}
+
+/// One of six numbers of `long` bits. If it was made louder, it has fewer, unless they say that it's a large one.
+@inline(always) @overflow(wrap)
+priv fn Decoder.one_of_six(mut d: Decoder, way: u64, long: u32, by: u32) -> f32 {
+    let x: i32 = d.signed(long - by)
+    if by == 0 { return x.to_f32() * 2.0 / ((1u32 << long) - 1).to_f32() }
+    if x != -(1u32 << (long - by - 1)).to_i32() { return x.to_f32() / (1u32 << (long - 1)).to_f32() }
+    let long: u32 = long - 2 + by
+    let y: f32 = d.signed(long).to_f32() / (1u32 << (long - 1)).to_f32()
+    let (which, k): (u64, f32) = (by.to_u64() - 1, 32768.0)
+    y + y * BIG_SCALES[way][which].to_f32() / k + (if y >= 0.0 { if by == 1 { 0.5 } else { 0.25 } } else { BIG_SHIFTS[way][which].to_f32() / k })
+}
+
+/// The next `n` bits as a number that can be below zero.
+@inline(always) @overflow(wrap)
+priv fn Decoder.signed(mut d: Decoder, n: u32) -> i32 {
+    let x: i32 = d.peek().to_i32() >> (32 - n).to_i32()
+    d.at += n.to_u64()
+    x
+}
+
+/// Makes a channel's high frequencies out of lower ones and some noise.
+@overflow(wrap)
+priv fn Decoder.raise(mut d: Decoder, c: u64) {
+    let p: Part = std.mem.replace(mut d.parts[c], Part {})
+    let start: u64 = 25 + 12 * d.plan.source
+    let end: u64 = 25 + 12 * d.plan.from
+    let from: u64 = start
+    let to: u64 = end
+    let again: [bool; 17] = [false; 17]
+    let power: [f32; 17] = [0.0; 17]
+    for b in 0..d.plan.bands {
+        let wide: u64 = d.plan.wide[b]
+        if from + wide > end { from = start; again[b] = true }
+        let sum: f32 = 0.0
+        for _ in 0..wide {
+            if from == end { from = start }
+            let x: f32 = p.lines[from]
+            p.lines[to] = x
+            sum += x * x
+            from += 1
+            to += 1
+        }
+        power[b] = std.f32.sqrt(sum / wide.to_f32())
+    }
+    if p.seam > 0 {
+        // Softer where two pieces meet that weren't neighbours.
+        let one: f32 = std.f32.pow(2.0, - p.seam.to_f32() / 15.0)
+        let by: [f32; 5] = [one, one * one, one * one * one, one * one, one]
+        let at: u64 = end - 2
+        for b in 0..d.plan.bands {
+            if b == 0 || again[b] { for i in 0..5u64 { p.lines[at + i] *= by[i] } }
+            at += d.plan.wide[b]
+        }
+    }
+    to = end
+    for b in 0..d.plan.bands {
+        // The noise here has a sixth of the power that it should have.
+        let noise: f32 = power[b] * std.f32.sqrt(p.copy_noise[b]) * 2.4494898
+        let same: f32 = std.f32.sqrt(1.0 - p.copy_noise[b])
+        for _ in 0..d.plan.wide[b] {
+            p.lines[to] = (p.lines[to] * same + d.hiss() * noise) * p.copy_loud[b]
+            to += 1
+        }
+    }
+    d.parts[c] = p
+}

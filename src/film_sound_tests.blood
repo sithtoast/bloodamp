@@ -1,0 +1,264 @@
+namespace bloodamp
+
+/// Small pieces of the kinds of sound that films have, made for these tests. libavcodec wrote the DTS, TrueHD and FLAC, and
+/// LAME the MP3, all from `wave`. The E-AC-3 is the AC-3 of ac3_tests.blood, written the way E-AC-3 does.
+priv fn unhex(rows: [str]) -> Vec<u8> {
+    let d: Vec<u8> = []
+    for row in rows { let _ = d.push_hex_decoded(row) ?? 0 }
+    d
+}
+
+/// A sum of triangles that sample `i` of the left or right side has, out of 32768.
+priv fn wave(i: u64, right: bool) -> i32 {
+    let x: i32 = i.to_i32()
+    if right { return bump(x, 31) * -120 + x * x % 3 }
+    bump(x, 50) * 90 + bump(x, 7) * 30 + x * x % 5
+}
+
+priv fn bump(i: i32, n: i32) -> i32 { let k: i32 = i % (2 * n); if k < n { k * 2 - n } else { 3 * n - k * 2 } }
+
+/// A part of a Matroska file.
+priv fn element(name: [u8], inside: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = name.to_vec()
+    d.push(1)
+    for i in 0..7u32 { d.push((inside.len() >> (48 - i * 8) & 255).to_u8()) }
+    d.push_bytes(inside)
+    d
+}
+
+/// A Matroska file with one track of 48 kHz sound: the lengths of its packets, and the packets.
+priv fn sound_film(codec: str, setup: [u8], sizes: [u64], data: [u8], frames: u64) -> Vec<u8> {
+    let track: Vec<u8> = element(b"\xd7", [1u8])
+    track.push_bytes(element(b"\x83", [2u8]))
+    track.push_bytes(element(b"\x86", std.bytes.of_str(codec)))
+    if setup.len() > 0 { track.push_bytes(element(b"\x63\xa2", setup)) }
+    track.push_bytes(element(b"\xe1", element(b"\xb5", [0x47u8, 0x3b, 0x80, 0])))
+    let group: Vec<u8> = element(b"\xe7", [0u8])
+    let at: u64 = 0
+    for i in 0..sizes.len() {
+        let ms: u64 = i * frames / 48
+        let b: Vec<u8> = [0x81, (ms >> 8).to_u8(), (ms & 255).to_u8(), 0x80]
+        b.push_bytes(data[at..at + sizes[i]])
+        at += sizes[i]
+        group.push_bytes(element(b"\xa3", b))
+    }
+    let inside: Vec<u8> = element(b"\x15\x49\xa9\x66", element(b"\x2a\xd7\xb1", [0x0fu8, 0x42, 0x40]))
+    inside.push_bytes(element(b"\x16\x54\xae\x6b", element(b"\xae", track)))
+    inside.push_bytes(element(b"\x1f\x43\xb6\x75", group))
+    let d: Vec<u8> = element(b"\x1a\x45\xdf\xa3", element(b"\x42\x82", b"matroska"))
+    d.push_bytes(element(b"\x18\x53\x80\x67", inside))
+    d
+}
+
+/// All the sound in a film, what it says it is, and how many of its packets were damaged.
+priv fn play(film: Vec<u8>) -> (Vec<f32>, str, u64) needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    std.sys.Fs.write("/a.mkv", film) ?? ()
+    let d: bloodamp.film.Decoder = bloodamp.film.open("/a.mkv")?
+    let out: Vec<f32> = []
+    while d.next(mut out) > 0 {}
+    (out, d.info.note.clone(), d.bad())
+}
+
+/// The same packets with one bit of one of them changed.
+priv fn hurt(d: [u8], at: u64) -> Vec<u8> { let x: Vec<u8> = d.to_vec(); x[at] = x[at] ^ 16; x }
+
+priv const DTS_SIZES: [u64; 4] = [428, 428, 428, 428]
+priv const DTS: [str; 29] = [
+        "7ffe8001fc3c1ab0b52001380003ef7fe006c906001249e49f80000000200000000000000001f99999999999bba94bc0000019fadb9b999b9ba94940",
+        "000000000000000000000c55a7ce992e4c88d1a2c58b1a2c5891a2c58b162c58b122448912245bb726d2932a3c7891624487121c389121c487121c38",
+        "70e1c3870e1c392493effff4bff7723ffd07fedcdffa44ffdb3bff489ffb677fe913ff6e6ffd2202df009b05be00e812804808030080602018080602",
+        "01808060201d547352483ee9049d1554b0127b7ffb1049d7ff6e3ffa46ffedc41269ffb71049a017807f40940240680e0100c04030100c04030100c0",
+        "40301567eff8ce52f54792890200147b0dddc6278761183671e4f89b4723c8d376f9387ed33c3aad359e9bf6fa3c2f7a4e4c974d3525327ffd3dbe2f",
+        "462daff4f7611c2bc1c7a061a07f80f80b0380b0380b0380b0380b0380b038063c5e5c4cac9e7f36ffbc22d51dd1427da73bf37c8cac367fdfaf1d19",
+        "654a7b39d926963d1c00f4d4301c0f0a9ff9eca86908747901272d5e16fa3c80e9ee5bf670a038f7d1ec340c66dfedf602c0e02c0e02c0e02c0e02c0",
+        "e02c0e0201fffe007ffe8001fc3c1ab0b52001380003ef7fe006c4dfffffffffff8800000000000000006ae5cbaea87affffdb3675cd97df53ffff00",
+        "00000000000000bf3a4c89705e3d78e9c3370f5ab136c98b058c1c335ab172e5aa96b4b77644c7f1da445100dbd16ec03900e00371ed8cb542d13b45",
+        "6cd7ae72008e611f844a3d8e0bd5e496d9ee302f9619f0e278b198786e4376b178f0bb342621fc29176f0a37a0059b85a578f00010c12af8a980a6c4",
+        "af2911e155908a1450582cb612cac185400244a25f427b11d496940105ea4749dbc9e23cb2211997dc64727b3b0ef925b5dce7f1b13ad75c569630b5",
+        "a0e7584eb4ddc3ac02faf8029ab9a7eaf49f57f53d4f4fd5faa553f8ff7955554ffffff0aaaaa08bd5e2041ae57c23ee623f1118cc41e9166c0c3258",
+        "69d8c8990abdac22a81a0683824467206148a35fd064759082600001ee09a2202280e5279e0c5ee86b25ea0a140b22448425280d9f4019c59651632f",
+        "bc5fba8c26378eee1be4786891781d63251a58bb56700dbfaed2b262c139d9a76a89afbe288a4ab5f0be4a005f5f0074d29a77a9fabda9ea7f53f57e",
+        "a9aa8aa7f1ffffe5e1555555555fffe07ffe8001fc3c1ab0b52001380003ef7fe006c4dfffffffffff8800000000000000006ae5cbaea879ffffb66c",
+        "eb9b2fbea7fffe000000000000000182749912e0bc78f1d3868e1eb5626d93160ad83866b55ae5cb552d696eec898fe3b488a201b7a2dd807401c006",
+        "e41b196a85a2768ad9af5cd569aedf957edbc8112b05f5ca3bb1a5986cb66619f49ac5bf802b300e4ca0d068810bab70b11e0a8814dab11fbb2a0001",
+        "576bc32070027b02e522212ee43bd78519117f21fbd2a0403508241fe11c8a66416d5427b11d486b397172cddb4952896a1c7bbb4e622f7cf3b456fb",
+        "81ad704397449ce185c27b5f18584401a6803ebd2be9d3eabd4a7aafea4fd5faaffd56aa79555547555541f555554ca0136ac392682ebd92d9acd795",
+        "9787b8389e9b031673038182c32ac50a2730ec4c0711663ca3d0740287ef53d5c000134504c41904401c78f154d78c5bbc78a1d117f0204142968003",
+        "67ce526529cc57b09f574b84d6c1de0148381667a910c81c42f73b1daec673b5c12a5d139df15d9d11d7594d03bbaf9c82758034d003ebed5f4f57ea",
+        "7cf55fa9f7eabd539febf5547ffff9507ffffd5557fff8007ffe8001fc3c1ab0b52001380003ef7fe006c49fffffffffff8200000000000000001ab9",
+        "72ebaa1ebffff6cd9d7032fbebffffc000000000000000304e93225c174f5e3a70d1c3d6ac4db262c162f70c962c5cb96aa5aceddd913df476911440",
+        "36f45bb00e403800dc83632d50b44ed15b35eb8da44a53258397a8a7f98283d22fbf6013f864b0cb6614d721ccc02e53ae4209821f0647e9f59dce43",
+        "f55024a9476b3fffee77ced7a75aaa10dddd83bb5b4ee0eeeea7fd7d7d76baaa05557bdf09ec47525a505817a91d276f27a8234d2551ba6ad0879535",
+        "b04678f2d9fdcec38754dd75d02a20a5ad6da8ef95a775af00fafa009abda7caf54f57eafd4f4fd57aa753fcff5955554ffffff0aaaaaf26ab4d76fc",
+        "abf6d17de82f9bd17b14339f619f0e279abc8dc7201294ddddd04348164cf3e9f177b714ffd03cdab9df7fffdae6b9df35fffa9a4bbb85dc5943bbbe",
+        "ee553f5f5ed76b7ffd50def7651632fbc5fbfcc26378eee1be84db859a99cdf16d51df8d4a4a8facf06bb59b92056e76bc209717df09d9865af935f0",
+        "07d7d00534e69bd4fd4d29ea7f53f55ea9aa8ea7f9ffffe5615555555557fff8",
+]
+
+priv const TRUEHD_SIZES: [u64; 24] = [184, 98, 94, 96, 94, 96, 94, 96, 96, 90, 98, 92, 94, 96, 96, 96, 190, 100, 92, 96, 100, 94, 92, 96]
+priv const TRUEHD: [str; 42] = [
+        "e05cffd8f8726fba0050a001b752000000008c7f101400000000000000003428204bf1ea00000110000000e9b58000000002a0822202a92ef019ad10",
+        "a645a02808910c817aa6c9e5bd3539bc6b2d12c664cac182a13db02e52201aebc39cbd0c3f09c294fc4520003365af0f6ff0ef100019c12f514339b3",
+        "39a3149bf06fc6b288759855bcd060cdcd37bc7fd1028c4a47fce7cca7c641d99a73629cd1e8daa31a9ec6a01a9022ce87c24e8921ca674a4c0a5d2a",
+        "c000125170310000602e91408cf19fdadfcdbfabcb7b1b3d8d97ccd0ec62b6309bd81ea4ff5024fc1cff61ff1f8c0d063673195d3279d9fa4cfe3696",
+        "036301b089400f44cfec2f3d1da8bb5b70b3db6fb55467e6c9919352fe0dcbfb98558655387a700098d0002f0028602c51cd97955f2a9e2d2425310b",
+        "60f98e79c63cd59ced0e1647018a6a3fcce0aa408e56443a2319530f798f04f9faa86e55682c625ee7bd3d8057663d731fda4efdf2fbe5f94af87ffc",
+        "5e7bb26061302a5873ec9a264c00160600300050602d0bd661fcd2946940b5661b688400f6c0fc59ff1a0edb5cfc79eeede4d5bda87ae4c5c3b18756",
+        "e7659ebb3f54d77d06be833929ab8ecdc769213547f2d0fff87966cec0611daa4e1ac6daf36afd3406d2045c98ddd1ae24c0f7ef502f0078602c8111",
+        "a33f94ff19e1fe958d8bfb1716f2f06561bcc69874f369d1d9adcac3955f5adf60fbecf9f4fac33730e358d0acc83662cacf9a6ac83565db082b007d",
+        "c9f947e427f92e7336f02af0386a3be739e759714cdf82bf653ff03000a0602d8119e33ccd94336b30f5b42810b34fd9b2f1e46252c4a93fdb1f1539",
+        "f3b4edb073e439ec9b780d5c66a024d0229b70e5e49f5274266252c5a4afaafd5beeb7e57b4f1f0e3e3cc3cf6586cc1df79d76faee78d1fab0bf4000",
+        "62dbe02f00c8602c314c0f76330ec6e564f133fbd9e4134b0db19ed8451807a70bf01abe6cfb294ed65c3f76b0bb7b73f264e0c83f2fdf5cccb9735b",
+        "4a9eb53d89ab1e57c4ae78bf70b721701f360f238cf36073c138591c31cd58667800f00fa03000f0602d039d023bb912ea341ccc3995b3e9ead3d515",
+        "560e3bc7e5e3b3040e63d731dda5dfdf37be1b9417838fc1d3ed0b2600fe604130ec1926eb24fa661f0d23c9a4f035695b69f001ed83f979f363b57f",
+        "3185ce376cd6a8ed5000877ed0300118602d8119a33dac97b0e0c289d719d659165b74d8d4181418d2832c7d51d870ba1fd9e7f6f1e5c67642a1d950",
+        "382846d564daa29a006c408ba630608d5e4b7e7b627bae939ac3cac00a76ea60dd86a636769676965ec099ca5f288cd5b02d0140602a60eb3bde8f76",
+        "becf61a2330ffb1b3b334b32433e53564b5415db0834807de9f2679f3e61f33cf04c5c35eab39f1678188fd7e25f058b25aac5fac53a0779a729a748",
+        "e96a2528930ff5cf8793e1ccec7239c0122780310168602e8119e338a739a1786d624d5806a0a1408a6ec33fe4bbb272e65b52cea56b56d6dd8db183",
+        "7a2b1d06396cd4db29f658ef53dd783ae478cffb83fb118186c619ec69164d4b3e899f7ed2b36c5a361047007a71ff333e5b7edc9da01f97402e0190",
+        "602b7af0fbda47edd0cfc9938f230d7d8bb8c1dc5f159c3a607253bc9b9d2aa65313149a85b30b8cf9aa79f63cfb9cfd8e0b64e0cb9a98e3385b2047",
+        "a089731a6e60eb99533ed2acf55b3b1677ac6f29cc1959ad73408d7f802f01b8602c62e9a3df47be5f909ef074783d7d9c6c03cd807630ced64bb4c9",
+        "95661e6d23eda472b54df6da5f807b181f0d8f915d9096e7d3cec76e9ea7e755f64b3c36f868ae58d9b4b23369c6509da1452b0a3e1c7c184ad0ff00",
+        "5a0fa03001e0602d7e1ffc8f2c21db88edd070f7369146dd53404120453e6362c6b193cd3d68cf63a93076193b1f56fc3079e123b1e7e9e5d3a5b3a7",
+        "97af2f5eab8fdb39ed8afaceb0c0b6619fac6a466091665633ed9ab54d5b86c223803ec02b8ff0300208602d8111a33b47e22e797679dce7cbc33f86",
+        "96ad3ce1633cd62b4bf497f0acdc56b1ac9ae874cdd59bb31ef226144c53f8563e461f274ed3473b239da1b6a4d494cd401ed0229b61cb492dc98e99",
+        "214817e917aa97ed942dc000070340300230602d8119e339e1790b8c7e38d51e6fdd949b2cb7caf591eb25e054fd3c3f41b00ed634531a4d9322cf50",
+        "8cfba6952b62f9b088400f4c0feddf243769bed69c2bb6e16dc7cfa99162e462effb5c606e7bd6fda6c0532426eb4a80fbab205f0258f8726fba0050",
+        "a001b752000000008c7f101400000000000000003428204ef1ea02800110000000f8b58ea000000378822202a92ef01940d8a67c40a818fa1906029b",
+        "11d0f3d63ef1943447b812ea410a84c5c0b8488071af0fb971ca7993058ff6d0675f1340a4e400067cb5e1ee161d9200033b4a706c0e0ee1a80c6338",
+        "1aa811dbf86d245bf966e4be59cdc545695352bdcddd3bb9b838b352e61afa6e37dfefa0e53de20bc627b7f18328c189624f3268d955ccc389a59d4c",
+        "f0320280602f91408cf19c5234a1dab26db4ca00f678fd2e3edc7751bd323a14fba775d06bbaca736213b8a4ee525982b278d3366854d040c295411c",
+        "c78f8107b8fce89f8b53c8d93b629dba8e1a06dc836d499c25d0222bc8bfb16c6459ce8f9d0087f5c02e02a8602b38b46b6b8e6af8b6b63065e0c1c7",
+        "4ba7974ab0d9a5cb0396ef5d8f7edeef3f0f0626d3138d8f8cccce6659b3fe1aaae5aba6d8455007ef9fbb9e9a3f5e7d0ebe203cb8b1fada2d18ba28",
+        "f14f5f4bcbfad6712b4041eea03002d0602d8111a33f556f2a0c99b67343747e289e11350fd807ba53dfd9d9104e7a873b736ea9ab9cd40302044a68",
+        "41d2452c8b2965ca3c544d952c2d243b52b74f78e2f1c8e6b1d866d80b1bce1d60fa9bfc17ff10ff1f182a031a005cb6003202f8602f8119e339c6c7",
+        "4269927c33cbc67d6b4a19b0443617b807ba2fe72faa5ef35dd98e2e46eb1dd5fa33b2ebe5ebbf5370775cdbade14f2a9e54dc094c44a5ab13960eac",
+        "1610f8c71e5a83c6d9cc983831c70698d4c619c269023ec43800457eb02f0320602c3ab1570cbec973b39cba8cad46babf1dd24eeff60673301619b7",
+        "f4f86fe4dea7f91cbe1a8f185ef1983d4c19d620cd64d4b2aed9948d299691f4d5b16da1b401eeafe9d5f703be5f4653a193b8666bb0d775967b1400",
+        "1986302e0348602b4fe285b9976542d9a1a73342c685ccac78e7f4718706a4fd707e923cc59d8fa3b611c1441b648db0467065204443b62fac52ba40",
+        "ac9d1139f5a257d793ae7e5acec0a63057e38fd363a71b66e7296e430fad67b81a7a10300370602d67fbb1fd4cc4856267b1d51332ed994ecfb76ae2",
+        "b57adb088000fc3abed1faf2f5edd1a1e27bf161f5ad5d1f5a3af13157d89bed559f2ac54d665e834735899ac9c702b2235711298fdd47bca3dce9d9",
+        "fc39b2673cf36c00f43d",
+]
+
+priv const FLAC_SIZES: [u64; 3] = [400, 412, 402]
+priv const FLAC: [str; 21] = [
+        "fff81a18005046ed9aee8bef7ef06ee6bf20cc73cde438380d262468c37c3e5061cb92394abf3a85ec027d4fd5ab569c3f628bc346af075e8ad8b770",
+        "dc15b7524a4a42462d8010590bd064461c21eda1426421be26a9b66dd116a8a2d38f266847bf531e7e7d444ceabaf5e1c6157bcff7f50534c1fc0193",
+        "29a63c619e162a30e1c318a2dfad5a85213ee22469152b044a54f770e1a843e8bda3060dc17ba44f49094986b40760026ee2f431da561911a9501861",
+        "e28f267db14a6f78b468c71de8cad7872e93d714fb77f4eb09f9d083a2036679af6ef0ec88a40e1c2c4c9bacb299210da69be54a888c8c855f2f2f5f",
+        "7f7fafc7c40c2c1b3b343a448b7dede94d30c35ed5ab87efc88a0a0acc8c8cd4ecec0008689e3972cd82f524e7215ba6cb254d9b197bfbfcbd1d1dfe",
+        "5e5f1f70322fd064e9d2edb29def1d7172fbe48c193824242a36367deeaeaf0fc030f02facab2b2811a6396b577d65f7cdb71e7fd1515455d6595ada",
+        "ddd80010bdf9e79f3e1ab4e6c182b2619709122a6ce1f15153e86e6f7278787b017b817171586afcfff81a1801574ef42ef33ef24bf15af06beff6ef",
+        "7eef03e6b852d4f5fb2bfc2008705c3d20036800dc400a4c12c6d495939d7938860d942346878c65db3604ca5d87e48ed8ad588e20d18d73478540a4",
+        "c8a091e365432d4c5c91001f79881bbe2b1da25f1570cd970e76e1ab45095067fb1e7ee9bb7ead2132a4bb3775a78576145f7cf8d13849bfd5051c01",
+        "89f67dfca8a5dac2a68a92a2cfce31e7b32e456f8397ce19b04ca622cd9942e72560acb08885eb94838cecddbc233a01777cb9999008c2ce5930244a",
+        "d43774bd1a2cbde36a0edb7564ce122c409b850823a01fe79af7270e808620a23a6565963db2e5e3dfba1a4a4aaadadb3b36b6800237de3c75dfbf66",
+        "6cb4ad2dc61878d1a101c1c7c2ceced4e0e0e6f2f2031f0ad904040a3ce25cd42f74579e52ab56ddebd292f2f3b7e1e1edf30332f6deaeae96665d13",
+        "bd61ae24f3c504041edb0b0b2353536b9b9bb3e00c741c1c103469e616e5a955b6de7ffd5b162f48c8cbdf5757879f9fcc0c6b7b7b1a5a547d347b18",
+        "5904982851b576edf1212139696981b1b19c800107e76edab264b14a8460d21bfff81a18025e48fa43f9caf8dbf7eef6fee6bd98c0b600d02ebfbcb0",
+        "195f9f7f26aef86bf741430da00fdaeaf0c78c4eab169498b2c779b6f2cb970070a973658b5785595221dead602976484ee5f900d7b305efc85e8362",
+        "c0033a14fefb843b5027d6a13874a59b8508d106393678d59f4c5a9f0e851a77427e9f693d7cf53b69cb6f9f5ea1bd5574018acc8dc2553831abcb8e",
+        "39dbcfa64c79a3150c1c264eb429ce8b46c5ab811b4212876e1c8dfc3252e5f3e0704a5c740079c93432de990694ea8103062dd5295219e5d3cb1e9d",
+        "7179080d2009679af73f0e508b5e38fa8d2af6adc85f2727576f6f9fb7b40c6bdb1b1436fbecf7b7a534b2cbe2854b9d3c222c2e3410081999c9c800",
+        "11d0bb70e192f5ea49ce42b54575c999362af7b7b8f9f9fb7c3c3dbe60665ea0b9b36559653bde3ad2e1e78897306c4044506868fb5cdcdd9f0063de",
+        "5e5855554f230c72d6aef6bbaf996dfc7da1a1a6aaaab0b3b3b9b0002377efc72e5bf4e9cd830564c30d912450d1b3c26287cedadae0ececf20306f2",
+        "dadaa90a146124ad086d145d0c8e",
+]
+
+priv const MP3_SIZES: [u64; 7] = [96, 96, 96, 96, 96, 96, 96]
+priv const MP3: [str; 12] = [
+        "fffb14c400000348036ff4008028ac172b03307000866200323558e800000c0032c1ebe001bf0f0f1eefff867ffec03597ffdc808282a220f5911a11",
+        "2a9a39b2625b537cdff0b17340d2d050bda77e9e831f37e5ff525f8b7ea4d5034615c01afffb14c4028004d8a971bc8380308d952cf4d03786186001",
+        "fe51c70b5c300f0e4da468637fff15a84c251dffff84077ffffb02c084001c0128d80070610007e4aba26304a0728c525ffffe2593a0514d9bfffe17",
+        "b6fe4327058b2a018f004041fffb14c402800498a94f4069a4d093952bf5103f820008d732ad74c6c56bb4d8abffff091b13012647ffff1393fffffe",
+        "e3b4a837dc00e8b40028420007e405cd499500b413b17525ffffe54998ceabffff204dfcc4280f710ebd000490780001fffb14c4030004bca955e061",
+        "a4c094952cf4d03f86c310001f6e53435b36fd92d36297fffe274c60313ffff5885fffffac71a20b8c009c5c003430c003f13d72544b609209522923",
+        "ffff8c2b99897b7fffd4158fff1d42761678004e2e001ba0fffb14c4030004b0a967a03da4f093152d34d03f8640006f55990ee26e78c6d3ffffe27d",
+        "301307ffeafa20859efffff50c63707e7005e2f000ba06001f84c522e8e184804e91745ffffe4da637b7ff5fdc254fffd4c3488b855502bc2e000b9c",
+        "fffb14c4030004cca963a681aeb092152c329e70064001f50d52f0f680618529b33b7c68b0793fffd5f50458d3ffff5d31e0480232c0444160031000",
+        "fffd436d86fd82202b11f4a44cfffff08d8706dffffc2abfffff1b0f04eefd7dca4a4b23fffb14c4030004e4ad5c198280007485a9c3923001a6cd77",
+        "df255aaccd187ab72c79cfff000f00c9022fd7d7e3fe4f8efca33e715e0b5a1428508a41100200498a805002004008222942040404c1414120a0a2aa",
+        "4c414d45332e313030aaaaaa",
+]
+
+priv const EAC3_SIZES: [u64; 7] = [136, 134, 134, 132, 136, 136, 134]
+priv const EAC3: [str; 16] = [
+        "0b7700433486c29f20ff5c30c30000000104d4d4d0c4c4c74b8fdf28eed0c76ff3a997e333364801cd96bba9e355b14f2c005a0126c3e7d0649e3f97",
+        "2c3e7cf9f3f547e900689e3f972eb97cf9f0648343c811914b002cdc7cfcc9020ca71e576c0049af5df99205d92e375121004d7aef8c90671ae23229",
+        "6005a7cfab992021912bcaed8000c0d40b7700423486c29f209404000000000001035353512121219aefdf3e7cf9cd13c7f2e587cf9f3e7d4cfd200d",
+        "13c7f2e5d7c95f3e32fc8000c9002cc8e265a84b4290086481b5e5f49af616a9004d77cfabbe7cf9f3e7cf9f992022eefab776e2da4029920b3a3e97",
+        "6a12d0a40219206d715b26bd85aa40435324f19206a76bcc776e2da4cee00b7700423486c29f20940030c300000001037373712525259aefdf3e7d0d",
+        "cd13c7f2e587cf9f3e7d0cfd200d13c7f2e5d7c95f3e32fc6666c9001fdc5b6ea242010c904e4b431914b00433323019204ec2d9e576c010c0c8d166",
+        "e3e86648255cda6ea2420224a4a4c9b0fa1992086946a322960108c8480a7cfdf19204ee2f9e576c000042570b7700413486c29f20d70c2000000000",
+        "0103637380e0d8d4a7cfdf39a278fe5cb0f9f3e7cf9f9fa401a278fe5cbae5f3e7c65f8c00192004a96612550089496969b8fab992066213b4820212",
+        "119114f9fbe3240a4157d6ca04383a3b8427a74a7cf9f577cf8c904a9861255008989a9c3240cc3b76904042424230c902a855f5b28014c10b770043",
+        "3486c29f20540000000000000102725240a48c81a7cf9f3e855df3e7cf9f3e7344f1fcb961f3e7cf9f433f480344f1fcb9752be7cf8cbf1800324009",
+        "230c24aa021c1d9ec303131864819868ed208084a4a4a1920550ebeb6502099795c102823a64823cd1092a808747c430d0d4d6192046123b48202139",
+        "393864816048fad9400015cd0b7700433486c29f20d60000800000000101512100b4a495aaefdf39a278fe5cb0f9f3e7cf9f9fa401a278fe5cba95f3",
+        "e7c65f8600192004a450004222628846444129fbe7cfdf3e324103e34810a4a8aa1b9c9c8c903ac424041313128504c4a324128f40010005c4e0f089",
+        "4daaefa1be7cf8c9040d0d2042f101084042430c903ac4240000f4950b7700423486c29f20940400000000000101212120949490aaef9f577cf9cd13",
+        "c7f2e587cf9f3e7cfcfd200d13c7f2e5d72f9f3e32fc4000c9002daa872020b8b0a4102c28a6480da2ac5005577cf9f3e855df3e7cf9f19207f65740",
+        "0824242509490921920b6a91c808585a5d0fcfcfc6480db0ec5020e8a8941b1029a6481fd94b000014c5",
+]
+
+test "DTS in a film sounds as libavcodec makes it" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = unhex(DTS)
+        let (out, what, bad) = play(sound_film("A_DTS", [], DTS_SIZES, d, 512))?
+        assert what == "DTS, 48000 Hz, stereo" && bad == 0 && out.len() == 4 * 512 * 2
+        for (i, left, right) in [(700u64, -0.067467f32, 0.098429f32), (1000, -0.073567, 0.054544), (1234, -0.012343, -0.049185), (1999, -0.067021, 0.106202)] {
+            assert (out[i * 2] - left).abs() < 0.000002 && (out[i * 2 + 1] - right).abs() < 0.000002
+        }
+        // A packet without its first bytes is silent, and takes as long as any other.
+        let (out, _, bad) = play(sound_film("A_DTS", [], DTS_SIZES, hurt(d, DTS_SIZES[0] + DTS_SIZES[1]), 512))?
+        assert bad == 1 && out.len() == 4 * 512 * 2 && out[1234 * 2] == 0.0
+    }
+}
+
+test "TrueHD in a film gives back just what went in" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = unhex(TRUEHD)
+        let (out, what, bad) = play(sound_film("A_TRUEHD", [], TRUEHD_SIZES, d, 40))?
+        assert what == "TrueHD, 48000 Hz, stereo" && bad == 0 && out.len() == 24 * 40 * 2
+        for i in 0..960u64 { assert out[i * 2] * 32768.0 == wave(i, false).to_f32() && out[i * 2 + 1] * 32768.0 == wave(i, true).to_f32() }
+        // After damage it's silent until the sound starts anew, and then it's exact again.
+        let at: u64 = 60
+        for n in TRUEHD_SIZES[..2] { at += n }
+        let (out, _, bad) = play(sound_film("A_TRUEHD", [], TRUEHD_SIZES, hurt(d, at), 40))?
+        assert bad == 1 && out.len() == 24 * 40 * 2 && out[85 * 2] == 0.0
+        for i in 640u64..960 { assert out[i * 2] * 32768.0 == wave(i, false).to_f32() }
+    }
+}
+
+test "FLAC in a film gives back just what went in" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let setup: Vec<u8> = unhex(["664c61438000002200c000c00000000003300bb802f00000000000000000000000000000000000000000"])
+        let (out, what, bad) = play(sound_film("A_FLAC", setup, FLAC_SIZES, unhex(FLAC), 192))?
+        assert what == "FLAC, 48000 Hz, stereo" && bad == 0 && out.len() == 3 * 192 * 2
+        for i in 0..576u64 { assert out[i * 2] * 32768.0 == wave(i, false).to_f32() && out[i * 2 + 1] * 32768.0 == wave(i, true).to_f32() }
+        let (out, _, bad) = play(sound_film("A_FLAC", setup, FLAC_SIZES, hurt(unhex(FLAC), FLAC_SIZES[0] + 100), 192))?
+        assert bad == 1 && out[250 * 2] == 0.0 && out[500 * 2] * 32768.0 == wave(500, false).to_f32()
+    }
+}
+
+test "MP3 in a film sounds as libavcodec makes it" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let (out, what, bad) = play(sound_film("A_MPEG/L3", [], MP3_SIZES, unhex(MP3), 1152))?
+        assert what == "MP3, 48000 Hz, mono" && bad == 0 && out.len() == 7 * 1152
+        for (i, x) in [(3000u64, -0.080445f32), (4444, -0.018466), (5555, -0.121479), (7000, -0.08997)] { assert (out[i] - x).abs() < 0.00005 }
+    }
+}
+
+test "E-AC-3 in a film sounds just like the same sound in AC-3" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = unhex(EAC3)
+        let (out, what, bad) = play(sound_film("A_EAC3", [], EAC3_SIZES, d, 1536))?
+        assert what == "E-AC-3, 48000 Hz, stereo" && bad == 0 && out.len() == 7 * 1536 * 2
+        for (at, left, right) in [(2000u64, -0.040745f32, 0.189733f32), (3000, 0.384365, 0.168906), (4567, 0.044168, -0.222569), (6100, -0.247826, -0.232690)] {
+            assert (out[at * 2] - left).abs() < 0.00002 && (out[at * 2 + 1] - right).abs() < 0.00002
+        }
+        let (out, _, bad) = play(sound_film("A_EAC3", [], EAC3_SIZES, hurt(d, EAC3_SIZES[0] + 50), 1536))?
+        assert bad == 1 && out.len() == 7 * 1536 * 2 && out[2500 * 2] == 0.0
+    }
+}

@@ -37,7 +37,16 @@ pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error
 pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<i64> needs { std.sys.Fs } {
     let time: Option<i64> = .None
     match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { time = m.next(number, mut out); r.mp4 = .Some(m); return time }, .None => () }
-    match move std.mem.replace(mut r.webm, .None) { .Some(w) => { if w.next(number, mut out) is .Some(t) { time = .Some(t.to_i64()) }; r.webm = .Some(w) }, .None => () }
+    match move std.mem.replace(mut r.webm, .None) { .Some(w) => {
+        if w.next(number, mut out) is .Some(t) {
+            time = .Some(t.to_i64())
+            for k in r.tracks {
+                if k.number != number { continue }
+                time = .Some(t.to_i64() - k.delay.to_i64())
+                if !k.same.is_empty() { let whole: Vec<u8> = k.same.clone(); whole.push_bytes(out); out = whole }
+            }
+        }
+        r.webm = .Some(w) }, .None => () }
     time
 }
 

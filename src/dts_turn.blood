@@ -1,0 +1,259 @@
+/// Turns the bands of DTS into sound, in whole numbers and just as every other lossless decoder does it: the sound that
+/// lossless DTS stores is what's missing from this.
+namespace bloodamp.dts
+
+/// The cosines and such that it takes, times 2 to the 23rd.
+pub struct Turn {
+    /// The two innermost steps, eight by eight.
+    odd: [i32; 64] = [0; 64],
+    even: [i32; 56] = [0; 56],
+}
+
+priv const PI: f64 = 3.141592653589793
+
+priv fn cosine(k: u64, of: f64) -> f64 { std.f64.cos(k.to_f64() * PI / of) }
+priv fn whole(x: f64) -> i32 { std.f64.floor(x * 8388608.0 + 0.5).to_i32() }
+
+/// How each step puts two halves together, for 16, 32 and 64 numbers: by 1/2 through a cosine, and minus 1/2 through a
+/// sine for the second half. The last step for 32 or 64 has numbers of its own. They're a last digit off here and there,
+/// and so they have to be: everyone's are.
+priv const JOINS: [i32; 16] = [
+    4199362, 4240198, 4323885, 4454708, 4639772, 4890013, 5221943, 5660703,
+    -6245623, -7040975, -8158494, -9809974, -12450076, -17261920, -28585092, -85479984,
+]
+priv const ADDS: [i32; 8] = [
+    4214598, 4383036, 4755871, 5425934, 6611520, 8897610, 14448934, 42791536,
+]
+priv const ENDS: [i32; 32] = [
+    1048892, 1051425, 1056522, 1064244, 1074689, 1087987, 1104313, 1123884,
+    1146975, 1173922, 1205139, 1241133, 1282529, 1330095, 1384791, 1447815,
+    -1520688, -1605358, -1704360, -1821051, -1959964, -2127368, -2332183, -2587535,
+    -2913561, -3342802, -3931480, -4785806, -6133390, -8566050, -14253820, -42727120,
+]
+priv const WIDE_JOINS: [i32; 32] = [
+    4195568, 4205700, 4226086, 4256977, 4298755, 4351949, 4417251, 4495537,
+    4587901, 4695690, 4820557, 4964534, 5130115, 5320382, 5539164, 5791261,
+    -6082752, -6421430, -6817439, -7284203, -7839855, -8509474, -9328732, -10350140,
+    -11654242, -13371208, -15725922, -19143224, -24533560, -34264200, -57015280, -170908480,
+]
+priv const WIDE_ADDS: [i32; 16] = [
+    4199362, 4240198, 4323885, 4454708, 4639772, 4890013, 5221943, 5660703,
+    6245623, 7040975, 8158494, 9809974, 12450076, 17261920, 28585092, 85479984,
+]
+priv const WIDE_ENDS: [i32; 64] = [
+    741511, 741958, 742853, 744199, 746001, 748262, 750992, 754197,
+    757888, 762077, 766777, 772003, 777772, 784105, 791021, 798546,
+    806707, 815532, 825054, 835311, 846342, 858193, 870912, 884554,
+    899181, 914860, 931667, 949686, 969011, 989747, 1012012, 1035941,
+    -1061684, -1089412, -1119320, -1151629, -1186595, -1224511, -1265719, -1310613,
+    -1359657, -1413400, -1472490, -1537703, -1609974, -1690442, -1780506, -1881904,
+    -1996824, -2128058, -2279225, -2455101, -2662128, -2909200, -3208956, -3579983,
+    -4050785, -4667404, -5509372, -6726913, -8641940, -12091426, -20144284, -60420720,
+]
+
+pub fn turner() -> Turn {
+    let t: Turn = Turn {}
+    for i in 0..8u64 {
+        for j in 0..8u64 { t.odd[i * 8 + j] = whole(cosine((2 * i + 1) * (2 * j + 1), 32.0)) }
+        for j in 0..7u64 { t.even[i * 7 + j] = whole(cosine((2 * i + 1) * (j + 1), 16.0)) }
+    }
+    t
+}
+
+/// A product without its last `n` bits, rounded.
+@inline(always) @overflow(wrap)
+priv fn times(a: i32, b: i32, n: i64) -> i32 { ((a.to_i64() * b.to_i64() + (1i64 << (n - 1))) >> n).to_i32() }
+
+/// The nearest number that fits in 24 bits.
+@inline(always)
+priv fn clip(x: i32) -> i32 { std.num.clamp(x, -8388608, 8388607) }
+
+priv fn clip_all(mut x: [i32]) { for i in 0..x.len() { x[i] = clip(x[i]) } }
+
+// How a step takes its numbers apart, on the way in: sums of neighbours, or every other one.
+@overflow(wrap)
+priv fn pairs(x: [i32], mut y: [i32]) { for i in 0..y.len() { y[i] = x[2 * i] + x[2 * i + 1] } }
+@overflow(wrap)
+priv fn between(x: [i32], mut y: [i32]) { y[0] = x[0]; for i in 1..y.len() { y[i] = x[2 * i] + x[2 * i - 1] } }
+priv fn evens(x: [i32], mut y: [i32]) { for i in 0..y.len() { y[i] = x[2 * i] } }
+@overflow(wrap)
+priv fn odds(x: [i32], mut y: [i32]) { y[0] = x[1]; for i in 1..y.len() { y[i] = x[2 * i - 1] + x[2 * i + 1] } }
+
+@overflow(wrap)
+priv fn Turn.first(t: Turn, x: [i32], mut y: [i32]) {
+    for i in 0..8u64 {
+        let sum: i64 = 0
+        for j in 0..8u64 { sum += t.odd[i * 8 + j].to_i64() * x[j].to_i64() }
+        y[i] = ((sum + 0x40_0000) >> 23).to_i32()
+    }
+}
+@overflow(wrap)
+priv fn Turn.other(t: Turn, x: [i32], mut y: [i32]) {
+    for i in 0..8u64 {
+        let sum: i64 = x[0].to_i64() << 23
+        for j in 0..7u64 { sum += t.even[i * 7 + j].to_i64() * x[1 + j].to_i64() }
+        y[i] = ((sum + 0x40_0000) >> 23).to_i32()
+    }
+}
+
+// How it puts two halves together, on the way out.
+@overflow(wrap)
+priv fn joined(by: [i32], x: [i32], mut y: [i32]) {
+    let n: u64 = by.len() / 2
+    for i in 0..n {
+        y[i] = times(by[i], x[i] + x[n + i], 23)
+        y[2 * n - 1 - i] = times(by[2 * n - 1 - i], x[i] - x[n + i], 23)
+    }
+}
+@overflow(wrap)
+priv fn added(by: [i32], x: [i32], mut y: [i32]) {
+    let n: u64 = by.len()
+    for i in 0..n {
+        let second: i32 = times(by[i], x[n + i], 23)
+        y[i] = x[i] + second
+        y[2 * n - 1 - i] = x[i] - second
+    }
+}
+
+/// How far to move loud numbers down so that they don't overflow.
+@overflow(wrap)
+priv fn room(mut x: [i32]) -> i32 {
+    let sum: i32 = 0
+    for v in x { sum += if v < 0 { - v } else { v } }
+    if sum <= 0x40_0000 { return 0 }
+    for i in 0..x.len() { x[i] = (x[i] + 2) >> 2 }
+    2
+}
+
+/// The last step, into the newest numbers of the filter's past.
+@overflow(wrap)
+priv fn finish(mut x: [i32], up: i32, mut out: [i32]) {
+    let n: u64 = x.len() / 2
+    for i in 0..2 * n { x[i] = clip(x[i] << up) }
+    for i in 0..n {
+        out[i] = clip(x[i] - x[2 * n - 1 - i])
+        out[n + i] = clip(x[i] + x[2 * n - 1 - i])
+    }
+}
+
+priv fn Turn.half(t: Turn, mut a: [i32; 32], mut out: [i32]) {
+    let b: [i32; 32] = [0; 32]
+    let up: i32 = room(mut a)
+    pairs(a, mut b[..16])
+    between(a, mut b[16..])
+    clip_all(mut b)
+    pairs(b[..16], mut a[..8])
+    between(b[..16], mut a[8..16])
+    evens(b[16..], mut a[16..24])
+    odds(b[16..], mut a[24..])
+    clip_all(mut a)
+    t.first(a[..8], mut b[..8])
+    for k in 1..4u64 { t.other(a[k * 8..k * 8 + 8], mut b[k * 8..k * 8 + 8]) }
+    clip_all(mut b)
+    joined(JOINS, b[..16], mut a[..16])
+    added(ADDS, b[16..], mut a[16..])
+    clip_all(mut a)
+    joined(ENDS, a, mut b)
+    finish(mut b, up, mut out)
+}
+
+priv fn Turn.wide_half(t: Turn, mut a: [i32; 64], mut out: [i32]) {
+    let b: [i32; 64] = [0; 64]
+    let up: i32 = room(mut a)
+    pairs(a, mut b[..32])
+    between(a, mut b[32..])
+    clip_all(mut b)
+    pairs(b[..32], mut a[..16])
+    between(b[..32], mut a[16..32])
+    evens(b[32..], mut a[32..48])
+    odds(b[32..], mut a[48..])
+    clip_all(mut a)
+    pairs(a[..16], mut b[..8])
+    between(a[..16], mut b[8..16])
+    for k in 1..4u64 {
+        evens(a[k * 16..k * 16 + 16], mut b[k * 16..k * 16 + 8])
+        odds(a[k * 16..k * 16 + 16], mut b[k * 16 + 8..k * 16 + 16])
+    }
+    clip_all(mut b)
+    t.first(b[..8], mut a[..8])
+    for k in 1..8u64 { t.other(b[k * 8..k * 8 + 8], mut a[k * 8..k * 8 + 8]) }
+    clip_all(mut a)
+    joined(JOINS, a[..16], mut b[..16])
+    for k in 1..4u64 { added(ADDS, a[k * 16..k * 16 + 16], mut b[k * 16..k * 16 + 16]) }
+    clip_all(mut b)
+    joined(WIDE_JOINS, b[..32], mut a[..32])
+    added(WIDE_ADDS, b[32..], mut a[32..])
+    clip_all(mut a)
+    joined(WIDE_ENDS, a, mut b)
+    finish(mut b, up, mut out)
+}
+
+/// What a channel's filter remembers.
+pub struct Past {
+    /// Its last turned bands, the newest first, with room before them for the next ones.
+    turned: Vec<i32> = std.Vec.filled(9216, 0i32),
+    rest: [i32; 64] = [0; 64],
+}
+
+priv const ROOM: u64 = 4096
+
+pub fn Past.clear(mut p: Past) { std.slice.fill(mut p.turned, 0); p.rest = [0; 64] }
+
+/// Makes sound of `times` samples in each of the bands, which are `apart` from each other in `bands`. With a `wide`
+/// filter it comes at twice the rate, and only has the lower half of what could be in there.
+@overflow(wrap)
+pub fn Turn.sound(t: Turn, mut p: Past, bands: [i32], apart: u64, count: u64, filter: [i32], mut out: [i32]) {
+    let wide: bool = filter.len() == 1024
+    let n: u64 = if wide { 64 } else { 32 }
+    let half: u64 = n / 2
+    let start: u64 = ROOM / 32 * n
+    let fine: i64 = if wide { 20 } else { 21 }
+    let at: u64 = start
+    for s in 0..count {
+        at -= n
+        if wide {
+            let x: [i32; 64] = [0; 64]
+            for b in 0..32u64 { x[b] = bands[b * apart + s] }
+            t.wide_half(mut x, mut p.turned[at..at + 64])
+        } else {
+            let x: [i32; 32] = [0; 32]
+            for b in 0..32u64 { x[b] = bands[b * apart + s] }
+            t.half(mut x, mut p.turned[at..at + 32])
+        }
+        let v: [i32] = p.turned[at..at + 16 * n]
+        for i in 0..half {
+            let (a, b, c, d) = (p.rest[i].to_i64() << fine, p.rest[half + i].to_i64() << fine, 0i64, 0i64)
+            for k in 0..8u64 {
+                let j: u64 = k * 2 * n
+                a += filter[i + j].to_i64() * v[i + j].to_i64()
+                b += filter[i + j + half].to_i64() * v[half - 1 - i + j].to_i64()
+                c += filter[i + j + n].to_i64() * v[half + i + j].to_i64()
+                d += filter[i + j + n + half].to_i64() * v[n - 1 - i + j].to_i64()
+            }
+            let round: i64 = 1i64 << (fine - 1)
+            out[s * n + i] = clip(((a + round) >> fine).to_i32())
+            out[s * n + half + i] = clip(((b + round) >> fine).to_i32())
+            p.rest[i] = ((c + round) >> fine).to_i32()
+            p.rest[half + i] = ((d + round) >> fine).to_i32()
+        }
+    }
+    std.slice.copy_within(mut p.turned, start, at, 15 * n)
+}
+
+/// Fills in the low channel, of which there's one sample for every 64 or 128. `low` starts with the last seven of
+/// before.
+@overflow(wrap)
+priv fn fill_low(low: [i32], every: u64, mut out: [i32]) {
+    for s in 0..out.len() / every {
+        for i in 0..every {
+            let sum: i64 = 0
+            if every == 64 {
+                let row: u64 = if i < 32 { i } else { 63 - i }
+                for k in 0..8u64 { sum += LOW_EXACT[row * 8 + if i < 32 { k } else { 7 - k }].to_i64() * low[7 + s - k].to_i64() }
+            } else {
+                for k in 0..4u64 { let j: u64 = i + 128 * k; sum += LOW[if j < 256 { j } else { 511 - j }].to_i64() * 2 * low[7 + s - k].to_i64() }
+            }
+            out[s * every + i] = clip(((sum + 0x40_0000) >> 23).to_i32())
+        }
+    }
+}
