@@ -43,6 +43,11 @@ pub struct Reader {
     /// Whether the last packet needs no others.
     pub key: bool = false,
     priv lists: Vec<List> = [],
+    /// Tracks whose packets are kept along with the sound of their time, and those packets.
+    pub also: Vec<u64> = [],
+    pub asides: Vec<bloodamp.webm.Aside> = [],
+    /// Tracks that others name as their chapters. Those have words too, but nobody says them.
+    priv chapters: Vec<u64> = [],
     /// Ticks to a second.
     priv scale: u64 = 1000,
     /// What a music shop's file says about silence at its start, and how long it really is, in frames.
@@ -148,7 +153,7 @@ pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error
             r.lists[i].skip = (r.silence.to_f64() * per).to_i64()
             r.lists[i].end = .Some(((r.silence + r.frames).to_f64() * per).to_i64())
         }
-        if r.lists[i].packets.is_empty() { continue }
+        if r.lists[i].packets.is_empty() || r.tracks[i].kind == bloodamp.webm.WORDS { continue }
         let last: Packet = r.lists[i].packets[r.lists[i].packets.len() - 1]
         let end: i64 = r.lists[i].end ?? (last.time + std.num.max(last.shift, 0).to_i64() + r.lists[i].lasts.to_i64())
         r.length = std.num.max(r.length, std.num.max(when(r.lists[i], end), 0).to_u64())
@@ -188,6 +193,12 @@ priv fn Reader.learn(mut r: Reader, d: [u8]) {
         }
         continue(at)
     }
+    let i: u64 = 0
+    while i < r.tracks.len() {
+        if !r.chapters.contains(r.tracks[i].number) || r.tracks[i].kind != bloodamp.webm.WORDS { i += 1; continue }
+        let _ = r.tracks.remove(i) ?? bloodamp.webm.Track {}
+        let _ = r.lists.remove(i) ?? List {}
+    }
     for (number, x) in defaults {
         for i in 0..r.tracks.len() { if r.tracks[i].number == number.to_u64() { r.lists[i].lasts = x[0]; r.lists[i].size = x[1]; r.lists[i].flags = x[2] } }
     }
@@ -213,6 +224,7 @@ priv fn Reader.learn_track(mut r: Reader, d: [u8]) {
         match p.id {
             0x746b6864 => {
                 let long: bool = !e.is_empty() && e[0] == 1
+                t.marked = word(e, 0) & 1 != 0
                 t.number = word(e, if long { 20 } else { 12 }).to_u64()
                 let m: u64 = if long { 52 } else { 40 }
                 t.turned = turned(word(e, m), word(e, m + 4), word(e, m + 12), word(e, m + 16))
@@ -220,12 +232,28 @@ priv fn Reader.learn_track(mut r: Reader, d: [u8]) {
                 t.show_h = (word(e, m + 40) >> 16).to_u64()
             },
             0x65647473 => { let k: u64 = 0; if child(e, mut k) is .Some(q) { if q.id == 0x656c7374 { edits = e[q.from..q.to] } } },
+            0x74726566 => loop (at: u64 = 0) {
+                let .Some(q) = child(e, mut at) else { break }
+                if q.id == 0x63686170 { for k in 0..std.num.min((q.to - q.from) / 4, 64) { r.chapters.push(word(e, q.from + k * 4).to_u64()) } }
+                continue(at)
+            },
+            UDTA => loop (at: u64 = 0) {
+                let .Some(q) = child(e, mut at) else { break }
+                if q.id == 0x6e616d65 { t.name = bloodamp.tags.clean(std.text.from_utf8_lossy(e[q.from..std.num.min(q.to, q.from + 4096)])) }
+                continue(at)
+            },
             0x6d646961 => loop (at: u64 = 0) {
                 let .Some(q) = child(e, mut at) else { break }
                 let f: [u8] = e[q.from..q.to]
                 match q.id {
-                    0x6d646864 => l.scale = clock(f),
-                    0x68646c72 => if t.kind == 0 { t.kind = match word(f, 8) { 0x76696465 => 1, 0x736f756e => 2, _ => 9 } },
+                    0x6d646864 => {
+                        l.scale = clock(f)
+                        // Three letters, in five bits each.
+                        let o: u64 = if !f.is_empty() && f[0] == 1 { 32 } else { 20 }
+                        let x: u32 = word(f, o) >> 16
+                        if x > 0x400 && x < 0x7fff { t.tongue = std.text.from_utf8_lossy([(x >> 10 & 31).to_u8() + 96, (x >> 5 & 31).to_u8() + 96, (x & 31).to_u8() + 96]) }
+                    },
+                    0x68646c72 => if t.kind == 0 { t.kind = match word(f, 8) { 0x76696465 => 1, 0x736f756e => 2, 0x7362746c | 0x74657874 | 0x73756274 | 0x636c6370 => bloodamp.webm.WORDS, _ => 9 } },
                     0x6d696e66 => loop (at: u64 = 0) {
                         let .Some(q) = child(f, mut at) else { break }
                         if q.id == 0x7374626c { let g: [u8] = f[q.from..q.to]; learn_list(g, mut t, mut l, mut packets, r.size) }
@@ -239,7 +267,7 @@ priv fn Reader.learn_track(mut r: Reader, d: [u8]) {
         }
         continue(at)
     }
-    if t.kind > 2 || t.kind == 0 || t.codec.is_empty() { return }
+    if t.kind != 1 && t.kind != 2 && t.kind != bloodamp.webm.WORDS || t.codec.is_empty() || t.codec == "text" { return }
     l.packets = packets
     learn_edits(edits, mut l, r.scale)
     r.tracks.push(t)
@@ -296,7 +324,7 @@ priv fn learn_list(d: [u8], mut t: bloodamp.webm.Track, mut l: List, mut out: Ve
         }
         continue(at)
     }
-    if t.kind > 2 { return }
+    if t.kind != 1 && t.kind != 2 && t.kind != bloodamp.webm.WORDS { return }
     let count: u64 = std.num.min(word(if s.small.is_empty() { s.sizes } else { s.small }, 8).to_u64(), PACKETS)
     let same: u32 = if s.small.is_empty() { word(s.sizes, 4) } else { 0 }
     let bits: u32 = word(s.small, 4) & 255
@@ -352,11 +380,13 @@ priv fn learn_codec(d: [u8], mut t: bloodamp.webm.Track) {
     t.codec = match p.id {
         0x61766331 | 0x61766333 => "V_MPEG4/ISO/AVC", 0x68766331 | 0x68657631 => "V_MPEGH/ISO/HEVC", 0x61763031 => "V_AV1", 0x76703038 => "V_VP8",
         0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 | 0x6d730055 => "A_MPEG/L3",
+        0x74783367 => "S_TX3G", 0x77767474 => "S_WVTT",
         0x64747363 | 0x64747368 | 0x6474736c | 0x64747365 => "A_DTS", 0x6d6c7061 => "A_TRUEHD",
         0x616c6163 => "ALAC", 0x6d703476 => "MPEG-4 video", 0x656e6376 | 0x656e6361 => "locked",
         _ => bloodamp.tags.clean(std.text.from_utf8_lossy(d[p.from - 4..p.from])),
     }
     if t.codec == "locked" { t.codec = if t.kind == 1 { "locked pictures" } else { "locked sound" }; t.packed = true }
+    if t.kind == bloodamp.webm.WORDS { t.forced = t.codec == "S_TX3G" && word(e, 8) >> 31 == 1; return }
     let inside: u64 = 78
     if t.kind == 1 {
         if e.len() < 78 { return }
@@ -548,6 +578,38 @@ pub struct Place { priv next: u64 }
 
 pub fn Reader.place(r: Reader, number: u64) -> Place { Place { next: if r.list(number) is .Some(i) { r.lists[i].next } else { 0 } } }
 pub fn Reader.go_back(mut r: Reader, number: u64, p: Place) { if r.list(number) is .Some(i) { r.lists[i].next = p.next } }
+
+/// Keeps what there is to read up to `to`.
+pub fn Reader.gather(mut r: Reader, to: i64) needs { std.sys.Fs } {
+    for number in r.also {
+        let .Some(i) = r.list(number) else { continue }
+        loop {
+            let k: u64 = r.lists[i].next
+            if k >= r.lists[i].packets.len() { break }
+            let p: Packet = r.lists[i].packets[k]
+            let from: i64 = when(r.lists[i], p.time + p.shift.to_i64())
+            if from > to { break }
+            r.lists[i].next = k + 1
+            // Two bytes say that there's nothing to read.
+            if p.size <= 2 || p.size.to_u64() > bloodamp.webm.TEXT { continue }
+            let end: i64 = if k + 1 < r.lists[i].packets.len() { r.lists[i].packets[k + 1].time } else { p.time + r.lists[i].lasts.to_i64() }
+            let data: Vec<u8> = r.some(p.at, p.size.to_u64())
+            r.asides.push(bloodamp.webm.Aside { track: number, at: from, lasts: .Some(std.num.max(when(r.lists[i], end) - when(r.lists[i], p.time), 0).to_u64()), data })
+        }
+    }
+}
+
+/// A few bytes from elsewhere in the file, which leave what's in memory alone.
+priv fn Reader.some(r: Reader, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let d: std.bytes.Bytes = std.bytes.Bytes.new()
+    let path: str = r.path.clone()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while d.len() < n { if std.sys.Fs.read_at(fd, at + d.len(), n - d.len(), mut d)? == 0 { break } }
+    } catch { std.sys.IoError { .. } => () }
+    if d.len() < n { [] } else { d.view_range(0, n).to_vec() }
+}
 
 /// Goes to the last packet before `to` that needs no others.
 pub fn Reader.seek(mut r: Reader, number: u64, to: i64) {

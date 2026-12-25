@@ -19,10 +19,15 @@ priv const TRACKS: u64 = 0x1654ae6b
 priv const INFO: u64 = 0x1549a966
 priv const SEEK_HEAD: u64 = 0x114d9b74
 
-/// The pictures or the sound of a film.
+/// The kind of a track that has words to read.
+pub const WORDS: u64 = 17
+/// The most that one piece of text takes. What's bigger isn't text.
+pub const TEXT: u64 = 65536
+
+/// The pictures or the sound of a film, or words to read with them.
 pub struct Track {
     pub number: u64 = 0,
-    /// 1 for pictures, 2 for sound.
+    /// 1 for pictures, 2 for sound, or `WORDS`.
     pub kind: u64 = 0,
     pub codec: str = "",
     /// What the decoder needs before the first packet.
@@ -49,6 +54,22 @@ pub struct Track {
     pub full: bool = false,
     pub rate: f64 = 8000.0,
     pub channels: u64 = 1,
+    /// The letters for its language, and what it's called.
+    pub tongue: str = "",
+    pub name: str = "",
+    /// Whether it's one to take when nobody chooses, and whether it's only for what's foreign in the film.
+    pub marked: bool = true,
+    pub forced: bool = false,
+    /// Every packet is packed as zlib does it.
+    pub zipped: bool = false,
+}
+
+/// A packet that was passed on the way to others.
+pub struct Aside {
+    pub track: u64,
+    pub at: i64,
+    pub lasts: Option<u64> = .None,
+    pub data: Vec<u8>,
 }
 
 @derive(Copy)
@@ -85,6 +106,12 @@ pub struct Reader {
     priv laces: Vec<(u64, u64)> = [],
     priv lace: u64 = 0,
     priv stamp: u64 = 0,
+    /// Tracks whose packets are kept when they're passed, and those packets.
+    pub also: Vec<u64> = [],
+    pub asides: Vec<Aside> = [],
+    /// How long the packets in this group last, if it has said so, and which of the asides came from it.
+    priv lasts: Option<u64> = .None,
+    priv kept: Option<u64> = .None,
 }
 
 pub fn is_webm(d: [u8]) -> bool { d.len() >= 4 && std.bytes.load_u32_be(d, 0) == 0x1a45dfa3 }
@@ -291,16 +318,26 @@ priv fn Reader.learn_tag(mut r: Reader, d: [u8]) {
 priv fn ns(time: u64, scale: u64) -> u64 { std.num.min(time, 1_000_000_000_000_000_000 / scale) * scale }
 
 priv fn track(d: [u8]) -> Track {
-    let t: Track = Track {}
+    // One that says nothing about it is in English.
+    let t: Track = Track { tongue: "eng" }
+    let newer: bool = false
     loop (at: u64 = 0) {
         let .Some(p) = child(d, mut at) else { break }
         let e: [u8] = d[p.from..p.to]
         match p.id {
+            0x22b59c => if !newer { t.tongue = text(d, p) },
+            0x22b59d => { newer = true; t.tongue = text(d, p) },
+            0x536e => t.name = text(d, p),
+            0x88 => t.marked = whole(d, p) != 0,
+            0x55aa => t.forced = whole(d, p) != 0,
             0xd7 => t.number = whole(d, p),
             0x83 => t.kind = whole(d, p),
             0x86 => t.codec = text(d, p),
             0x63a2 => t.setup = e.to_vec(),
-            0x6d80 => match same(e) { .Some(x) => t.same = x, .None => t.packed = true },
+            0x6d80 => {
+                let (how, what) = same(e)
+                if how == .Same { t.same = what } else if how == .Zipped { t.zipped = true; t.packed = true } else { t.packed = true }
+            },
             0x56aa => t.delay = std.num.min(whole(d, p), 1_000_000_000),
             0xe0 => loop (at: u64 = 0) {
                 let .Some(q) = child(e, mut at) else { break }
@@ -338,19 +375,23 @@ priv fn track(d: [u8]) -> Track {
     t
 }
 
-/// What to put back at the start of every packet, if that's all that was done to them.
-priv fn same(d: [u8]) -> Option<Vec<u8>> {
+/// What was done to every packet.
+@derive(Copy, Eq)
+priv enum Done { Same, Zipped, Else }
+
+/// What that was, and for the first what to put back at their start.
+priv fn same(d: [u8]) -> (Done, Vec<u8>) {
     let what: Vec<u8> = []
     let at: u64 = 0
-    let .Some(p) = child(d, mut at) else { return .None }
+    let .Some(p) = child(d, mut at) else { return (.Else, what) }
     // Two things done, one after the other, would need undoing in order.
-    if p.id != 0x6240 || child(d, mut at).is_some() { return .None }
+    if p.id != 0x6240 || child(d, mut at).is_some() { return (.Else, what) }
     let e: [u8] = d[p.from..p.to]
     let how: u64 = 0
     loop (at: u64 = 0) {
         let .Some(q) = child(e, mut at) else { break }
         // Only for packets, and only packed rather than locked.
-        if q.id == 0x5032 && whole(e, q) != 1 || q.id == 0x5033 && whole(e, q) != 0 { return .None }
+        if q.id == 0x5032 && whole(e, q) != 1 || q.id == 0x5033 && whole(e, q) != 0 { return (.Else, what) }
         if q.id == 0x5034 {
             let c: [u8] = e[q.from..q.to]
             loop (at: u64 = 0) {
@@ -361,7 +402,7 @@ priv fn same(d: [u8]) -> Option<Vec<u8>> {
         }
         continue(at)
     }
-    if how == 3 { .Some(what) } else { .None }
+    (if how == 3 { .Same } else if how == 0 { .Zipped } else { .Else }, what)
 }
 
 /// The first cluster from `at` on that starts before `to`.
@@ -419,15 +460,18 @@ priv fn Reader.measure(mut r: Reader) needs { std.sys.Fs } {
     }
 }
 
-priv fn Reader.jump(mut r: Reader, at: u64) { r.at = at; r.end = 0; r.time = 0; r.laces.clear(); r.lace = 0 }
+priv fn Reader.jump(mut r: Reader, at: u64) { r.at = at; r.end = 0; r.time = 0; r.laces.clear(); r.lace = 0; r.lasts = .None; r.kept = .None }
 
-/// Where a reader is.
-@derive(Copy)
-pub struct Place { priv at: u64, priv end: u64, priv time: u64 }
+/// Where a reader is, with what it hasn't given yet of a block that it has begun.
+pub struct Place { priv at: u64, priv end: u64, priv time: u64, priv laces: Vec<(u64, u64)>, priv stamp: u64 }
 
-/// Good for going back to, but for packets that share a block with one already taken.
-pub fn Reader.place(r: Reader) -> Place { Place { at: r.at, end: r.end, time: r.time } }
-pub fn Reader.go_back(mut r: Reader, p: Place) { r.jump(p.at); r.end = p.end; r.time = p.time }
+pub fn Reader.place(r: Reader) -> Place { Place { at: r.at, end: r.end, time: r.time, laces: r.laces[std.num.min(r.lace, r.laces.len())..].to_vec(), stamp: r.stamp } }
+/// How far into the file a place is.
+pub fn Place.at(p: Place) -> u64 { p.at }
+pub fn Reader.go_back(mut r: Reader, p: Place) { r.jump(p.at); r.end = p.end; r.time = p.time; r.laces = p.laces.clone(); r.stamp = p.stamp }
+
+/// To be called once the asides are taken.
+pub fn Reader.forget(mut r: Reader) { r.kept = .None }
 
 /// Goes back to the start.
 pub fn Reader.start(mut r: Reader) { r.jump(r.first) }
@@ -475,9 +519,16 @@ pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<u64> 
         }
         match p.id {
             CLUSTER => { r.at = p.from; r.end = if p.open { 0 } else { p.to } },
-            SEGMENT | 0xa0 => r.at = p.from,
+            SEGMENT => r.at = p.from,
+            0xa0 => { r.at = p.from; r.lasts = .None; r.kept = .None },
+            0x9b => {
+                let d: Vec<u8> = r.contents(p)
+                r.lasts = .Some(ns(whole(d, Part { id: 0, from: 0, to: d.len(), open: false }), r.scale))
+                if r.kept is .Some(i) { if i < r.asides.len() { r.asides[i].lasts = r.lasts } }
+                r.at = p.to
+            },
             0xe7 => { let d: Vec<u8> = r.contents(p); r.time = whole(d, Part { id: 0, from: 0, to: d.len(), open: false }); r.at = p.to },
-            0xa3 | 0xa1 => { r.at = p.to; r.unpack(p, number) },
+            0xa3 | 0xa1 => { r.at = p.to; if p.id == 0xa3 { r.lasts = .None; r.kept = .None }; r.unpack(p, number) },
             _ => {
                 r.at = p.to
                 if p.open { r.at = r.size }
@@ -499,12 +550,21 @@ priv fn Reader.unpack(mut r: Reader, p: Part, wanted: u64) needs { std.sys.Fs } 
     let d: [u8] = r.data.view_range(start, start + std.num.min(to - p.from, 2100))
     let at: u64 = 0
     let of: u64 = digits(d, mut at, false) ?? 0
-    if wanted > 0 && of != wanted || at + 3 > d.len() { return }
+    let aside: bool = of != wanted && r.also.contains(of)
+    if wanted > 0 && of != wanted && !aside || at + 3 > d.len() { return }
     let off: i64 = std.bytes.load_i16_be(d, at).to_i64()
     let time: u64 = if off < 0 { r.time - std.num.min((-off).to_u64(), r.time) } else { r.time.wrapping_add(off.to_u64()) }
     r.stamp = ns(time, r.scale)
     let how: u8 = d[at + 2] >> 1 & 3
     at += 3
+    if aside {
+        let from: u64 = p.from + at
+        if how != 0 || to - from > TEXT || !r.have(from, to - from) { return }
+        let data: Vec<u8> = r.data.view_range(from - r.from, to - r.from).to_vec()
+        r.kept = .Some(r.asides.len())
+        r.asides.push(Aside { track: of, at: r.stamp.to_i64(), lasts: r.lasts, data })
+        return
+    }
     if how == 0 { r.laces.push((p.from + at, to)); return }
     if at >= d.len() { return }
     let count: u64 = d[at].to_u64() + 1

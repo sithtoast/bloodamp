@@ -243,19 +243,57 @@ pub struct Picture {
     pub advance: f32 = 0.0,
 }
 
-pub fn Font.draw(f: Font, g: u64, size: f32) -> Picture {
+/// Draws a glyph. `lean` is how far its top goes to the right, as a part of its height.
+pub fn Font.draw(f: Font, g: u64, size: f32, lean: f32) -> Picture {
     let k: f32 = size / f.units
     let advance: f32 = f.advance(g, size)
     let at: u64 = f.outline_at(g)
     if at == 0 { return Picture { advance } }
-    let left: f32 = std.f32.floor(i16_at(f.d, at + 2) * k) - 1.0
+    let low: f32 = i16_at(f.d, at + 4) * k * lean
+    let high: f32 = i16_at(f.d, at + 8) * k * lean
+    let left: f32 = std.f32.floor(i16_at(f.d, at + 2) * k + low) - 1.0
     let top: f32 = std.f32.floor(- i16_at(f.d, at + 8) * k) - 1.0
-    let right: f32 = std.f32.ceil(i16_at(f.d, at + 6) * k) + 1.0
+    let right: f32 = std.f32.ceil(i16_at(f.d, at + 6) * k + high) + 1.0
     let bottom: f32 = std.f32.ceil(- i16_at(f.d, at + 4) * k) + 1.0
     if right <= left || bottom <= top || right - left > 2048.0 || bottom - top > 2048.0 { return Picture { advance } }
     let r: bloodamp.canvas.Raster = bloodamp.canvas.raster((right - left).to_u64(), (bottom - top).to_u64())
-    f.trace(g, Place { a: k, b: 0.0, c: 0.0, d: - k, e: - left, f: - top }, mut r, 0)
+    f.trace(g, Place { a: k, b: 0.0, c: k * lean, d: - k, e: - left, f: - top }, mut r, 0)
     Picture { mask: r.cover(), w: r.w, x: left.to_i64(), y: top.to_i64(), advance }
+}
+
+/// The same shape, `r` dots larger all around.
+@overflow(wrap)
+priv fn Picture.grown(p: Picture, r: f32) -> Picture {
+    if p.w == 0 { return Picture { advance: p.advance } }
+    let more: i64 = std.f32.ceil(r).to_i64()
+    let w: i64 = p.w.to_i64()
+    let h: i64 = p.mask.len().to_i64() / w
+    let wide: i64 = w + more * 2
+    let mask: Vec<u8> = std.Vec.filled((wide * (h + more * 2)).to_u64(), 0u8)
+    // How much of a dot reaches those around it.
+    let near: Vec<(i64, u32)> = []
+    for y in -more..=more {
+        for x in -more..=more {
+            let part: f32 = std.f32.clamp(r + 0.5 - std.f32.sqrt((x * x + y * y).to_f32()), 0.0, 1.0)
+            if part > 0.0 { near.push((y * wide + x, (part * 256.0).to_u32())) }
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i: u64 = (y * w + x).to_u64()
+            let a: u32 = p.mask[i].to_u32()
+            if a == 0 { continue }
+            let to: i64 = (y + more) * wide + x + more
+            // What's inside the shape has nothing to add but itself.
+            if a == 255 && x > 0 && y > 0 && x + 1 < w && y + 1 < h && p.mask[i - 1] == 255 && p.mask[i + 1] == 255 && p.mask[i - p.w] == 255 && p.mask[i + p.w] == 255 { mask[to.to_u64()] = 255; continue }
+            for (off, part) in near {
+                let o: u64 = (to + off).to_u64()
+                let v: u8 = (a * part >> 8).to_u8()
+                if v > mask[o] { mask[o] = v }
+            }
+        }
+    }
+    Picture { mask, w: wide.to_u64(), x: p.x - more, y: p.y - more, advance: p.advance }
 }
 
 /// The fonts in use, best first, and the letters drawn so far.
@@ -389,15 +427,45 @@ pub fn Type.width_even(t: Type, text: str, size: f32) -> f32 {
     w
 }
 
-priv fn char_str(c: u32) -> str { let s: str = ""; push_char(mut s, c); s }
+pub fn char_str(c: u32) -> str { let s: str = ""; push_char(mut s, c); s }
 
 /// Draws one letter and answers how far to move on.
 priv fn Type.letter(mut t: Type, mut c: bloodamp.canvas.Canvas, ch: u32, x: f32, y: f32, size: f32, color: u32) -> f32 {
     let (f, g) = t.look_up(ch)
     let key: u64 = (f << 48) | (g << 24) | (size * 16.0).to_u64()
     if t.drawn.len() > 4000 { t.drawn = Map.new() }
-    if !t.drawn.contains(key) { let p: Picture = t.fonts[f].draw(g, size); t.drawn.insert(key, p) }
+    if !t.drawn.contains(key) { let p: Picture = t.fonts[f].draw(g, size, 0.0); t.drawn.insert(key, p) }
     let .Some(p) = t.drawn.get_view(key) else { return 0.0 }
     c.stamp(p.mask, p.w, std.f32.round(x).to_i64() + p.x, std.f32.round(y).to_i64() + p.y, color)
     p.advance
+}
+
+/// How far leaning letters lean.
+priv const LEAN: f32 = 0.2
+
+/// Writes white letters with a dark edge, which can be read on any picture. `bloodamp.words` says how those that
+/// lean are marked, and `leans` is whether they do so far.
+pub fn Type.write_edged(mut t: Type, mut c: bloodamp.canvas.Canvas, text: str, x: f32, y: f32, size: f32, edge: f32, mut leans: bool) {
+    // All of the edges come first, so that none is on another letter.
+    let start: bool = leans
+    for turn in 0..2u64 {
+        let pen: f32 = x
+        leans = start
+        for ch in text.chars() {
+            if ch == bloodamp.words.LEAN.to_u32() { leans = true } else if ch == bloodamp.words.UPRIGHT.to_u32() { leans = false }
+            if silent(ch) { continue }
+            let (f, g) = t.look_up(ch)
+            let plain: u64 = (f << 48) | (g << 24) | (size * 16.0).to_u64() | (if leans { 1u64 << 40 } else { 0 })
+            let edged: u64 = plain | 1u64 << 41
+            if t.drawn.len() > 4000 { t.drawn = Map.new() }
+            if !t.drawn.contains(plain) { let p: Picture = t.fonts[f].draw(g, size, if leans { LEAN } else { 0.0 }); t.drawn.insert(plain, p) }
+            if turn == 0 && !t.drawn.contains(edged) {
+                let p: Picture = if t.drawn.get_view(plain) is .Some(q) { q.grown(edge) } else { Picture {} }
+                t.drawn.insert(edged, p)
+            }
+            let .Some(p) = t.drawn.get_view(if turn == 0 { edged } else { plain }) else { continue }
+            c.stamp(p.mask, p.w, std.f32.round(pen).to_i64() + p.x, std.f32.round(y).to_i64() + p.y, if turn == 0 { 0 } else { 0xffffff })
+            pen += p.advance
+        }
+    }
 }

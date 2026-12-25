@@ -7,6 +7,7 @@ It plays:
 - WAV, FLAC, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
 - Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9 or AV1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
 - M4A: AAC sound on its own
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
@@ -39,8 +40,12 @@ A video fills the window, which takes on its size. The controls show while the m
 |---|---|
 | `f`, or a double click | full screen and back. Esc also leaves it. |
 | `v` | shows the list of songs beside the picture, and hides it again |
+| `s` | the next subtitles, or none |
+| `a` | the next audio track. This works in the terminal too. |
 
-The two buttons at the top right do the same.
+There are buttons for these at the top right. The one with two lines of text shows all the audio tracks and subtitles to pick from, and is only there if a film has a choice.
+
+An `.srt` file belongs to a film if it's in the same folder and has the same name, perhaps with a language after it: `Film.srt` or `Film.en.srt` for `Film.mkv`. Others can be dropped on the film. Subtitles start switched on if they're in a file with exactly the film's name, if the film says they translate its foreign parts, or if it says to show them and they're in another language than the sound. After that, what you choose goes for the next films too, until you quit.
 
 `--volume` and `--start` set where it begins, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
 
@@ -83,7 +88,9 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - A picture as bright as an HDR screen could show it
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
 - Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
-- Subtitles, a choice of audio track, or decoding on the graphics card
+- Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
+- Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
+- Decoding on the graphics card
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
@@ -103,6 +110,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
+- `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles.
 - `src/h264.blood`: H.264 pictures, starting with what a stream says about itself. `h264_bits.blood` reads the codes, `h264_slice.blood` the blocks and `h264_move.blood` how they move. `h264_refs.blood` keeps the pictures that others refer to, `h264_guess.blood` makes the blocks, `h264_smooth.blood` smooths the seams, and `h264_tables.blood` has the numbers.
 - `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.
 - `src/aac.blood`, `aac_tables.blood`: AAC sound

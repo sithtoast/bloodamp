@@ -46,9 +46,15 @@ pub fn has_ending(name: str, endings: [str]) -> bool {
 
 /// Prints what a file is.
 priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bloodamp.pcm.Error } {
-    let i: bloodamp.pcm.Info = load(path)?.info
+    let s: bloodamp.song.Song = load(path)?
+    s.set_words(bloodamp.tracks.Like {})
+    let i: bloodamp.pcm.Info = s.info.clone()
     let long: str = if i.frames > 0 { bloodamp.screen.clock((i.seconds() + 0.5).to_u64()) } else { "?" }
     std.sys.Stdio.write_out("$long  ${bloodamp.player.label(i, path)}  (${bloodamp.player.describe(i)})\n") ?? ()
+    for c in s.choices() {
+        if !c.sound && c.n == bloodamp.tracks.OFF { continue }
+        std.sys.Stdio.write_out("      ${if c.sound { "Sound" } else { "Subtitles" }}: ${bloodamp.tags.clean(c.name)}\n") ?? ()
+    }
 }
 
 /// Says what went wrong, in a box if there's no console to say it on.

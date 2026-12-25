@@ -5,10 +5,14 @@ namespace bloodamp.screen
 @derive(Copy, Eq)
 pub enum Key {
     Quit, Pause, Next, Previous, Back, Forward, Louder, Softer, Start
+    /// A film's next sound, and its next words.
+    Voice, Words
     /// What only a pointer can ask for.
     Seek { ms: u64 }
     Volume { percent: u32 }
     Song { n: u64 }
+    /// One of the choices in a film.
+    Choose { sound: bool, n: u64 }
 }
 
 pub linear struct Screen {
@@ -118,6 +122,8 @@ pub fn letter(c: u8) -> Option<Key> {
         '+' | '=' | 'k' => .Some(.Louder),
         '-' | 'j' => .Some(.Softer),
         '0' => .Some(.Start),
+        'a' => .Some(.Voice),
+        's' => .Some(.Words),
         _ => .None,
     }
 }

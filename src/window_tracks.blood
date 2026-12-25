@@ -1,0 +1,164 @@
+/// The part of the window that's about a film's sounds and words: the menu to choose from, and the words on the
+/// picture.
+namespace bloodamp.window
+
+/// How high a line of the menu is, and how wide all of it, in dots of a plain screen.
+priv const LINE: f32 = 26.0
+priv const WIDE: f32 = 300.0
+
+/// A line of the menu: a choice, or what the ones below it are.
+priv struct Line { text: str, choice: Option<u64> = .None }
+
+priv fn Window.lines(w: Window) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let sounds: u64 = 0
+    for c in w.choices { if c.sound { sounds += 1 } }
+    if sounds > 0 { out.push(Line { text: "Sound" }) }
+    for i in 0..w.choices.len() {
+        if i == sounds { out.push(Line { text: "Subtitles" }) }
+        out.push(Line { text: w.choices[i].name.clone(), choice: .Some(i) })
+    }
+    out
+}
+
+/// Where the menu is, and how many lines of it fit.
+@derive(Copy)
+priv struct Card { x: f32, y: f32, w: f32, h: f32, fit: u64, from: u64 }
+
+priv fn Window.card(w: Window, l: Layout, count: u64) -> Card {
+    let wide: f32 = std.f32.min(WIDE * l.u, l.right - l.left)
+    let y: f32 = 50.0 * l.u
+    let fit: u64 = std.num.min(std.f32.max((l.h - y - 24.0 * l.u) / (LINE * l.u), 1.0).to_u64(), count)
+    Card { x: l.right - wide, y, w: wide, h: fit.to_f32() * LINE * l.u + 12.0 * l.u, fit, from: std.num.min(w.menu_from, count - fit) }
+}
+
+/// Takes over what there is to choose from. Without any, there's no menu.
+pub fn Window.set_choices(mut w: Window, v: View) {
+    if w.choices == v.choices { return }
+    w.choices = v.choices.clone()
+    w.changed = true
+    if w.choices.is_empty() { w.menu = false }
+}
+
+pub fn Window.show_menu(mut w: Window, on: bool) {
+    w.menu = on && !w.choices.is_empty()
+    w.menu_from = 0
+    // What it says could be in the way.
+    if w.menu { w.notice = "" }
+    w.over = .Nothing
+    w.changed = true
+}
+
+pub fn Window.menu_wheel(mut w: Window, up: bool) {
+    let count: u64 = w.lines().len()
+    let k: Card = w.card(w.layout(), count)
+    w.menu_from = if up { k.from - std.num.min(k.from, 3) } else { std.num.min(k.from + 3, count - k.fit) }
+}
+
+/// What's at `x`, `y` in the menu, or nothing if that's beside it.
+pub fn Window.menu_spot(w: Window, l: Layout, x: f32, y: f32) -> Spot {
+    let all: Vec<Line> = w.lines()
+    let k: Card = w.card(l, all.len())
+    if x < k.x || x >= k.x + k.w || y < k.y || y >= k.y + k.h { return .Nothing }
+    let n: u64 = k.from + std.f32.max((y - k.y - 6.0 * l.u) / (LINE * l.u), 0.0).to_u64()
+    if n >= k.from + k.fit { return .Menu }
+    if all[n].choice is .Some(i) { .Choice { n: i } } else { .Menu }
+}
+
+pub fn Window.draw_menu(mut w: Window, l: Layout) {
+    if !w.menu { return }
+    let u: f32 = l.u
+    let all: Vec<Line> = w.lines()
+    let k: Card = w.card(l, all.len())
+    w.c.round(k.x - u, k.y - u, k.w + 2.0 * u, k.h + 2.0 * u, 9.0 * u, TRACK)
+    w.c.round(k.x, k.y, k.w, k.h, 8.0 * u, PANEL)
+    for i in 0..k.fit {
+        let y: f32 = k.y + 6.0 * u + i.to_f32() * LINE * u
+        let base: f32 = y + LINE * u * 0.5 + 4.5 * u
+        let line: Line = all[k.from + i].clone()
+        let .Some(n) = line.choice else { let _ = w.text.write(mut w.c, line.text, k.x + 12.0 * u, base, 12.0 * u, FAINT); continue }
+        let c: bloodamp.tracks.Choice = w.choices[n].clone()
+        let over: bool = w.over == Spot.Choice { n: n } && !c.bad
+        if over { w.c.round(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 6.0 * u, LIFT) }
+        if c.on { w.c.round(k.x + 14.0 * u, y + (LINE * 0.5 - 4.0) * u, 8.0 * u, 8.0 * u, 4.0 * u, BLOOD) }
+        let name: str = w.text.fit(bloodamp.tags.clean(c.name), 13.0 * u, k.w - 46.0 * u)
+        let _ = w.text.write(mut w.c, name, k.x + 30.0 * u, base, 13.0 * u, if c.bad { FAINT } else if c.on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+    }
+    if k.fit == all.len() { return }
+    let room: f32 = k.h - 12.0 * u
+    let tall: f32 = room * k.fit.to_f32() / all.len().to_f32()
+    w.c.round(k.x + k.w - 5.0 * u, k.y + 6.0 * u + room * k.from.to_f32() / all.len().to_f32(), 3.0 * u, tall, 2.0 * u, FAINT)
+}
+
+/// A screen with two lines of words on it, with its middle at `x`, `y`.
+pub fn Window.draw_tracks_button(mut w: Window, x: f32, y: f32, u: f32) {
+    let on: bool = w.over == .Tracks || w.menu
+    if on { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+    w.c.round(x - 9.0 * u, y - 7.0 * u, 18.0 * u, 14.0 * u, 3.0 * u, if on { TEXT } else { DIM })
+    for b in [(-6.0f32, 5.0f32, -1.0f32), (0.5f32, 5.5f32, -1.0f32), (-6.0f32, 8.0f32, 2.5f32), (3.5f32, 2.5f32, 2.5f32)] { w.c.round(x + b.0 * u, y + b.2 * u, b.1 * u, 1.8 * u, 0.0, if on { LIFT } else { GROUND }) }
+}
+
+/// Breaks text into lines no wider than `room`: at the ends of words, or anywhere if there's no other way.
+pub fn wrap(t: bloodamp.font.Type, text: str, size: f32, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let now: str = ""
+        for word in pieces(line) {
+            let more: str = "$now$word"
+            if t.width(more.trim(), size) <= room { now = more; continue }
+            if !now.trim().is_empty() { out.push(now.trim().clone()) }
+            now = ""
+            if t.width(word.trim(), size) <= room { now = word.clone(); continue }
+            for c in word.chars() {
+                let next: str = "$now${bloodamp.font.char_str(c)}"
+                if now.is_empty() || t.width(next, size) <= room { now = next } else { out.push(now); now = bloodamp.font.char_str(c) }
+            }
+        }
+        if !now.trim().is_empty() { out.push(now.trim().clone()) }
+    }
+    out
+}
+
+/// The parts that a line can be broken between: words with the space after them, and each letter of scripts
+/// that have no spaces.
+priv fn pieces(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now: str = ""
+    for c in line.chars() {
+        let alone: bool = c >= 0x2e80 && c < 0xa000 || c >= 0xf900 && c < 0xfb00 || c >= 0xff00 && c < 0xff61 || c >= 0x20000
+        // These don't start a line.
+        let ends: bool = c == 0x3001 || c == 0x3002 || c == 0xff0c || c == 0xff01 || c == 0xff1f || c == 0x300d || c == 0x300f
+        if alone && !ends && !now.is_empty() { out.push(now); now = "" }
+        now.push(bloodamp.font.char_str(c))
+        if c == 32 { out.push(now); now = "" }
+    }
+    if !now.is_empty() { out.push(now) }
+    out
+}
+
+/// Writes what's said on the picture at `at`, between the heights `from` and `to`.
+pub fn Window.draw_words(mut w: Window, words: bloodamp.words.Said, at: bloodamp.paint.Box, from: f32, to: f32) {
+    if words.is_empty() { return }
+    let u: f32 = w.x.scale()
+    // Large enough for the picture, and for the eye.
+    let size: f32 = std.f32.round(std.f32.max(std.f32.min(at.h.to_f32() * 0.048, at.w.to_f32() * 0.034), 13.0 * u))
+    let step: f32 = std.f32.round(size * 1.25)
+    let edge: f32 = std.f32.max(size * 0.075, 1.2)
+    let margin: f32 = at.h.to_f32() * 0.045
+    let top: f32 = std.f32.max(at.y.to_f32() + margin, from)
+    let bottom: f32 = std.f32.min((at.y + at.h).to_f32() - margin, to)
+    let room: f32 = at.w.to_f32() * 0.92 - edge * 2.0
+    let middle: f32 = at.x.to_f32() + at.w.to_f32() * 0.5
+    if room < size * 2.0 || bottom < top + step { return }
+    let most: u64 = ((bottom - top) / step).to_u64()
+    let above: Vec<str> = if words.top.is_empty() { [] } else { wrap(w.text, words.top, size, room) }
+    above.truncate(most)
+    let below: Vec<str> = if words.bottom.is_empty() { [] } else { wrap(w.text, words.bottom, size, room) }
+    below.truncate(most - above.len())
+    let first: f32 = bottom - below.len().to_f32() * step
+    // Leaning goes on from one line to the next.
+    let leans: bool = false
+    for i in 0..above.len() { let x: f32 = middle - w.text.width(above[i], size) * 0.5; w.text.write_edged(mut w.c, above[i], x, top + i.to_f32() * step + size, size, edge, mut leans) }
+    leans = false
+    for i in 0..below.len() { let x: f32 = middle - w.text.width(below[i], size) * 0.5; w.text.write_edged(mut w.c, below[i], x, first + i.to_f32() * step + size, size, edge, mut leans) }
+}

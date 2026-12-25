@@ -25,6 +25,8 @@ priv const LINGER: u64 = 2_500_000_000
 priv const DOUBLE: u64 = 400_000_000
 /// How long it says that something went wrong.
 priv const READING: u64 = 5_000_000_000
+/// How long it says what was chosen.
+priv const GLANCE: u64 = 2_000_000_000
 /// Keys that only mean something to a window: all of the screen, opening something, and the list.
 priv const KEY_F: u32 = 102
 priv const KEY_O: u32 = 111
@@ -47,6 +49,10 @@ pub struct View {
     pub long_ms: u64 = 0,
     pub playing: bool = false,
     pub volume: u32 = 0,
+    /// What there is to read on a film's picture.
+    pub words: bloodamp.words.Said = bloodamp.words.Said {},
+    /// The sounds and words that a film has, if there's a choice.
+    pub choices: Vec<bloodamp.tracks.Choice> = [],
     /// When this is, on the system's clock.
     pub now: u64 = 0,
 }
@@ -56,6 +62,9 @@ pub struct View {
 pub enum Spot {
     Nothing, Previous, Play, Next, Seek, Volume, Scroll, Picture, List, Screen, Open
     Song { n: u64 }
+    /// The button for a film's sounds and words, what it opens, and what there is to choose there.
+    Tracks, Menu
+    Choice { n: u64 }
     /// These are in the browser: its close button, the folder above, all files, the list's handle.
     Shut, Up, All, Rail
     Place { n: u64 }
@@ -113,6 +122,10 @@ pub linear struct Window {
     /// Something that went wrong, and until when to say so.
     priv notice: str = "",
     priv notice_end: u64 = 0,
+    /// A film's sounds and words, whether they're in view, and the first line of them that is.
+    priv choices: Vec<bloodamp.tracks.Choice> = [],
+    priv menu: bool = false,
+    priv menu_from: u64 = 0,
     priv now: u64 = 0,
 }
 
@@ -148,6 +161,9 @@ pub fn Window.changed(w: Window, now: u64) -> bool {
 /// Says something for a few seconds. With nothing to say, it stops saying what it did.
 pub fn Window.say(mut w: Window, text: str) { w.notice = text.clone(); w.notice_end = w.now + READING; w.changed = true }
 
+/// The same, but not for as long.
+pub fn Window.mention(mut w: Window, text: str) { w.say(text); w.notice_end = w.now + GLANCE }
+
 /// What has been picked or dropped since last time.
 pub fn Window.take_wanted(mut w: Window) -> Vec<str> { std.mem.replace(mut w.wanted, []) }
 
@@ -156,7 +172,7 @@ priv fn Window.is_filled(w: Window) -> bool { w.film.is_some() && w.filled }
 /// The spectrum is in view.
 pub fn Window.shows_bars(w: Window) -> bool { w.film.is_none() && !w.browser.on }
 pub fn Window.shows_controls(w: Window, now: u64) -> bool {
-    !w.is_filled() || !w.playing || now < w.stirred + LINGER || w.held != .Nothing || !(w.over == .Nothing || w.over == .Picture)
+    !w.is_filled() || !w.playing || w.menu || now < w.stirred + LINGER || w.held != .Nothing || !(w.over == .Nothing || w.over == .Picture)
 }
 
 /// Whether that's what it takes to be on already.
@@ -168,6 +184,8 @@ pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bl
     w.bare = false
     let was: bool = w.film.is_some()
     w.film = s
+    w.menu = false
+    w.choices.clear()
     w.changed = true
     w.over = .Nothing
     let .Some(f) = s else {
@@ -205,17 +223,17 @@ priv fn icon() -> Vec<u32> {
 
 /// Where things are, in dots.
 @derive(Copy)
-priv struct Layout {
-    u: f32, w: f32, h: f32,
-    left: f32, right: f32,
-    graph: f32, graph_h: f32,
-    time: f32, seek_l: f32, seek_r: f32,
-    controls: f32, middle: f32,
-    volume_l: f32, volume_r: f32,
-    list: f32, row: f32,
+pub struct Layout {
+    pub u: f32, pub w: f32, pub h: f32,
+    pub left: f32, pub right: f32,
+    pub graph: f32, pub graph_h: f32,
+    pub time: f32, pub seek_l: f32, pub seek_r: f32,
+    pub controls: f32, pub middle: f32,
+    pub volume_l: f32, pub volume_r: f32,
+    pub list: f32, pub row: f32,
 }
 
-priv fn Window.layout(w: Window) -> Layout {
+pub fn Window.layout(w: Window) -> Layout {
     let u: f32 = w.x.scale()
     let wide: f32 = w.c.w.to_f32()
     let high: f32 = w.c.h.to_f32()
@@ -265,10 +283,12 @@ priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     let x: f32 = px.to_f32()
     let y: f32 = py.to_f32()
     let u: f32 = l.u
+    if w.menu { let on: Spot = w.menu_spot(l, x, y); if on != .Nothing { return on } }
     if (y - 28.0 * u).abs() <= 16.0 * u && (x - w.open_x(l)).abs() <= 16.0 * u { return .Open }
     if w.film.is_some() && (y - 28.0 * u).abs() <= 16.0 * u {
         if (x - (l.right - 12.0 * u)).abs() <= 16.0 * u { return .Screen }
         if (x - (l.right - 46.0 * u)).abs() <= 16.0 * u { return .List }
+        if !w.choices.is_empty() && (x - (l.right - 114.0 * u)).abs() <= 16.0 * u { return .Tracks }
     }
     if y >= l.list {
         if x >= l.w - 12.0 * u && w.handle(l).is_some() { return .Scroll }
@@ -294,6 +314,7 @@ priv fn along(x: i64, from: f32, to: f32) -> f32 { if to <= from { 0.0 } else { 
 pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Net, std.sys.Fs } {
     let out: Vec<bloodamp.screen.Key> = []
     w.now = v.now
+    w.set_choices(v)
     for e in w.x.events() {
         match e {
             .Close => out.push(.Quit),
@@ -301,7 +322,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
                 w.stirred = v.now
                 if w.browser.on { w.shelf_key(sym, mut out) }
                 else if sym == KEY_O { w.browse(v.path) }
-                else if sym == bloodamp.x11.ESCAPE { if w.full { w.set_full(false) } }
+                else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
                 else if sym == KEY_F { if w.film.is_some() { w.set_full(!w.full) } }
                 else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
                 else if key(sym) is .Some(k) { out.push(k) }
@@ -332,6 +353,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
                 4 | 5 => {
                     let up: bool = button == 4
                     if w.browser.on { w.shelf_wheel(x, y, up) }
+                    else if w.menu { w.menu_wheel(up); w.move_to(x, y, mut out) }
                     else if w.spot(x, y) == .Volume { out.push(if up { .Louder } else { .Softer }) }
                     else { w.scroll += w.layout().row * (if up { -3.0 } else { 3.0 }); w.move_to(x, y, mut out) }
                 },
@@ -356,6 +378,8 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
 priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
     w.changed = true
+    // A press beside the menu only shuts it.
+    if w.menu && !(spot == .Menu || spot is .Choice { .. }) { w.show_menu(false); return }
     match spot {
         .Previous => out.push(.Previous),
         .Play => out.push(.Pause),
@@ -373,6 +397,11 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
             w.move_to(x, y, mut out)
         },
         .Open => w.browse(v.path),
+        .Tracks => w.show_menu(true),
+        .Choice { n } => if n < w.choices.len() && !w.choices[n].bad {
+            out.push(.Choose { sound: w.choices[n].sound, n: w.choices[n].n })
+            w.show_menu(false)
+        },
         .List => w.show_list(w.filled),
         .Screen => w.set_full(!w.full),
         .Picture => {
@@ -437,6 +466,7 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, std.tasks.Tasks } {
     if !w.x.is_open() { return }
     w.playing = v.playing
+    w.set_choices(v)
     w.now = v.now
     if v.now >= w.notice_end { w.notice = "" }
     w.lit = w.shows_controls(v.now)
@@ -454,11 +484,13 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
         let all: bloodamp.paint.Box = bloodamp.paint.Box { x: l.left.to_u64(), y: l.graph.to_u64(), w: (l.right - l.left).to_u64(), h: l.graph_h.to_u64() }
         w.c.fill(all.x.to_i64(), all.y.to_i64(), all.w.to_i64(), all.h.to_i64(), 0)
         w.painter.paint(mut w.c, p, f, bloodamp.paint.fit(f, all))
+        w.draw_words(v.words, bloodamp.paint.fit(f, all), 0.0, w.c.h.to_f32())
     }
     else { w.draw_bars(s, l) }
     w.draw_time(v, l)
     w.draw_controls(v, l)
     w.draw_list(v, l)
+    w.draw_menu(l)
     w.draw_over()
     w.changed = false
     w.flush()
@@ -472,7 +504,7 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
-    let clear: bool = (!w.lit || within) && !w.dragged && w.notice.is_empty()
+    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && w.notice.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
     if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
     w.painter.paint(mut w.c, p, f, at)
@@ -489,6 +521,11 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
         w.draw_time(v, l)
         w.draw_controls(v, l)
     }
+    // The words make room for the controls, and for what the player has to say.
+    let end: f32 = w.c.h.to_f32()
+    if w.lit { end = l.time - 22.0 * l.u } else if !w.notice.is_empty() { end -= 96.0 * l.u }
+    w.draw_words(v.words, at, if w.lit { 66.0 * l.u } else { 0.0 }, end)
+    w.draw_menu(l)
     w.draw_over()
     w.changed = false
     w.stale = false
@@ -509,7 +546,7 @@ priv fn Window.show_row(mut w: Window, n: u64, l: Layout) {
 
 priv fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
-    let room: f32 = l.right - l.left - (if w.film.is_some() { 106.0 * u } else { 38.0 * u })
+    let room: f32 = l.right - l.left - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
     let title: str = w.text.fit(v.title, 18.0 * u, room)
     let _ = w.text.write(mut w.c, title, l.left, 32.0 * u, 18.0 * u, TEXT)
     let detail: str = w.text.fit(v.detail, 12.0 * u, room)
@@ -519,6 +556,7 @@ priv fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
     w.draw_folder(at, 28.0 * u, u, if w.over == .Open { TEXT } else { DIM })
     if w.film.is_none() { return }
+    if !w.choices.is_empty() { w.draw_tracks_button(l.right - 114.0 * u, 28.0 * u, u) }
     // To the list and back, and to the whole screen and back.
     let y: f32 = 28.0 * u
     for s in [Spot.List, Spot.Screen] {

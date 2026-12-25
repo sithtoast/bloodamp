@@ -1,0 +1,56 @@
+/// Languages: files say them in two or three letters, and people want their names.
+namespace bloodamp.tongue
+
+priv const NAMES: [(str, str); 83] = [
+    ("en eng", "English"), ("es spa", "Spanish"), ("fr fre fra", "French"), ("de ger deu", "German"),
+    ("it ita", "Italian"), ("pt por", "Portuguese"), ("nl dut nld", "Dutch"), ("sv swe", "Swedish"),
+    ("no nor", "Norwegian"), ("nb nob", "Norwegian"), ("nn nno", "Norwegian Nynorsk"), ("da dan", "Danish"),
+    ("fi fin", "Finnish"), ("is ice isl", "Icelandic"), ("pl pol", "Polish"), ("cs cze ces", "Czech"),
+    ("sk slo slk", "Slovak"), ("sl slv", "Slovenian"), ("hr hrv", "Croatian"), ("sr srp", "Serbian"),
+    ("bs bos", "Bosnian"), ("mk mac mkd", "Macedonian"), ("bg bul", "Bulgarian"), ("ro rum ron", "Romanian"),
+    ("hu hun", "Hungarian"), ("sq alb sqi", "Albanian"), ("el gre ell", "Greek"), ("tr tur", "Turkish"),
+    ("ru rus", "Russian"), ("uk ukr", "Ukrainian"), ("be bel", "Belarusian"), ("et est", "Estonian"),
+    ("lv lav", "Latvian"), ("lt lit", "Lithuanian"), ("ka geo kat", "Georgian"), ("hy arm hye", "Armenian"),
+    ("az aze", "Azerbaijani"), ("kk kaz", "Kazakh"), ("uz uzb", "Uzbek"), ("mn mon", "Mongolian"),
+    ("ar ara", "Arabic"), ("he heb", "Hebrew"), ("fa per fas", "Persian"), ("ur urd", "Urdu"), ("hi hin", "Hindi"),
+    ("bn ben", "Bengali"), ("pa pan", "Punjabi"), ("gu guj", "Gujarati"), ("mr mar", "Marathi"), ("ta tam", "Tamil"),
+    ("te tel", "Telugu"), ("kn kan", "Kannada"), ("ml mal", "Malayalam"), ("si sin", "Sinhala"), ("ne nep", "Nepali"),
+    ("th tha", "Thai"), ("vi vie", "Vietnamese"), ("id ind", "Indonesian"), ("ms may msa", "Malay"),
+    ("tl tgl", "Tagalog"), ("fil", "Filipino"), ("km khm", "Khmer"), ("lo lao", "Lao"), ("my bur mya", "Burmese"),
+    ("zh chi zho", "Chinese"), ("cmn", "Mandarin"), ("yue", "Cantonese"), ("ja jpn", "Japanese"),
+    ("ko kor", "Korean"), ("ga gle", "Irish"), ("gd gla", "Scottish Gaelic"), ("cy wel cym", "Welsh"),
+    ("eu baq eus", "Basque"), ("ca cat", "Catalan"), ("gl glg", "Galician"), ("la lat", "Latin"),
+    ("eo epo", "Esperanto"), ("af afr", "Afrikaans"), ("sw swa", "Swahili"), ("zu zul", "Zulu"),
+    ("am amh", "Amharic"), ("yi yid", "Yiddish"), ("tlh", "Klingon"),
+]
+
+priv fn find(code: str) -> Option<str> {
+    let want: str = std.text.ascii_lower_str(code)
+    for (codes, name) in NAMES {
+        if std.text.ascii_lower_str(name) == want { return .Some(name.clone()) }
+        for c in codes.split(" ") { if c == want { return .Some(name.clone()) } }
+    }
+    .None
+}
+
+/// The letters for the language alone, and what's after them, such as a country.
+priv fn parts(code: str) -> (str, str) {
+    for i in 0..code.len() { if code.byte(i) == '-' || code.byte(i) == '_' { return (code[..i].clone(), code[i + 1..].clone()) } }
+    (code.clone(), "")
+}
+
+/// Whether that's a language with a name here.
+pub fn is_known(code: str) -> bool { find(parts(code).0).is_some() }
+
+/// A language's name, or its letters if there's none for them. Nothing for those that say it's not known, or
+/// that there isn't one.
+pub fn name(code: str) -> str {
+    let (letters, rest) = parts(bloodamp.tags.clean(code))
+    if letters.len() < 2 { return "" }
+    match std.text.ascii_lower_str(letters) { "und" | "mis" | "mul" | "zxx" | "qaa" => return "", _ => () }
+    let long: str = find(letters) ?? letters
+    if rest.is_empty() { long } else { "$long ($rest)" }
+}
+
+/// The same without what's after it, to tell whether two are the same language.
+pub fn base(name: str) -> str { let at: u64 = name.find(" (") ?? name.len(); name[..at].clone() }

@@ -33,10 +33,58 @@ pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error
     Reader { size: r.size, kind: r.kind.clone(), tracks, length: r.length, title: r.title.clone(), artist: r.artist.clone(), webm: .Some(r) }
 }
 
+/// Keeps the packets of tracks `also` that come by from now on. They're for `take_asides`.
+pub fn Reader.keep(mut r: Reader, also: Vec<u64>) {
+    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { m.also = also.clone(); r.mp4 = .Some(m) }, .None => () }
+    match move std.mem.replace(mut r.webm, .None) { .Some(w) => { w.also = also.clone(); r.webm = .Some(w) }, .None => () }
+}
+
+/// What has been kept since last time, as it was before the file packed it.
+pub fn Reader.take_asides(mut r: Reader) -> Vec<bloodamp.webm.Aside> {
+    let out: Vec<bloodamp.webm.Aside> = []
+    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { out = std.mem.replace(mut m.asides, []); r.mp4 = .Some(m) }, .None => () }
+    match move std.mem.replace(mut r.webm, .None) { .Some(w) => { if !w.asides.is_empty() { out = std.mem.replace(mut w.asides, []); w.forget() }; r.webm = .Some(w) }, .None => () }
+    for i in 0..out.len() {
+        for t in r.tracks {
+            if t.number != out[i].track { continue }
+            if !t.same.is_empty() { let whole: Vec<u8> = t.same.clone(); whole.push_bytes(out[i].data); out[i].data = whole }
+            // Two bytes about the packing come first.
+            if t.zipped { out[i].data = if out[i].data.len() < 3 { [] } else { std.compress.deflate.inflate(out[i].data[2..], std.compress.deflate.Options { max_out: bloodamp.webm.TEXT * 4 }) ?? [] } }
+        }
+    }
+    out
+}
+
+/// Goes past what's to be read around `to`, some of which starts long before it. `number` is the track that's
+/// being followed, which stays where it is.
+pub fn Reader.look_back(mut r: Reader, number: u64, to: u64) needs { std.sys.Fs } {
+    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => {
+        for k in m.also { m.seek(k, to.to_i64()) }
+        m.gather(to.to_i64() + AHEAD)
+        r.mp4 = .Some(m)
+    }, .None => () }
+    match move std.mem.replace(mut r.webm, .None) { .Some(w) => {
+        let here: bloodamp.webm.Place = w.place()
+        // As far back as doesn't take long to read.
+        for back in [10_000_000_000u64, 4_000_000_000] {
+            w.seek(to - std.num.min(to, back))
+            if w.place().at() >= here.at() || here.at() - w.place().at() > 24_000_000 { continue }
+            let d: Vec<u8> = []
+            while w.place().at() < here.at() { if w.next(number, mut d).is_none() { break } }
+            break
+        }
+        w.go_back(here)
+        r.webm = .Some(w)
+    }, .None => () }
+}
+
+/// How far ahead of the sound words are looked for, where they aren't among it.
+priv const AHEAD: i64 = 2_000_000_000
+
 /// The next packet of a track. Answers when it's shown or heard, which can be before the start of the film.
 pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<i64> needs { std.sys.Fs } {
     let time: Option<i64> = .None
-    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { time = m.next(number, mut out); r.mp4 = .Some(m); return time }, .None => () }
+    match move std.mem.replace(mut r.mp4, .None) { .Some(m) => { time = m.next(number, mut out); m.gather(if time is .Some(t) { t + AHEAD } else { 0x7fff_ffff_ffff_ffff }); r.mp4 = .Some(m); return time }, .None => () }
     match move std.mem.replace(mut r.webm, .None) { .Some(w) => {
         if w.next(number, mut out) is .Some(t) {
             time = .Some(t.to_i64())
@@ -66,7 +114,6 @@ pub fn Reader.ends(r: Reader, number: u64) -> Option<i64> { if r.mp4 is .Some(m)
 pub fn Reader.last(r: Reader, number: u64) -> i64 { if r.mp4 is .Some(m) { m.last(number) } else { r.length.to_i64() } }
 
 /// Where a reader is.
-@derive(Copy)
 pub enum Place { Webm { p: bloodamp.webm.Place }, Mp4 { p: bloodamp.mp4.Place }, Nowhere }
 
 pub fn Reader.place(r: Reader, number: u64) -> Place {

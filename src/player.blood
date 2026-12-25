@@ -24,6 +24,9 @@ priv const MOST_FILES: u64 = 50_000
 @derive(Copy)
 priv struct Part { at: u64, song: u64, pos: u64 }
 
+/// What's left of a film whose sound is all given, but not all heard: its words, and what there was to choose.
+priv struct Tail { song: u64, words: Option<bloodamp.words.List>, choices: Vec<bloodamp.tracks.Choice> }
+
 /// The next file, as far as it has been read.
 priv struct Loader { song: u64, data: std.bytes.Bytes, done: bool, failed: bool }
 
@@ -75,6 +78,17 @@ priv struct Player {
     tried: u64 = 0,
     /// Why the last file couldn't be played, until the window says so.
     trouble: str = "",
+    /// What was chosen, for the window or the terminal to say.
+    remark: str = "",
+    /// What someone chose last, for the films after this one.
+    like: bloodamp.tracks.Like = bloodamp.tracks.Like {},
+    /// The choices in the film that was opened last, for when it's opened again: its number, sound and words.
+    chosen: Option<(u64, u64, Option<u64>)> = .None,
+    /// Files with words that were dropped on a film, and which one that was.
+    added: Vec<(u64, str)> = [],
+    tail: Option<Tail> = .None,
+    /// The words that the window has.
+    wrote: bloodamp.words.Said = bloodamp.words.Said {},
 }
 
 /// Plays `files`, in a window or the terminal. Answers how many couldn't be.
@@ -237,7 +251,8 @@ priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -
     let .Some(l) = taken else { return false }
     try {
         if l.failed { fail bloodamp.pcm.Error { why: "it can't be read" } }
-        let song: bloodamp.song.Song = bloodamp.song.open(path, std.bytes.Bytes.into_vec(l.data))?
+        let song: bloodamp.song.Song = bloodamp.song.open_as(path, std.bytes.Bytes.into_vec(l.data), p.like)?
+        if song.shape().is_some() { p.set_choices(n, mut song) }
         p.infos[n] = .Some(song.info.clone())
         p.shapes[n] = song.shape()
         p.learned.push(n)
@@ -252,6 +267,16 @@ priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -
             p.learned.push(n)
             false
         },
+    }
+}
+
+/// Picks a film's words, and what was chosen in it before if it has been open.
+priv fn Player.set_choices(mut p: Player, n: u64, mut song: bloodamp.song.Song) needs { std.sys.Fs } {
+    if p.windowed { song.set_words(p.like) }
+    for (film, path) in p.added { if film == n { if bloodamp.words.read(path) is .Some(l) { let _ = song.add_words(l) } } }
+    if p.chosen is .Some(c) && c.0 == n {
+        for o in song.choices() { if o.sound && o.n == c.1 && !o.on { song.choose_voice(c.1) ?? () } }
+        song.choose_words(c.2)
     }
 }
 
@@ -309,6 +334,7 @@ priv fn Player.fill(mut p: Player, mut out: bloodamp.sound.Server, mut screen: b
         if (decode_into(mut p.song, mut p.block) ?? 0) > 0 { continue }
         // This song is all given. One of the same kind goes straight on after it.
         let from: u64 = p.number + 1
+        if p.song is .Some(s) { p.tail = .Some(Tail { song: p.number, words: s.words(), choices: s.choices() }) }
         p.song = .None
         while p.song.is_none() && from < p.files.len() { let _ = p.open(from, mut screen); from += 1 }
         if p.song is .Some(s) && s.info.format == p.format { p.parts.push(Part { at: out.given(), song: p.number, pos: 0 }) }
@@ -364,6 +390,13 @@ priv fn Player.stream(mut p: Player, mut out: bloodamp.sound.Server, pos: u64) n
 priv fn Player.go(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, n: u64, ms: u64)
     needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
+    p.go_on(mut out, mut screen, n, ms, true)?
+}
+
+/// The same. If only the sound changes, the pictures can stay as they are.
+priv fn Player.go_on(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, n: u64, ms: u64, jumps: bool)
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+{
     let wanted: u64 = n
     if !(p.song.is_some() && p.number == n) {
         p.song = .None
@@ -382,7 +415,7 @@ priv fn Player.go(mut p: Player, mut out: bloodamp.sound.Server, mut screen: blo
     let s_rate: u32 = s.info.format.rate
     p.song = .Some(s)
     // The sound waits for the picture, which takes longer to find.
-    if p.windowed {
+    if p.windowed && jumps {
         let at: u64 = (pos.to_f64() / s_rate.to_f64() * 1.0e9).to_u64()
         let number: u64 = p.number
         if p.show.song is .Some(on) && on == number { p.show.jump(at) } else { p.show.open(number, p.files[number], p.shapes[number], at) }
@@ -394,6 +427,73 @@ priv fn Player.go(mut p: Player, mut out: bloodamp.sound.Server, mut screen: blo
     p.spectrum.cut()
     p.ending = false
     p.parts = [Part { at: out.given(), song: p.number, pos }]
+}
+
+/// Makes sure that the film being heard is the one that's open, which it isn't near its end.
+priv fn Player.reopen(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen)
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+{
+    let (song, _) = p.heard(out)
+    if p.idle || p.song.is_some() && p.number == song { return }
+    p.go(mut out, mut screen, song, p.film_time(out) / 1_000_000)?
+}
+
+/// Changes to another sound of a film, or other words. False if that can't be done.
+priv fn Player.choose(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, sound: bool, n: u64) -> bool
+    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
+{
+    let at: u64 = p.film_time(out) / 1_000_000
+    let taken: Option<bloodamp.song.Song> = std.mem.replace(mut p.song, .None)
+    let .Some(s) = taken else { return false }
+    let name: str = ""
+    for c in s.choices() { if c.sound == sound && c.n == n && !c.bad { name = c.name.clone() } }
+    let done: bool = !name.is_empty()
+    if done && sound {
+        try { s.choose_voice(n)?; p.like.voice = s.tongue() } catch { bloodamp.pcm.Error { why } => { done = false; p.remark = "$name can't be played${if why.is_empty() { "" } else { ": $why" }}" } }
+    }
+    else if done {
+        s.choose_words(if n == bloodamp.tracks.OFF { .None } else { .Some(n) })
+        p.like.words = s.wish()
+    }
+    p.infos[p.number] = .Some(s.info.clone())
+    p.song = .Some(s)
+    p.keep_chosen()
+    if !done { return false }
+    p.remark = "${if sound { "Sound" } else { "Subtitles" }}: ${if n == bloodamp.tracks.OFF { "off" } else { name }}"
+    if sound { p.go_on(mut out, mut screen, p.number, at, false)? }
+    true
+}
+
+/// Remembers what's chosen in the film that's open.
+priv fn Player.keep_chosen(mut p: Player) {
+    if p.song is .Some(s) {
+        let voice: u64 = 0
+        let words: Option<u64> = .None
+        for c in s.choices() { if c.on { if c.sound { voice = c.n } else if c.n != bloodamp.tracks.OFF { words = .Some(c.n) } } }
+        p.chosen = .Some((p.number, voice, words))
+    }
+}
+
+/// Shows the words in a file with the film that's on.
+priv fn Player.add_words(mut p: Player, path: str) needs { std.sys.Fs } {
+    if p.idle || !(p.song is .Some(s) && s.shape().is_some()) { p.remark = "Open a film first, and then its subtitles"; return }
+    let .Some(l) = bloodamp.words.read(path) else { p.remark = "There are no subtitles in ${name(path)}"; return }
+    let taken: Option<bloodamp.song.Song> = std.mem.replace(mut p.song, .None)
+    let .Some(s) = taken else { return }
+    if s.add_words(l) { p.added.push((p.number, path.clone())); p.remark = "Subtitles: ${name(path)}" }
+    p.song = .Some(s)
+    p.keep_chosen()
+}
+
+/// What's to be read now, and when that changes.
+priv fn Player.said(p: Player, out: bloodamp.sound.Server) -> (bloodamp.words.Said, Option<u64>) needs { std.sys.Clock } {
+    let none: (bloodamp.words.Said, Option<u64>) = (bloodamp.words.Said {}, .None)
+    if p.idle { return none }
+    let (song, _) = p.heard(out)
+    let at: u64 = p.film_time(out)
+    if p.song is .Some(s) && p.number == song { return (s.said(at), s.next_said(at)) }
+    if p.tail is .Some(t) && t.song == song { if t.words is .Some(l) { return (l.at(at), l.next(at)) } }
+    none
 }
 
 /// Adds what was picked or dropped to the list, a little at a time, and plays the first of it.
@@ -472,6 +572,23 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
             if p.paused { p.paused = false; out.pause(p.held.is_some()) }
             p.go(mut out, mut screen, n, 0)?
         },
+        .Voice | .Words => {
+            // There are no words in a terminal.
+            if k == .Words && !p.windowed { return }
+            p.reopen(mut out, mut screen)?
+            // A sound may turn out not to be playable. Then it's the one after it.
+            for _ in 0..64u64 {
+                let l: Vec<bloodamp.tracks.Choice> = if p.song is .Some(s) { s.choices() } else { [] }
+                let .Some(n) = bloodamp.tracks.after(l, k == .Voice) else { break }
+                if p.choose(mut out, mut screen, k == .Voice, n)? { return }
+            }
+            if p.remark.is_empty() && p.show.shape.is_some() { p.remark = if k == .Voice { "This film has no other sound" } else { "This film has no subtitles" } }
+        },
+        .Choose { sound, n } => {
+            p.reopen(mut out, mut screen)?
+            // Who picks something from a list has seen what it's called.
+            if p.choose(mut out, mut screen, sound, n)? { p.remark = "" }
+        },
     }
 }
 
@@ -486,6 +603,7 @@ priv fn Player.show(mut p: Player, out: bloodamp.sound.Server, mut screen: blood
         let count: str = if p.files.len() > 1 { "${song + 1}/${p.files.len()}  " } else { "" }
         screen.line("$count${label(info, p.files[song])}  (${describe(info)})")
     }
+    if !p.remark.is_empty() { screen.line(p.remark); p.remark = "" }
     let rate: u64 = info.format.rate.to_u64()
     let now: u64 = if info.frames > 0 { std.num.min(frame, info.frames) } else { frame }
     let mark: str = if p.paused { "⏸" } else { "▶" }
@@ -524,6 +642,11 @@ priv fn Player.nap(p: Player, out: bloodamp.sound.Server, win: bloodamp.window.W
     if p.show.shape.is_none() { return if win.changed(now) || win.shows_bars() && p.moving() { left } else { TICK_NS } }
     if p.show.fresh { return 0 }
     let next: u64 = if p.paused || p.held.is_some() { TICK_NS } else { std.num.min(p.show.next_in(p.film_time(out)) ?? TICK_NS, TICK_NS) }
+    // Words can change between two pictures, or with none at all.
+    if !p.paused && p.held.is_none() {
+        let at: u64 = p.film_time(out)
+        if p.said(out).1 is .Some(t) { next = std.num.min(next, t - std.num.min(t, at)) }
+    }
     if win.changed(now) { std.num.min(left, next) } else { next }
 }
 
@@ -535,7 +658,8 @@ priv fn Player.click(mut p: Player, mut win: bloodamp.window.Window, mut out: bl
 {
     let v: bloodamp.window.View = p.view(out)
     for k in win.commands(v) { p.press(k, mut out, mut screen)? }
-    let wanted: Vec<str> = win.take_wanted()
+    let wanted: Vec<str> = []
+    for path in win.take_wanted() { if bloodamp.words.is_words(path) { p.reopen(mut out, mut screen)?; p.add_words(path) } else { wanted.push(path.clone()) } }
     if !wanted.is_empty() {
         p.search = .Some(bloodamp.browse.search(wanted))
         p.begun = false
@@ -553,6 +677,9 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     v.detail = describe(info)
     v.long_ms = info.frames * 1000 / rate
     v.at_ms = if info.frames > 0 { std.num.min(frame, info.frames) } else { frame } * 1000 / rate
+    v.words = p.said(out).0
+    if p.song is .Some(s) && p.number == song { v.choices = s.choices() }
+    else if p.tail is .Some(t) && t.song == song && !p.idle { v.choices = t.choices.clone() }
     v
 }
 
@@ -560,12 +687,14 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
     if p.over || !win.seen() || win.has_output() { return }
     let now: u64 = std.sys.Clock.now()
     if !p.trouble.is_empty() { win.say(p.trouble); p.trouble = "" }
+    if !p.remark.is_empty() { win.mention(p.remark); p.remark = "" }
     // The browser covers the picture.
     if win.is_browsing() { p.show.fresh = false }
     let past_ns: u64 = now - p.drawn_at
     // A film's picture goes on as soon as it's due. The rest can wait for the next frame, and the clock for longer.
     let due: bool = p.show.fresh || past_ns >= FRAME_NS && (win.changed(now) || !p.learned.is_empty() || win.shows_bars() && p.moving())
         || past_ns >= TICK_NS && win.shows_controls(now) && !win.is_browsing() && p.dial(out) != p.dialled
+        || p.show.shape.is_some() && !win.is_browsing() && p.said(out).0 != p.wrote
     if !due { return }
     for n in p.learned {
         if p.infos[n] is .Some(i) {
@@ -581,7 +710,9 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
     let past: f32 = std.f32.min((now - p.drawn_at).to_f32() / 1.0e9, 0.1)
     let bars: u64 = win.bar_count()
     if win.shows_bars() { p.spectrum.look(heard, bars, past, p.paused || p.idle) }
-    win.draw(p.view(out), p.spectrum, p.show.now.p)
+    let v: bloodamp.window.View = p.view(out)
+    win.draw(v, p.spectrum, p.show.now.p)
+    p.wrote = v.words
     p.show.fresh = false
     p.drawn_at = now
     p.dialled = p.dial(out)

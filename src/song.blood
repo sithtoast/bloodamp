@@ -24,10 +24,12 @@ pub struct Song {
 /// Whether a file that starts with `d` is read as it plays, and `open` needs no more of it.
 pub fn is_streamed(d: [u8]) -> bool { bloodamp.film.is_film(d) }
 
-/// Works out what `data` is from its contents, not its name.
-pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } { open_as(path, data, bloodamp.tracks.Like {})? }
+
+/// Works out what `data` is from its contents, not its name. `like` is for films with several sounds.
+pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
     if is_streamed(data) {
-        let d: bloodamp.film.Decoder = bloodamp.film.open(path)?
+        let d: bloodamp.film.Decoder = bloodamp.film.open_as(path, like)?
         return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Film { d } }
     }
     let skip: u64 = bloodamp.tags.id3v2_len(data)
@@ -118,3 +120,49 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
 
 /// The pictures that go with it, if it's a film whose pictures can be shown.
 pub fn Song.shape(s: Song) -> Option<bloodamp.film.Shape> { match s.dec { .Film { d } => d.shape, _ => .None } }
+
+/// Gets the words that go with a film ready, and picks which to show.
+pub fn Song.set_words(mut s: Song, like: bloodamp.tracks.Like) needs { std.sys.Fs } {
+    match move std.mem.replace(mut s.dec, .Away) { .Film { d } => { d.set_words(s.path, like); s.dec = .Film { d } }, o => s.dec = o }
+}
+
+/// What there is to choose from in a film.
+pub fn Song.choices(s: Song) -> Vec<bloodamp.tracks.Choice> { match s.dec { .Film { d } => d.choices(), _ => [] } }
+
+/// Changes to another sound of the same film. It has to be told where to go on from after that.
+pub fn Song.choose_voice(mut s: Song, track: u64) needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    let why: Option<str> = .None
+    match move std.mem.replace(mut s.dec, .Away) {
+        .Film { d } => {
+            try { d.choose_voice(track)? } catch { bloodamp.pcm.Error { why: w } => why = .Some(w) }
+            s.info = d.info.clone()
+            s.dec = .Film { d }
+        },
+        o => s.dec = o,
+    }
+    if why is .Some(w) { fail bloodamp.pcm.Error { why: w } }
+}
+
+/// Shows the words in list `n`, or none.
+pub fn Song.choose_words(mut s: Song, n: Option<u64>) needs { std.sys.Fs } { match move std.mem.replace(mut s.dec, .Away) { .Film { d } => { d.choose_words(n); s.dec = .Film { d } }, o => s.dec = o } }
+
+/// Adds words from a file, and shows them. False if it isn't a film.
+pub fn Song.add_words(mut s: Song, move l: bloodamp.words.List) -> bool {
+    match move std.mem.replace(mut s.dec, .Away) {
+        .Film { d } => { d.reading = .Some(d.words.len()); d.words.push(l); s.dec = .Film { d }; true },
+        o => { s.dec = o; false },
+    }
+}
+
+/// The languages that are heard and read now, and whether the words are only for what's foreign.
+pub fn Song.tongue(s: Song) -> str { match s.dec { .Film { d } => d.tongue(), _ => "" } }
+pub fn Song.wish(s: Song) -> bloodamp.tracks.Wish {
+    match s.dec { .Film { d } => if d.reading is .Some(i) { .In { tongue: d.words[i].tongue.clone(), forced: d.words[i].forced } } else { .Off }, _ => .Unsaid }
+}
+
+/// What's to be read at `t` billionths of a second, and when that changes.
+pub fn Song.said(s: Song, t: u64) -> bloodamp.words.Said { match s.dec { .Film { d } => d.said(t), _ => bloodamp.words.Said {} } }
+pub fn Song.next_said(s: Song, t: u64) -> Option<u64> { match s.dec { .Film { d } => d.next_said(t), _ => .None } }
+
+/// The words that are being shown.
+pub fn Song.words(s: Song) -> Option<bloodamp.words.List> { match s.dec { .Film { d } => if d.reading is .Some(i) { .Some(d.words[i].clone()) } else { .None }, _ => .None } }

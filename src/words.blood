@@ -1,0 +1,362 @@
+/// The words of a film: lines of text and when they're said. They come from inside the film, or from a file
+/// beside it.
+namespace bloodamp.words
+
+/// Letters between these two lean to the right. No font has pictures for them, and nobody writes them.
+pub const LEAN: u8 = 14
+pub const UPRIGHT: u8 = 15
+/// The longest that one piece of text can be, and the most of them.
+priv const LONGEST: u64 = 2000
+priv const MOST: u64 = 100_000
+/// How long a line stays when nothing says so.
+priv const USUAL: u64 = 5_000_000_000
+
+/// Something said, and from when to when, in billionths of a second.
+pub struct Line {
+    pub from: u64,
+    pub to: u64,
+    pub text: str,
+    /// It belongs at the top of the picture.
+    pub top: bool = false,
+    /// Nobody said when it ends, so it's over when the next one comes.
+    pub loose: bool = false,
+}
+
+/// What's to be read at some moment: at the top of the picture, and at the bottom.
+@derive(Eq)
+pub struct Said { pub top: str = "", pub bottom: str = "" }
+
+pub fn Said.is_empty(s: Said) -> bool { s.top.is_empty() && s.bottom.is_empty() }
+
+/// All that's known so far of one track of words, by when it's said.
+pub struct List {
+    /// Its number in the film, or 0 if it's from a file of its own.
+    pub track: u64 = 0,
+    pub codec: str = "",
+    pub name: str = "",
+    /// What language it's in, or "" if nobody says.
+    pub tongue: str = "",
+    /// It's for what isn't in the film's own language, such as signs.
+    pub forced: bool = false,
+    /// The file says to show it.
+    pub marked: bool = false,
+    /// It's a file with exactly the film's name.
+    pub own: bool = false,
+    /// These are pictures or something else that can't be shown.
+    pub bad: bool = false,
+    pub lines: Vec<Line> = [],
+    /// The longest that any of them stays.
+    pub longest: u64 = 0,
+}
+
+/// Adds a line where it belongs, unless it's there already.
+pub fn List.add(mut l: List, move n: Line) {
+    if n.text.is_empty() || n.to <= n.from || l.lines.len() >= MOST { return }
+    let at: u64 = l.after(n.from)
+    let i: u64 = at
+    while i > 0 && l.lines[i - 1].from == n.from { i -= 1; if l.lines[i].text == n.text { return } }
+    l.longest = std.num.max(l.longest, n.to - n.from)
+    l.lines.insert(at, n) ?? ()
+}
+
+/// How many lines start by `t`.
+priv fn List.after(l: List, t: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = l.lines.len()
+    while lo < hi { let mid: u64 = (lo + hi) / 2; if l.lines[mid].from <= t { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+/// What's to be read at `t`.
+pub fn List.at(l: List, t: u64) -> Said {
+    let now: Vec<u64> = []
+    let end: u64 = l.after(t)
+    let i: u64 = end
+    while i > 0 && l.lines[i - 1].from + l.longest > t && now.len() < 8 {
+        i -= 1
+        if l.lines[i].to > t && !(l.lines[i].loose && i + 1 < end && l.lines[i + 1].from > l.lines[i].from) { now.push(i) }
+    }
+    let s: Said = Said {}
+    for k in 0..now.len() {
+        let n: u64 = now[now.len() - 1 - k]
+        let whole: str = if l.lines[n].top { s.top.clone() } else { s.bottom.clone() }
+        let more: str = if whole.is_empty() { l.lines[n].text.clone() } else { "$whole\n${l.lines[n].text}" }
+        if l.lines[n].top { s.top = more } else { s.bottom = more }
+    }
+    s
+}
+
+/// When what's to be read changes next after `t`, if that's known.
+pub fn List.next(l: List, t: u64) -> Option<u64> {
+    let end: u64 = l.after(t)
+    let soon: Option<u64> = if end < l.lines.len() { .Some(l.lines[end].from) } else { .None }
+    let i: u64 = end
+    while i > 0 && l.lines[i - 1].from + l.longest > t && end - i < 8 {
+        i -= 1
+        if l.lines[i].to > t && l.lines[i].to < (soon ?? 0xffff_ffff_ffff_ffff) { soon = .Some(l.lines[i].to) }
+    }
+    soon
+}
+
+/// Whether a film's track of this kind is one that can be read.
+pub fn is_text(codec: str) -> bool { codec.starts_with("S_TEXT/") || codec == "S_ASS" || codec == "S_SSA" || codec == "S_TX3G" || codec == "S_WVTT" || codec == "D_WEBVTT/SUBTITLES" || codec == "D_WEBVTT/CAPTIONS" }
+
+/// Takes in a packet of a film's track.
+pub fn List.feed(mut l: List, d: [u8], from: i64, lasts: Option<u64>) {
+    let raw: str = ""
+    let ass: bool = false
+    if l.codec == "S_TX3G" {
+        if d.len() < 2 { return }
+        let n: u64 = std.bytes.load_u16_be(d, 0).to_u64()
+        raw = decode(d[2..std.num.min(2 + n, d.len())])
+    }
+    else if l.codec == "S_WVTT" { raw = cues(d) }
+    else if l.codec.contains("ASS") || l.codec.contains("SSA") {
+        // Eight things about the line come first. The text is the rest, commas and all.
+        ass = true
+        let at: u64 = 0
+        for _ in 0..8u64 { at = std.bytes.find(d, at, d.len(), b",") + 1; if at > d.len() { return } }
+        raw = decode(d[at..])
+    }
+    else if l.codec.starts_with("D_WEBVTT") {
+        // Its name and how to place it are on two lines of their own.
+        let at: u64 = 0
+        for _ in 0..2u64 { at = std.bytes.find(d, at, d.len(), b"\n") + 1; if at > d.len() { return } }
+        raw = decode(d[at..])
+    }
+    else { raw = decode(d) }
+    let (text, top) = plain(raw, ass)
+    let to: i64 = from + std.num.min(lasts ?? USUAL, 0xff_ffff_ffff_ffff).to_i64()
+    if to <= 0 { return }
+    l.add(Line { from: std.num.max(from, 0).to_u64(), to: to.to_u64(), text, top, loose: lasts.is_none() })
+}
+
+/// What's said in a packet of MP4's WebVTT, which has boxes in boxes.
+priv fn cues(d: [u8]) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at + 8 <= d.len() {
+        let n: u64 = std.bytes.load_u32_be(d, at).to_u64()
+        if n < 8 || n > d.len() - at { break }
+        let e: [u8] = d[at + 8..at + n]
+        at += n
+        if std.bytes.load_u32_be(d, at - n + 4) != 0x76747463 { continue }
+        let k: u64 = 0
+        while k + 8 <= e.len() {
+            let m: u64 = std.bytes.load_u32_be(e, k).to_u64()
+            if m < 8 || m > e.len() - k { break }
+            if std.bytes.load_u32_be(e, k + 4) == 0x7061796c { if !out.is_empty() { out.push("\n") }; out.push(decode(e[k + 8..k + m])) }
+            k += m
+        }
+    }
+    out
+}
+
+/// Text from bytes. Most files say how they're written, or are UTF-8. The others are taken to be from an older
+/// Windows for Western Europe.
+pub fn decode(d: [u8]) -> str {
+    if d.len() >= 3 && d[0] == 0xef && d[1] == 0xbb && d[2] == 0xbf { return std.text.from_utf8_lossy(d[3..]) }
+    if d.len() >= 2 && (d[0] == 0xff && d[1] == 0xfe || d[0] == 0xfe && d[1] == 0xff) { return wide(d[2..], d[0] == 0xfe) }
+    let whole: Option<str> = try { .Some(std.text.from_utf8_slice(d)?) } catch { _ => .None }
+    if whole is .Some(s) { return s }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in d { let _ = out.push_scalar(if b >= 0x80 && b < 0xa0 { WESTERN[(b - 0x80).to_u64()] } else { b.to_u32() }) }
+    out.to_str() ?? ""
+}
+
+/// What 0x80 to 0x9f stand for there.
+priv const WESTERN: [u32; 32] = [
+    0x20ac, 0x20, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x20, 0x17d, 0x20,
+    0x20, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x20, 0x17e, 0x178,
+]
+
+/// Text that takes two bytes a letter, or four.
+priv fn wide(d: [u8], big: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let high: u32 = 0
+    for i in 0..d.len() / 2 {
+        let c: u32 = (if big { std.bytes.load_u16_be(d, i * 2) } else { std.bytes.load_u16_le(d, i * 2) }).to_u32()
+        if c >= 0xd800 && c < 0xdc00 { high = c; continue }
+        if c >= 0xdc00 && c < 0xe000 { if high > 0 { let _ = out.push_scalar(0x10000 + ((high - 0xd800) << 10 | (c - 0xdc00))) }; high = 0; continue }
+        high = 0
+        let _ = out.push_scalar(c)
+    }
+    out.to_str() ?? ""
+}
+
+/// What there is to read, without the marks for how it's to look, and whether it belongs at the top. `ass` is
+/// for the kind that has the most of those. Of them all, only leaning letters are kept.
+pub fn plain(raw: str, ass: bool) -> (str, bool) {
+    let d: [u8] = std.bytes.of_str(raw)
+    let out: Vec<u8> = []
+    let top: bool = false
+    let leans: bool = false
+    let hidden: bool = false
+    let i: u64 = 0
+    while i < d.len() && out.len() < LONGEST {
+        let c: u8 = d[i]
+        let more: bool = i + 1 < d.len()
+        if c == '{' && more && (ass || d[i + 1] == '\\') {
+            let end: u64 = std.bytes.find(d, i, d.len(), b"}")
+            if end < d.len() {
+                for k in i + 1..end {
+                    if d[k] != '\\' || k + 2 >= end + 1 { continue }
+                    let a: u8 = d[k + 1]
+                    let b: u8 = d[k + 2]
+                    if a == 'i' && (b == '0' || b == '1') { lean(mut out, mut leans, b == '1') }
+                    if a == 'r' { lean(mut out, mut leans, false) }
+                    if a == 'p' && b >= '0' && b <= '9' { hidden = b != '0' }
+                    if a == 'a' && b == 'n' && k + 3 < end { top = d[k + 3] >= '7' && d[k + 3] <= '9' }
+                }
+                i = end + 1
+                continue
+            }
+        }
+        if c == '<' && !ass && more && (d[i + 1] == '/' || is_letter(d[i + 1])) {
+            let end: u64 = std.bytes.find(d, i, std.num.min(i + 200, d.len()), b">")
+            if end < std.num.min(i + 200, d.len()) {
+                let off: bool = d[i + 1] == '/'
+                let at: u64 = if off { i + 2 } else { i + 1 }
+                // Nothing that's longer starts with an i.
+                if (d[at] == 'i' || d[at] == 'I') && (at + 1 == end || d[at + 1] == '.' || d[at + 1] == ' ') { lean(mut out, mut leans, !off) }
+                i = end + 1
+                continue
+            }
+        }
+        if c == '&' && !ass {
+            let (n, what) = entity(d[i..std.num.min(i + 8, d.len())])
+            if n > 0 { out.push_bytes(std.bytes.of_str(what)); i += n; continue }
+        }
+        i += 1
+        if c == '\\' && ass && more && (d[i] == 'N' || d[i] == 'n' || d[i] == 'h') { c = if d[i] == 'h' { 32 } else { 10 }; i += 1 }
+        if hidden || c < 32 && c != 10 && c != 9 || c == 127 { continue }
+        // Each line starts anew, so that empty ones can go.
+        if c == 10 { if leans { out.push(UPRIGHT) }; out.push(10); if leans { out.push(LEAN) }; continue }
+        out.push(if c == 9 { 32 } else { c })
+    }
+    if leans { out.push(UPRIGHT) }
+    let text: str = ""
+    for l in std.text.from_utf8_lossy(out).split("\n") {
+        let line: str = l.trim()
+        let empty: bool = true
+        for b in std.bytes.of_str(line) { if b > 32 { empty = false } }
+        if empty { continue }
+        if !text.is_empty() { text.push("\n") }
+        text.push(line)
+    }
+    (text, top)
+}
+
+priv fn lean(mut out: Vec<u8>, mut leans: bool, on: bool) { if on != leans { out.push(if on { LEAN } else { UPRIGHT }); leans = on } }
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// A sign that's spelled out at the start of `d`: how long that is, and what it stands for.
+priv fn entity(d: [u8]) -> (u64, str) {
+    for (name, what) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", "")] {
+        if d.len() >= name.len() && d[..name.len()].eq(std.bytes.of_str(name)) { return (name.len(), what.clone()) }
+    }
+    (0, "")
+}
+
+/// A moment written like 1:02:03,456, in billionths of a second.
+priv fn moment(s: str) -> Option<u64> {
+    let whole: u64 = 0
+    let field: u64 = 0
+    let part: u64 = 0
+    let place: u64 = 1_000_000_000
+    let point: bool = false
+    let any: bool = false
+    for c in std.bytes.of_str(s.trim()) {
+        if c >= '0' && c <= '9' {
+            any = true
+            let n: u64 = (c - 48).to_u64()
+            if point { place /= 10; part += n * place } else { field = field * 10 + n }
+            if field > 100_000 { return .None }
+        }
+        else if c == ':' && !point && whole < 100_000 { whole = (whole + field) * 60; field = 0 }
+        else if (c == ',' || c == '.') && !point { point = true }
+        else { break }
+    }
+    if any { .Some((whole + field) * 1_000_000_000 + part) } else { .None }
+}
+
+/// The two moments of a line that says when, if it's one.
+priv fn moments(l: str) -> Option<(u64, u64)> {
+    let at: u64 = l.find("-->") ?? return .None
+    let from: u64 = moment(l[..at]) ?? return .None
+    let to: u64 = moment(l[at + 3..]) ?? return .None
+    .Some((from, to))
+}
+
+/// All the lines of an .srt file. What makes no sense is left out.
+pub fn srt(d: [u8]) -> Vec<Line> {
+    let whole: str = decode(d).replace("\r\n", "\n").replace("\r", "\n")
+    let all: Vec<str> = []
+    for l in whole.split("\n") { all.push(l.clone()) }
+    let out: List = List {}
+    let i: u64 = 0
+    while i < all.len() {
+        let when: Option<(u64, u64)> = moments(all[i])
+        i += 1
+        let .Some((from, to)) = when else { continue }
+        let raw: str = ""
+        while i < all.len() && !all[i].trim().is_empty() {
+            // Some leave no empty line between two, so the next one's number may be here already.
+            if i + 1 < all.len() && moments(all[i + 1]).is_some() || moments(all[i]).is_some() { break }
+            if !raw.is_empty() { raw.push("\n") }
+            raw.push(all[i])
+            i += 1
+        }
+        let (text, top) = plain(raw, false)
+        out.add(Line { from, to, text, top })
+    }
+    std.mem.replace(mut out.lines, [])
+}
+
+/// The largest file of words that's read, and the most of them beside one film.
+priv const BIGGEST: u64 = 16_000_000
+priv const FILES: u64 = 32
+
+/// Whether a file's name is one for words.
+pub fn is_words(name: str) -> bool { bloodamp.has_ending(name, [".srt"]) }
+
+/// The words in a file, or nothing if there are none.
+pub fn read(path: str) -> Option<List> needs { std.sys.Fs } {
+    let size: u64 = try { std.sys.Fs.stat(path)?.len } catch { _ => 0 }
+    if size == 0 || size > BIGGEST { return .None }
+    let l: List = List { codec: "file", name: bloodamp.player.name(path) }
+    for n in srt(std.sys.Fs.read(path) ?? []) { l.add(n.clone()) }
+    if l.lines.is_empty() { .None } else { .Some(l) }
+}
+
+/// The files with words beside a film: those that have its name, and perhaps a language after it.
+pub fn beside(path: str) -> Vec<List> needs { std.sys.Fs } {
+    let out: Vec<List> = []
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let dir: str = std.path.parent_in(flavor, path) ?? ""
+    let film: str = std.path.file_name_in(flavor, path) ?? return out
+    let stem: str = film.clone()
+    for i in 1..film.len() { if film.byte(i) == '.' { stem = film[..i].clone() } }
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(if dir.is_empty() { "." } else { dir }) ?? [] {
+        if is_words(e.name) && e.name.len() >= stem.len() + 4 && e.name.starts_with(stem) && e.name.byte(stem.len()) == '.' { names.push(e.name.clone()) }
+    }
+    names.sort_by { a, b => bloodamp.browse.order(a, b) }
+    for name in names {
+        if out.len() >= FILES { break }
+        let .Some(l) = read(if dir.is_empty() { name.clone() } else { std.path.join_in(flavor, dir, name) }) else { continue }
+        // `read` has named it after the file. What's between the film's name and the ending, such as "en" or "en.forced".
+        l.own = name.len() == stem.len() + 4
+        if !l.own {
+            let rest: str = ""
+            let middle: str = name[stem.len() + 1..name.len() - 4].clone()
+            for part in middle.split(".") {
+                let t: str = bloodamp.tongue.name(part)
+                if std.text.ascii_lower_str(part) == "forced" { l.forced = true } else if l.tongue.is_empty() && !t.is_empty() && bloodamp.tongue.is_known(part) { l.tongue = t } else { rest = "$rest $part" }
+            }
+            l.name = bloodamp.tags.clean(rest)
+        }
+        out.push(l)
+    }
+    out
+}

@@ -1,0 +1,270 @@
+namespace bloodamp
+
+priv const SECOND: u64 = 1_000_000_000
+
+priv fn list(track: u64, codec: str) -> bloodamp.words.List { bloodamp.words.List { track, codec: codec.clone() } }
+
+test "words are read from .srt files, however they're written" {
+    // Two line ends, no number, tags, no empty line between two, and nonsense.
+    let l: Vec<bloodamp.words.Line> = bloodamp.words.srt(b"\xef\xbb\xbf1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>One</i> &amp; <font color=\"red\">two</font>\r\nthree < four\r\n\r\n0:0:3.5 --> 1:00:04\n{\\an8}Up\n3\n00:00:06,000 --> 00:00:07,000\nLast\n\n9\nbad --> worse\nGone\n\n00:00:09,000 --> 00:00:08,000\nBackwards\n")
+    assert l.len() == 3
+    assert l[0].from == SECOND && l[0].to == 2_500_000_000 && !l[0].top
+    assert l[0].text == "\x0eOne\x0f & two\nthree < four"
+    assert l[1].from == 3_500_000_000 && l[1].to == 3604 * SECOND && l[1].text == "Up" && l[1].top
+    assert l[2].text == "Last"
+    assert bloodamp.words.decode(b"\xff\xfeH\x00\xac\x20\x3d\xd8\x00\xde") == "H€😀"
+    assert bloodamp.words.decode(b"\xfe\xff\x00H") == "H"
+    // Older Windows files say nothing about how they're written.
+    assert bloodamp.words.decode(b"caf\xe9 \x93x\x94") == "café “x”"
+}
+
+test "of the marks in styled words only leaning letters are kept" {
+    let (text, top) = bloodamp.words.plain("{\\an8\\fs40}Signs\\N{\\i1}lean{\\i0} on, a < b {\\p1}m 0 0 l 9 9{\\p0}end", true)
+    assert text == "Signs\n\x0elean\x0f on, a < b end" && top
+    // What isn't shut goes on to the end of its line, and into the next.
+    assert bloodamp.words.plain("<i>a\nb", false).0 == "\x0ea\x0f\n\x0eb\x0f"
+    assert bloodamp.words.plain("<i></i>\n \n", false).0 == ""
+    assert bloodamp.words.plain("I <3 you {really}", false).0 == "I <3 you {really}"
+}
+
+test "the words at a moment, and when they change" {
+    let l: bloodamp.words.List = list(1, "S_TEXT/UTF8")
+    l.feed(b"later", 5_000_000_000, .Some(SECOND))
+    l.feed(b"long", 1_000_000_000, .Some(9 * SECOND))
+    l.feed(b"later", 5_000_000_000, .Some(SECOND))
+    l.feed(b"no end", 20_000_000_000, .None)
+    l.feed(b"next", 22_000_000_000, .None)
+    assert l.lines.len() == 4
+    assert l.at(0).is_empty() && l.next(0) is .Some(t) && t == SECOND
+    assert l.at(SECOND).bottom == "long"
+    assert l.at(5 * SECOND).bottom == "long\nlater" && l.next(5 * SECOND) is .Some(t) && t == 6 * SECOND
+    assert l.at(6 * SECOND).bottom == "long" && l.next(6 * SECOND) is .Some(t) && t == 10 * SECOND
+    assert l.at(10 * SECOND).is_empty()
+    assert l.at(21 * SECOND).bottom == "no end" && l.at(23 * SECOND).bottom == "next"
+    assert l.at(27 * SECOND).is_empty() && l.next(27 * SECOND).is_none()
+}
+
+test "files with words are found beside a film" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/d")?
+        let srt: [u8] = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"
+        for name in ["Film.srt", "Film.en.srt", "Film.pt-BR.forced.srt", "Film.Director's cut.SRT", "Film 2.srt", "Other.srt"] { std.sys.Fs.write("/d/$name", srt.to_vec())? }
+        std.sys.Fs.write("/d/Film.de.srt", b"nothing".to_vec())?
+        let l: Vec<bloodamp.words.List> = bloodamp.words.beside("/d/Film.mkv")
+        assert l.len() == 4
+        let own: u64 = 0
+        for w in l {
+            assert w.lines.len() == 1 && w.track == 0
+            if w.own { own += 1; assert w.name == "Film.srt" && w.tongue == "" }
+            else if w.tongue == "English" { assert !w.forced }
+            else if w.forced { assert w.tongue == "Portuguese (BR)" }
+            else { assert w.name == "Director's cut" }
+        }
+        assert own == 1
+    }
+}
+
+test "languages have names" {
+    assert bloodamp.tongue.name("ger") == "German" && bloodamp.tongue.name("deu") == "German" && bloodamp.tongue.name("de") == "German"
+    assert bloodamp.tongue.name("pt-BR") == "Portuguese (BR)" && bloodamp.tongue.base("Portuguese (BR)") == "Portuguese"
+    assert bloodamp.tongue.name("und") == "" && bloodamp.tongue.name("") == "" && bloodamp.tongue.name("xqz") == "xqz"
+}
+
+test "which sound and words a film starts with" {
+    let word: bloodamp.words.List = list(3, "S_TEXT/UTF8")
+    word.tongue = "German"
+    word.marked = true
+    let none: bloodamp.tracks.Like = bloodamp.tracks.Like {}
+    // A foreign film with words for it. In the language that's heard, they're left off, and so they are if
+    // nobody knows what that is.
+    assert bloodamp.tracks.first_words([word.clone()], none, "French") is .Some(i) && i == 0
+    assert bloodamp.tracks.first_words([word.clone()], none, "German").is_none() && bloodamp.tracks.first_words([word.clone()], none, "").is_none()
+    let signs: bloodamp.words.List = list(4, "S_TEXT/UTF8")
+    signs.tongue = "English"
+    signs.forced = true
+    assert bloodamp.tracks.first_words([word.clone(), signs.clone()], none, "English") is .Some(i) && i == 1
+    let file: bloodamp.words.List = list(0, "file")
+    file.own = true
+    assert bloodamp.tracks.first_words([signs.clone(), file.clone()], none, "English") is .Some(i) && i == 1
+    assert bloodamp.tracks.first_words([signs.clone(), file.clone()], bloodamp.tracks.Like { words: .Off }, "English").is_none()
+    assert bloodamp.tracks.first_words([signs.clone(), file.clone()], bloodamp.tracks.Like { words: .In { tongue: "Czech", forced: false } }, "English") is .Some(i) && i == 1
+    assert bloodamp.tracks.first_words([signs.clone(), word.clone()], bloodamp.tracks.Like { words: .In { tongue: "German", forced: false } }, "English") is .Some(i) && i == 1
+
+    let a: bloodamp.webm.Track = bloodamp.webm.Track { kind: 2, tongue: "eng", marked: false }
+    let b: bloodamp.webm.Track = bloodamp.webm.Track { kind: 2, tongue: "fre", marked: true }
+    assert bloodamp.tracks.voices([a.clone(), b.clone()], none) == [1, 0]
+    assert bloodamp.tracks.voices([a.clone(), b.clone()], bloodamp.tracks.Like { voice: "English" }) == [0, 1]
+}
+
+test "the next sound or words come round again" {
+    let all: Vec<bloodamp.tracks.Choice> = [
+        bloodamp.tracks.Choice { name: "a", sound: true, n: 2, on: true }, bloodamp.tracks.Choice { name: "b", sound: true, n: 5 },
+        bloodamp.tracks.Choice { name: "off", n: bloodamp.tracks.OFF }, bloodamp.tracks.Choice { name: "x", n: 0, bad: true }, bloodamp.tracks.Choice { name: "y", n: 1, on: true },
+    ]
+    assert bloodamp.tracks.after(all, true) is .Some(n) && n == 5
+    assert bloodamp.tracks.after(all, false) is .Some(n) && n == bloodamp.tracks.OFF
+    assert bloodamp.tracks.after(all[0..1], true).is_none()
+    assert bloodamp.tracks.after(all[0..1], false).is_none()
+}
+
+/// A part of a Matroska file. Its size always takes eight bytes.
+priv fn part(id: [u8], d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = id.to_vec()
+    out.push(1)
+    for i in 0..7u64 { out.push((d.len() >> ((6 - i) * 8) & 255).to_u8()) }
+    out.push_bytes(d)
+    out
+}
+
+priv fn joined(all: [Vec<u8>]) -> Vec<u8> { let out: Vec<u8> = []; for d in all { out.push_bytes(d) }; out }
+
+/// Some words in a group, with how long they last after them.
+priv fn said(track: u8, time: u8, lasts: u8, text: [u8]) -> Vec<u8> {
+    part(b"\xa0", joined([part(b"\xa1", joined([[0x80 | track, 0, time, 0], text.to_vec()])), part(b"\x9b", [lasts])]))
+}
+
+priv fn track(n: u8, kind: u8, codec: [u8], more: [u8]) -> Vec<u8> { part(b"\xae", joined([part(b"\xd7", [n]), part(b"\x83", [kind]), part(b"\x86", codec), more.to_vec()])) }
+priv fn sound(time: u8) -> Vec<u8> { part(b"\xa3", [0x81, 0, time, 0x80, time]) }
+
+/// Four seconds in two clusters: sound every half a second, and words in three tracks, two of them packed.
+priv fn wordy() -> Vec<u8> {
+    let zip: Vec<u8> = []
+    let _ = zip.push_hex_decoded("78da8bca2cd051a84226ac14d2530b1293b34b007dcd094a") ?? 0
+    let stripped: Vec<u8> = part(b"\x6d\x80", part(b"\x62\x40", part(b"\x50\x34", joined([part(b"\x42\x54", [3]), part(b"\x42\x55", b"Oh, ")]))))
+    let zipped: Vec<u8> = part(b"\x6d\x80", part(b"\x62\x40", part(b"\x50\x34", part(b"\x42\x54", [0]))))
+    joined([
+        part(b"\x1a\x45\xdf\xa3", part(b"\x42\x82", b"matroska")),
+        part(b"\x18\x53\x80\x67", joined([
+            part(b"\x15\x49\xa9\x66", joined([part(b"\x2a\xd7\xb1", [0x98, 0x96, 0x80]), part(b"\x44\x89", [0x43, 0xc8, 0, 0])])),
+            part(b"\x16\x54\xae\x6b", joined([
+                track(1, 2, b"A_ODD", part(b"\x22\xb5\x9c", b"fre")),
+                track(2, 17, b"S_TEXT/UTF8", joined([stripped, part(b"\x55\xaa", [1]), part(b"\x53\x6e", b"Signs")])),
+                track(3, 17, b"S_TEXT/UTF8", joined([zipped, part(b"\x22\xb5\x9c", b"ger"), part(b"\x22\xb5\x9d", b"de-AT")])),
+                track(4, 17, b"S_TEXT/ASS", part(b"\x88", [0])),
+            ])),
+            part(b"\x1f\x43\xb6\x75", joined([part(b"\xe7", [0]), sound(0), said(2, 10, 250, b"here"), sound(50), said(4, 60, 90, b"0,0,Default,,0,0,0,,One, two\\Nthree"), sound(100), sound(150)])),
+            part(b"\x1f\x43\xb6\x75", joined([part(b"\xe7", [200]), sound(0), said(3, 30, 40, zip), sound(50), sound(100), sound(150)])),
+        ])),
+    ])
+}
+
+/// Feeds what has been passed to the lists it's for.
+priv fn hand_out(mut r: bloodamp.reader.Reader, mut l: Vec<bloodamp.words.List>) { for a in r.take_asides() { for i in 0..l.len() { if l[i].track == a.track { l[i].feed(a.data, a.at, a.lasts) } } } }
+
+test "words are found on the way through a Matroska file, and after a jump" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/w.mkv", wordy())?
+        let r: bloodamp.reader.Reader = bloodamp.reader.open("/w.mkv")?
+        assert r.tracks.len() == 4
+        assert r.tracks[0].tongue == "fre" && r.tracks[1].tongue == "eng" && r.tracks[2].tongue == "de-AT"
+        assert r.tracks[1].forced && r.tracks[1].name == "Signs" && r.tracks[1].marked && !r.tracks[3].marked && r.tracks[2].zipped
+        r.keep([2, 3, 4])
+        let l: Vec<bloodamp.words.List> = [list(2, "S_TEXT/UTF8"), list(3, "S_TEXT/UTF8"), list(4, "S_TEXT/ASS")]
+        let d: Vec<u8> = []
+        let n: u64 = 0
+        while r.next(1, mut d) is .Some(_) { n += 1; hand_out(mut r, mut l) }
+        assert n == 8
+        assert l[0].lines.len() == 1 && l[0].lines[0].text == "Oh, here" && l[0].lines[0].from == 100_000_000 && l[0].lines[0].to == 2_600_000_000
+        assert l[1].lines.len() == 1 && l[1].lines[0].text == "Zip, zip, zip, zip: gepackt" && l[1].lines[0].from == 2_300_000_000 && l[1].lines[0].to == 2_700_000_000
+        assert l[2].lines.len() == 1 && l[2].lines[0].text == "One, two\nthree"
+
+        // The first is still there when only what comes after it has been read, and the sound goes on from the same place.
+        let s: bloodamp.reader.Reader = bloodamp.reader.open("/w.mkv")?
+        let m: Vec<bloodamp.words.List> = [list(2, "S_TEXT/UTF8"), list(3, "S_TEXT/UTF8")]
+        while s.next(1, mut d) is .Some(t) { if t >= 2_000_000_000 { break } }
+        s.keep([2, 3, 4])
+        s.look_back(1, 2_500_000_000)
+        hand_out(mut s, mut m)
+        assert m[0].at(2_500_000_000).bottom == "Oh, here"
+        assert s.next(1, mut d) is .Some(t) && t == 2_500_000_000
+        while s.next(1, mut d) is .Some(_) {}
+        hand_out(mut s, mut m)
+        assert m[1].at(2_500_000_000).bottom.starts_with("Zip")
+    }
+}
+
+test "words that were left out of a jump are found when they're asked for" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/w.mp4", wordy_mp4())?
+        let r: bloodamp.reader.Reader = bloodamp.reader.open("/w.mp4")?
+        let here: Vec<u8> = []
+        r.keep([2])
+        r.seek(1, 2_000_000_000)
+        r.look_back(1, 1_500_000_000)
+        let l: Vec<bloodamp.words.List> = [list(2, "S_TX3G")]
+        hand_out(mut r, mut l)
+        assert l[0].at(1_600_000_000).bottom == "Hello"
+        assert r.next(1, mut here) is .Some(t) && t == 2_000_000_000
+        assert here == b"CCCC"
+    }
+}
+
+/// Four seconds of sound in French, a packet for each, and words in German at 1 and at 2.5 seconds.
+priv fn wordy_mp4() -> Vec<u8> {
+    let d: Vec<u8> = []
+    for row in [
+        "000000106674797069736f6d00000000000000326d646174414141414242424243434343444444440000000548656c6c6f0000000d54736368c3",
+        "bc73730a7a776569000003686d6f6f760000006c6d766864000000000000000000000000000003e800000fa00000000000000000000000000000",
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000001757472616b0000005c746b686400000001000000000000000000000001000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001116d646961",
+        "000000206d64686400000000000000000000000000001f4000007d001a4100000000002168646c720000000000000000736f756e000000000000",
+        "00000000000000000000c86d696e66000000c07374626c00000034737473640000000000000001000000242e6d70330000000000000001000000",
+        "000000000000010010000000001f400000000000307374747300000000000000040000000100001f400000000100001f400000000100001f4000",
+        "00000100001f400000001c737473630000000000000001000000010000000400000001000000247374737a000000000000000000000004000000",
+        "04000000040000000400000004000000147374636f0000000000000001000000180000017f7472616b0000005c746b6864000000000000000000",
+        "00000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "00000000000000000000000000000000000000011b6d646961000000206d646864000000000000000000000000000003e800000dac10b5000000",
+        "00002168646c7200000000000000007362746c00000000000000000000000000000000d26d696e66000000ca7374626c0000003e737473640000",
+        "0000000000010000002e747833670000000000000001400000000000000000000000000000000000000000000000000000000000000000307374",
+        "7473000000000000000400000001000003e80000000100000384000000010000025800000001000003e80000001c737473630000000000000001",
+        "000000010000000400000001000000247374737a0000000000000000000000040000000200000007000000020000000f000000147374636f0000",
+        "00000000000100000028",
+    ] { let _ = d.push_hex_decoded(row) ?? 0 }
+    d
+}
+
+test "words are found in an MP4 file" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/w.mp4", wordy_mp4())?
+        let r: bloodamp.reader.Reader = bloodamp.reader.open("/w.mp4")?
+        assert r.tracks.len() == 2 && r.tracks[0].tongue == "fra" && r.tracks[1].tongue == "deu" && r.tracks[1].codec == "S_TX3G"
+        assert r.tracks[0].marked && !r.tracks[1].marked
+        r.keep([2])
+        let l: Vec<bloodamp.words.List> = [list(2, "S_TX3G")]
+        let d: Vec<u8> = []
+        r.seek(1, 3_000_000_000)
+        r.look_back(1, 3_000_000_000)
+        hand_out(mut r, mut l)
+        assert l[0].lines.len() == 1 && l[0].lines[0].from == 2_500_000_000 && l[0].lines[0].to == 3_500_000_000 && l[0].lines[0].text == "Tschüss\nzwei"
+        r.seek(1, 0)
+        r.look_back(1, 0)
+        assert r.next(1, mut d) is .Some(t) && t == 0
+        assert d == b"AAAA"
+        while r.next(1, mut d) is .Some(_) {}
+        hand_out(mut r, mut l)
+        assert l[0].lines.len() == 2 && l[0].lines[0].from == SECOND && l[0].lines[0].to == 1_900_000_000 && l[0].lines[0].text == "Hello"
+    }
+}
+
+test "damaged words do no harm" {
+    let whole: Vec<u8> = wordy()
+    let film: Vec<u8> = wordy_mp4()
+    let seed: u64 = 7
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        for round in 0..400u64 {
+            let d: Vec<u8> = if round % 2 == 0 { whole.clone() } else { film.clone() }
+            for _ in 0..1 + round % 5 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); let at: u64 = (seed >> 33) % d.len(); d[at] = (seed >> 24 & 255).to_u8() }
+            if round % 7 == 0 { d.truncate((seed >> 33) % d.len()) }
+            std.sys.Fs.write("/x", d)?
+            let r: bloodamp.reader.Reader = try { bloodamp.reader.open("/x")? } catch { _ => continue }
+            r.keep([2, 3, 4])
+            let l: Vec<bloodamp.words.List> = [list(2, "S_TEXT/UTF8"), list(3, "S_TX3G"), list(4, "S_TEXT/ASS")]
+            r.seek(1, 2_500_000_000)
+            r.look_back(1, 2_500_000_000)
+            let p: Vec<u8> = []
+            for _ in 0..50u64 { if r.next(1, mut p).is_none() { break }; hand_out(mut r, mut l) }
+            for w in l { let _ = w.at(2_500_000_000); let _ = w.next(0) }
+        }
+    }
+}

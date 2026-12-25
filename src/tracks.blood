@@ -1,0 +1,95 @@
+/// Which of a film's sounds to hear and which of its words to show: what there is, and what to take when
+/// nobody has said.
+namespace bloodamp.tracks
+
+/// Something to choose in a film.
+@derive(Eq)
+pub struct Choice {
+    pub name: str,
+    /// Sound, or else words.
+    pub sound: bool = false,
+    /// The number of the track for sound. For words, which of the lists, or `OFF`.
+    pub n: u64 = 0,
+    pub on: bool = false,
+    /// It can't be played or shown.
+    pub bad: bool = false,
+}
+
+pub const OFF: u64 = 0xffff_ffff
+
+/// What someone chose last. The next film goes by it too.
+pub struct Like {
+    /// The language to hear, if one was chosen.
+    pub voice: str = "",
+    pub words: Wish = .Unsaid,
+}
+
+pub enum Wish { Unsaid, Off, In { tongue: str, forced: bool } }
+
+/// The choice after the one that's on, of sounds or of words, going round. Those that can't be shown are left out.
+pub fn after(l: [Choice], sound: bool) -> Option<u64> {
+    let first: Option<u64> = .None
+    let past: bool = false
+    for c in l {
+        if c.sound != sound || c.bad { continue }
+        if past { return .Some(c.n) }
+        if first.is_none() && !c.on { first = .Some(c.n) }
+        if c.on { past = true }
+    }
+    first
+}
+
+/// The words to start with, if any. `heard` is the language of the sound, or "" if that's not known.
+///
+/// A file with just the film's name was put there to be read. Otherwise it's what the film says is for its
+/// foreign parts, or the one that it says to show if that's another language than the one heard. That also goes
+/// for a film that hasn't got the language that was chosen before.
+pub fn first_words(l: [bloodamp.words.List], like: Like, heard: str) -> Option<u64> {
+    let spoken: str = bloodamp.tongue.base(heard)
+    match like.words {
+        .Off => return .None,
+        .In { tongue, forced } => {
+            let best: Option<u64> = .None
+            for i in 0..l.len() {
+                if l[i].bad || l[i].tongue != tongue { continue }
+                if l[i].forced == forced { return .Some(i) }
+                if best.is_none() { best = .Some(i) }
+            }
+            if best.is_some() { return best }
+        },
+        .Unsaid => (),
+    }
+    let marked: u64 = 0
+    let one: u64 = 0
+    for i in 0..l.len() {
+        if l[i].bad { continue }
+        if l[i].own { return .Some(i) }
+        if l[i].marked && !l[i].forced { marked += 1; one = i }
+    }
+    for i in 0..l.len() { if !l[i].bad && l[i].forced && !spoken.is_empty() && bloodamp.tongue.base(l[i].tongue) == spoken { return .Some(i) } }
+    if marked == 1 && !spoken.is_empty() && !l[one].tongue.is_empty() && bloodamp.tongue.base(l[one].tongue) != spoken { return .Some(one) }
+    .None
+}
+
+/// The order to try sounds in: the language that was chosen, then those that the film says to take, then the rest.
+pub fn voices(t: [bloodamp.webm.Track], like: Like) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for turn in 0..3u64 {
+        for i in 0..t.len() {
+            if t[i].kind != 2 || out.contains(i) { continue }
+            let good: bool = if turn == 0 { !like.voice.is_empty() && bloodamp.tongue.name(t[i].tongue) == like.voice } else { turn == 2 || t[i].marked }
+            if good { out.push(i) }
+        }
+    }
+    out
+}
+
+/// A name out of what's known: the language, what kind it is, and what the film calls it.
+pub fn named(tongue: str, kind: str, name: str, n: u64) -> str {
+    let out: str = tongue.clone()
+    if out.is_empty() || std.text.ascii_lower_str(name).contains(std.text.ascii_lower_str(bloodamp.tongue.base(out))) { out = name.clone() }
+    let rest: str = if out == name { "" } else { name.clone() }
+    if out.is_empty() { out = "Track $n" }
+    if !kind.is_empty() { out = "$out, $kind" }
+    if rest.is_empty() { out } else { "$out, $rest" }
+}

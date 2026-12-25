@@ -38,6 +38,7 @@ pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloo
         if !dir.is_empty() && w.look_in(dir, "") { break }
     }
     w.browser.on = true
+    w.show_menu(false)
     w.over = .Nothing
     w.held = .Nothing
     w.changed = true
