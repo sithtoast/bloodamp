@@ -1,0 +1,28 @@
+KEYS
+  Space            pause
+  Left, Right      back or forward 5 seconds
+  Up, Down         louder, softer
+  n, b             next, previous
+  0                start of the song
+  a                the next audio track of a film
+  q                quit
+
+Only in the window:
+  o                browse for files
+  f, double click  full screen for a film, and back. Esc leaves it too.
+  s                the next subtitles, or none
+  v                shows the list beside a film, and hides it
+
+SUBTITLES
+Film.srt or Film.en.srt in the same folder as Film.mkv is found by itself. Other .srt files can be dropped on the film.
+Subtitles that are pictures, as on Blu-rays and DVDs, can't be shown yet.
+
+MORE
+What it plays, and what it doesn't yet: https://github.com/sithtoast/bloodamp/tree/v@VERSION@#readme
+Something wrong? https://github.com/sithtoast/bloodamp/issues
+
+LICENCE
+Bloodamp is free software under the GNU General Public License, version 3 or later, and comes without any warranty.
+LICENSE has the full text. THIRD-PARTY.md, PATENTS-AV1.txt and the folder licenses are about the parts that come from
+others. If you pass Bloodamp on, pass all of these on with it.
+The source code of this version: https://github.com/sithtoast/bloodamp/tree/v@VERSION@

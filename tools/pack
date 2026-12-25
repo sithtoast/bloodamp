@@ -1,0 +1,87 @@
+#!/bin/sh
+# Tests, builds and packs the downloads for Linux and Windows, from WSL, and puts them in DIR.
+# Usage: tools/pack [DIR]     (default: dist)
+# It needs what tools/build and tools/build-windows do, and Docker. It publishes nothing.
+# The Linux program is built in an AlmaLinux 9 container, which gets its Clang from there. One built on a newer system
+# doesn't start on older ones. This one runs on any with glibc 2.34 or later.
+set -eu
+cd "$(dirname "$0")/.."
+IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
+grep -q "\"bloodamp\", \"$version\"" src/main.blood || { echo "pack: package.blood and src/main.blood have different versions" >&2; exit 1; }
+grep -q "^## $version - " CHANGELOG.md || { echo "pack: CHANGELOG.md says nothing about $version" >&2; exit 1; }
+[ -z "$(git status --porcelain)" ] || echo "pack: there are changes that aren't committed, so this is only for trying out" >&2
+mkdir -p "${1:-dist}"
+out=$(cd "${1:-dist}" && pwd)
+temp=$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r')")
+work=$(mktemp -d)
+win=$(mktemp -d "$temp/bloodamp-pack.XXXXXX")
+trap 'rm -rf "$work" "$win"' EXIT
+tools_win=${BLOODAMP_TOOLS:-$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")/src/palscape-blood/tools}
+
+# Both at once: they share nothing but the source.
+tools/build-windows "$win" >"$work/windows.log" 2>&1 & windows=$!
+mkdir "$work/src" "$work/out"
+cp -r src package.blood "$work/src/"
+docker run --rm -v "$work/src:/src:ro" -v "$work/out:/out" -v "$HOME/.local/blood:/blood:ro" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
+    dnf -yq --setopt=install_weak_deps=False install clang lld
+    cp -r /blood /tools; cp -r /src /build; cd /build
+    export BLOOD_CC=/usr/bin/clang PATH="/tools:$PATH"
+    blood test
+    blood build bloodamp.main -o /out/bloodamp
+    chown -R "$OWNER" /out' >"$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; wait $windows || true; exit 1; }
+wait $windows || { cat "$work/windows.log" >&2; exit 1; }
+
+grep -h "^ok listed" "$work/linux.log" "$work/windows.log"
+newest=$(grep -aoE 'GLIBC_(2\.[0-9]+|ABI_[A-Z_]+)' "$work/out/bloodamp" | sort -uV | tail -1)
+[ "$(printf '%s\nGLIBC_2.34\n' "$newest" | sort -V | tail -1)" = GLIBC_2.34 ] || { echo "pack: the Linux program needs $newest" >&2; exit 1; }
+
+# fill SYSTEM BLOOD: the folder for a system, with what every download has. BLOOD is where the compiler's licences
+# are, as parts of Blood end up in the program.
+fill() {
+    dir=$work/bloodamp-$version-$1
+    mkdir -p "$dir/licenses"
+    cp LICENSE PATENTS-AV1.txt THIRD-PARTY.md CHANGELOG.md "$dir/"
+    cp licenses/* "$dir/licenses/"
+    cp "$2/LICENSE" "$dir/licenses/Blood.txt"
+    cp "$2/THIRD-PARTY-NOTICES.md" "$dir/licenses/Blood-third-party.md"
+    cp "$2/UNICODE-LICENSE.txt" "$dir/licenses/Unicode.txt"
+    sed "s/@VERSION@/$version/g" "tools/readme-${1%%-*}.txt" >"$dir/README.txt"
+    sed "s/@VERSION@/$version/g" tools/readme-all.txt >>"$dir/README.txt"
+}
+fill linux-x86_64 "$HOME/.local/blood"
+cp "$work/out/bloodamp" "$dir/"
+fill windows-x86_64 "$tools_win/blood"
+cp "$win/app/bloodamp.exe" "$win/app/bloodamp-console.exe" "$dir/"
+sed -i 's/$/\r/' "$dir/README.txt"
+
+# Everything gets the time of the last commit and no owner, so the same source packs to the same files.
+python3 -I - "$work" "$out" "$version" "$(git log -1 --format=%ct)" "$(git log -1 --format=%cd --date=format:'%Y %m %d %H %M %S')" <<'PY'
+import gzip, hashlib, io, os, sys, tarfile, zipfile
+work, out, version, when = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+# Zip files have no time zone, so theirs is the time where the commit was made.
+local = tuple(map(int, sys.argv[5].split()))
+def files(top):
+    for at, dirs, names in os.walk(os.path.join(work, top)):
+        dirs.sort()
+        for n in sorted(names):
+            p = os.path.join(at, n)
+            yield os.path.relpath(p, work), open(p, "rb").read(), 0o755 if n == "bloodamp" or n.endswith(".exe") else 0o644
+top = f"bloodamp-{version}-linux-x86_64"
+raw = io.BytesIO()
+with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as t:
+    for name, data, mode in files(top):
+        i = tarfile.TarInfo(name); i.size, i.mode, i.mtime, i.uname, i.gname = len(data), mode, when, "root", "root"
+        t.addfile(i, io.BytesIO(data))
+made = {top + ".tar.gz": gzip.compress(raw.getvalue(), 9, mtime=0)}
+top = f"bloodamp-{version}-windows-x86_64"
+raw = io.BytesIO()
+with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for name, data, mode in files(top):
+        i = zipfile.ZipInfo(name, local); i.compress_type, i.external_attr = zipfile.ZIP_DEFLATED, (0o100000 | mode) << 16
+        z.writestr(i, data)
+made[top + ".zip"] = raw.getvalue()
+for name, data in made.items():
+    with open(os.path.join(out, name), "wb") as f: f.write(data)
+    print(hashlib.sha256(data).hexdigest(), len(data), os.path.join(out, name))
+PY

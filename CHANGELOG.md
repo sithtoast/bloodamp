@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 - 2026-12-24
+
+The first release, for Linux and Windows.
+
+- Plays music: WAV, FLAC, MP3, Opus, Ogg Vorbis, AAC in M4A files, and tracker music (MOD, S3M, XM and IT).
+- Plays films: MP4, QuickTime, WebM and Matroska, with H.264, H.265, VP8, VP9 or AV1 pictures. Their sound can be AAC, MP3, FLAC, Vorbis, Opus, AC-3, E-AC-3, DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels. HDR films are brought down to what a common screen shows.
+- Shows text subtitles, from films and from `.srt` files, and lets you choose the audio track.
+- Has a window with a spectrum, a list of songs, a file browser, drag and drop, and full screen. On Linux it plays in the terminal too.
+- Every decoder is written in Blood, and there's no C code. Where official test files exist, they were compared with those. The [README](https://github.com/sithtoast/bloodamp#readme) lists what isn't supported yet.

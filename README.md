@@ -12,6 +12,10 @@ It plays:
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
 
+## Download
+
+[Releases](https://github.com/sithtoast/bloodamp/releases) has it ready to run for Linux and Windows. Unpack the whole folder. There's nothing to install, and `README.txt` in it says how to start and what it needs. For macOS, build it as below.
+
 ## Play
 
 ```sh
@@ -124,6 +128,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it.
 - `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
+- `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.
 
 ## Tests
 

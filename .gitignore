@@ -1,3 +1,4 @@
 .blood/
 /bloodamp
 *.o
+/dist/
