@@ -96,9 +96,8 @@ pub linear struct Window {
     priv film: Option<bloodamp.film.Shape> = .None,
     priv filled: bool = true,
     priv painter: bloodamp.paint.Painter = bloodamp.paint.painter(),
-    /// The window has all of the screen, and the size that made it.
+    /// The window has all of the screen.
     priv full: bool = false,
-    priv full_size: [u64; 2] = [0; 2],
     /// When the mouse last moved or a key was pressed, and where the mouse was.
     priv stirred: u64 = 0,
     priv pointer: [i64; 2] = [-1; 2],
@@ -200,9 +199,15 @@ pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bl
     w.x.resize(std.num.max((f.wide * k + 0.5).to_u64(), w.x.dots(LEAST_WIDTH)), std.num.max((f.high * k + 0.5).to_u64(), w.x.dots(LEAST_HEIGHT)))
 }
 
+priv fn Window.swap_full(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api } {
+    w.full = !w.full
+    w.changed = true
+    let on: bool = w.full
+    w.x.swap_screen(on)
+}
+
 priv fn Window.set_full(mut w: Window, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     w.full = on
-    w.full_size = [0; 2]
     w.changed = true
     w.x.fill_screen(on)
 }
@@ -323,11 +328,11 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
                 if w.browser.on { w.shelf_key(sym, mut out) }
                 else if sym == KEY_O { w.browse(v.path) }
                 else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
-                else if sym == KEY_F { if w.film.is_some() { w.set_full(!w.full) } }
+                else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
                 else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
                 else if key(sym) is .Some(k) { out.push(k) }
             },
-            .Full { on } => if on != w.full { w.full = on; w.full_size = [0; 2]; w.changed = true },
+            .Full { on } => if on != w.full { w.full = on; w.changed = true },
             .Seen { on } => { w.seen = on; if on { w.stale = true } },
             .Drag { on } => { w.dragged = on; w.changed = true },
             .Drop => {
@@ -338,9 +343,6 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Size { w: wide, h: high } => if wide != w.c.w || high != w.c.h {
                 w.c.resize(std.num.clamp(wide, 1, 16000), std.num.clamp(high, 1, 16000))
                 w.stale = true
-                // The desktop can take the screen back by itself. On macOS and Windows an event says so.
-                if std.os.target() is .MacOs || std.os.target() is .Windows {}
-                else if w.full && wide >= w.full_size[0] && high >= w.full_size[1] { w.full_size = [wide, high] } else { w.full = false }
             },
             .Leave => if w.held == .Nothing { w.over = .Nothing; w.stirred = 0; w.changed = true },
             .Move { x, y } => {
@@ -403,11 +405,11 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
             w.show_menu(false)
         },
         .List => w.show_list(w.filled),
-        .Screen => w.set_full(!w.full),
+        .Screen => w.swap_full(),
         .Picture => {
             let again: bool = v.now < w.clicked + DOUBLE
             w.clicked = if again { 0 } else { v.now }
-            if !w.filled { w.show_list(false) } else if again { w.set_full(!w.full) }
+            if !w.filled { w.show_list(false) } else if again { w.swap_full() }
         },
         _ => (),
     }

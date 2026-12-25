@@ -45,6 +45,8 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys
 pub fn Display.dropped(mut d: Display) -> Vec<str> { if std.os.target() is .Windows { d.g.dropped() } else if std.os.target() is .MacOs { d.m.dropped() } else { bloodamp.browse.from_uris(d.x.dropped()) } }
 pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.pointer(on) } else if std.os.target() is .MacOs { d.m.pointer(on) } else { d.x.pointer(on) } }
 pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.fill_screen(on) } else if std.os.target() is .MacOs { d.m.fill_screen(on) } else { d.x.fill_screen(on) } }
+/// The same for a key that goes back and forth. `on` is what it should become, as far as the window knows.
+pub fn Display.swap_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.fill_screen(on) } else if std.os.target() is .MacOs { d.m.fill_screen(on) } else { d.x.swap_screen() } }
 pub fn Display.resize(mut d: Display, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.resize(w, h) } else if std.os.target() is .MacOs { d.m.resize(w, h) } else { d.x.resize(w, h) } }
 pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.title(text) } else if std.os.target() is .MacOs { d.m.title(text) } else { d.x.title(text) } }
 pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } {

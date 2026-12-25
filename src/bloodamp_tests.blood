@@ -202,6 +202,10 @@ test "displays are found by name" {
     assert bloodamp.x11.number(":0")? == 0 && bloodamp.x11.number(":12.1")? == 12 && bloodamp.x11.number("unix:3")? == 3
     let refused: bool = try { let _ = bloodamp.x11.number("far.example:0")?; false } catch { bloodamp.x11.Error { .. } => true }
     assert refused
+    // The window's state: a list of names after the answer's first 32 bytes, which don't count.
+    let state: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [1u32, 0, 7, 0, 2, 0, 0, 0, 300, 301] { state.push_u32_le(v) }
+    assert bloodamp.x11.lists(state, 301) && bloodamp.x11.lists(state, 300) && !bloodamp.x11.lists(state, 7) && !bloodamp.x11.lists([], 0)
     assert bloodamp.x11.density("a:\t1\nXft.dpi:\t144\n") == 1.5 && bloodamp.x11.density("") == 1.0 && bloodamp.x11.density("Xft.dpi: x") == 1.0
 }
 

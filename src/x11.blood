@@ -19,7 +19,7 @@ pub enum Event {
     /// Part of the window has to be sent again.
     Expose
     Seen { on: bool }
-    /// The window has got a screen of its own, or no longer has one. macOS says both, and Windows when it's taken back.
+    /// The window has got a screen of its own, or no longer has one. Windows only says when it's taken back.
     Full { on: bool }
     Close
     /// Files are being dragged over the window, or no longer are.
@@ -103,6 +103,8 @@ pub linear struct Display {
     priv utf8: u32 = 0,
     priv state: u32 = 0,
     priv full: u32 = 0,
+    /// The last request for the window's state, while it has no answer.
+    priv state_asked: u64 = 0,
     /// A pointer that can't be seen, and whether that's the one in use.
     priv blank: u32 = 0,
     /// The most pixel data that this server takes in one request.
@@ -257,7 +259,11 @@ priv fn Display.act(mut d: Display, p: [u8]) {
         18 => d.events.push(.Seen { on: false }),
         19 => d.events.push(.Seen { on: true }),
         22 => d.events.push(.Size { w: std.bytes.load_u16_le(p, 20).to_u64(), h: std.bytes.load_u16_le(p, 22).to_u64() }),
-        28 => if d.drag.parted && std.bytes.load_u32_le(p, 8) == d.names.place && p[16] == 0 { d.drag.words = 0; d.ask_files() },
+        28 => {
+            let name: u32 = std.bytes.load_u32_le(p, 8)
+            if name == d.state { d.ask_state() }
+            else if d.drag.parted && name == d.names.place && p[16] == 0 { d.drag.words = 0; d.ask_files() }
+        },
         31 => if d.drag.source != 0 && std.bytes.load_u32_le(p, 12) == d.names.selection {
             if std.bytes.load_u32_le(p, 20) == 0 { d.end_drop(false) } else { d.drag.words = 0; d.ask_files() }
         },
@@ -298,9 +304,13 @@ priv fn Display.act_drag(mut d: Display, p: [u8]) {
 /// Answers to requests that nothing waits for.
 priv fn Display.heed(mut d: Display, p: [u8]) {
     let number: u64 = std.bytes.load_u16_le(p, 2).to_u64()
-    if d.drag.kinds_asked > 0 && number == d.drag.kinds_asked & 65535 {
+    if d.state_asked > 0 && number == d.state_asked & 65535 {
+        d.state_asked = 0
+        if p[0] == 1 { d.events.push(.Full { on: lists(p, d.full) }) }
+    }
+    else if d.drag.kinds_asked > 0 && number == d.drag.kinds_asked & 65535 {
         d.drag.kinds_asked = 0
-        if p[0] == 1 { for i in 0..(p.len() - 32) / 4 { if std.bytes.load_u32_le(p, 32 + i * 4) == d.names.uris { d.drag.fits = true } } }
+        if p[0] == 1 && lists(p, d.names.uris) { d.drag.fits = true }
         if d.drag.fits { d.events.push(.Drag { on: true }) }
         if d.drag.owed { d.drag.owed = false; d.tell_drag() }
     }
@@ -314,6 +324,21 @@ priv fn Display.heed(mut d: Display, p: [u8]) {
         else if std.bytes.load_u32_le(p, 12) > 0 { d.drag.words += (len / 4).to_u32(); d.ask_files() }
         else if !d.drag.parted || len == 0 { d.end_drop(true) }
     }
+}
+
+/// Whether an answer with a property that's a list of names has this one in it.
+pub fn lists(p: [u8], name: u32) -> bool {
+    for i in 8..p.len() / 4 { if std.bytes.load_u32_le(p, i * 4) == name { return true } }
+    false
+}
+
+/// Asks what the desktop has made of the window. It writes that on the window itself. Sizes don't tell: after a
+/// few quick changes, those of all of them still arrive.
+priv fn Display.ask_state(mut d: Display) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.window, d.state, ATOM, 0, 1024] { b.push_u32_le(v) }
+    d.ask(20, 0, b)
+    d.state_asked = d.requests
 }
 
 /// Asks for more of the dropped files. What has been read to its end is taken away, which asks for the next part.
@@ -619,13 +644,18 @@ pub fn Display.pointer(mut d: Display, on: bool) {
 }
 
 /// Asks the desktop to give the window all of the screen, or to take it back.
-pub fn Display.fill_screen(mut d: Display, on: bool) {
+pub fn Display.fill_screen(mut d: Display, on: bool) { d.ask_full(if on { 1 } else { 0 }) }
+
+/// Asks for the other of the two. What's known here can be a moment old, and after quick presses that would be wrong.
+pub fn Display.swap_screen(mut d: Display) { d.ask_full(2) }
+
+priv fn Display.ask_full(mut d: Display, what: u32) {
     if d.fd.is_none() { return }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_u32_le(d.root)
     b.push_u32_le(0x18_0000)
     b.push_bytes(b"\x21\x20\x00\x00")
-    for v in [d.window, d.state, if on { 1 } else { 0 }, d.full, 0, 1, 0] { b.push_u32_le(v) }
+    for v in [d.window, d.state, what, d.full, 0, 1, 0] { b.push_u32_le(v) }
     d.ask(25, 0, b)
 }
 
