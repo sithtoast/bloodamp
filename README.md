@@ -73,6 +73,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac).
 - Bare files of the sound that films have (.ac3, .eac3, .dts, .thd)
 - The moving sounds of Atmos and DTS:X. Such films play as the 5.1 or 7.1 that's in them too.
+- On macOS, changing from surround loudspeakers to headphones during a film isn't tested. If speech becomes quiet, quit Bloodamp and open the film again.
 - DTS beyond its core where that isn't lossless: DTS-HD High Resolution and DTS 96/24 play at the core's quality. DTS Express isn't played at all.
 - What E-AC-3 does against the hiss before sudden sounds: such spots sound as they would without it
 - AV1 in the form for pictures with a freely chosen part to look at (large-scale tiles). Of films stored in several sizes at once, the largest is shown.
