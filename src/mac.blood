@@ -222,6 +222,21 @@ pub fn read(s: u64) -> str needs { Api } {
     std.text.from_utf8_slice(b[0..n]) ?? ""
 }
 
+/// A name with every accent in one piece with its letter. macOS keeps names the way they were written, so two
+/// that look the same can differ.
+pub fn composed(s: str) -> str needs { Api } {
+    if !(std.os.target() is .MacOs) { return s.clone() }
+    let plain: bool = true
+    for b in std.bytes.of_str(s) { if b >= 128 { plain = false } }
+    if plain { return s.clone() }
+    let pool: u64 = Api.pool()
+    let t: u64 = text(s)
+    let out: str = read(Api.ask(t, Api.sel(c"precomposedStringWithCanonicalMapping")))
+    Api.drop(t)
+    Api.end_pool(pool)
+    if out.is_empty() { s.clone() } else { out }
+}
+
 /// Where to find the terminal that the keys come from. It can't be waited for under the name that's always the same.
 pub fn terminal() -> str needs { Api } {
     if !(std.os.target() is .MacOs) { return "/dev/tty" }

@@ -45,7 +45,7 @@ test "the words at a moment, and when they change" {
 }
 
 test "files with words are found beside a film" {
-    provide { std.sys.Fs = std.sys.MemFs() } {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.mac.Api } {
         std.sys.Fs.make_dir_all("/d")?
         let srt: [u8] = b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"
         for name in ["Film.srt", "Film.en.srt", "Film.pt-BR.forced.srt", "Film.Director's cut.SRT", "Film 2.srt", "Other.srt"] { std.sys.Fs.write("/d/$name", srt.to_vec())? }

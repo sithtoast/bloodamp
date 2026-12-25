@@ -243,7 +243,7 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
 }
 
 /// Reads and opens song `n`. False, having said why, if it can't be played.
-priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -> bool needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api } {
     let path: str = p.files[n].clone()
     if !(p.next is .Some(l) && l.song == n) { p.next = .Some(Loader { song: n, data: std.bytes.Bytes.new(), done: false, failed: false }) }
     while p.read_piece() {}
@@ -271,7 +271,7 @@ priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -
 }
 
 /// Picks a film's words, and what was chosen in it before if it has been open.
-priv fn Player.set_choices(mut p: Player, n: u64, mut song: bloodamp.song.Song) needs { std.sys.Fs } {
+priv fn Player.set_choices(mut p: Player, n: u64, mut song: bloodamp.song.Song) needs { std.sys.Fs, bloodamp.mac.Api } {
     if p.windowed { song.set_words(p.like) }
     for (film, path) in p.added { if film == n { if bloodamp.words.read(path) is .Some(l) { let _ = song.add_words(l) } } }
     if p.chosen is .Some(c) && c.0 == n {

@@ -122,7 +122,7 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
 pub fn Song.shape(s: Song) -> Option<bloodamp.film.Shape> { match s.dec { .Film { d } => d.shape, _ => .None } }
 
 /// Gets the words that go with a film ready, and picks which to show.
-pub fn Song.set_words(mut s: Song, like: bloodamp.tracks.Like) needs { std.sys.Fs } {
+pub fn Song.set_words(mut s: Song, like: bloodamp.tracks.Like) needs { std.sys.Fs, bloodamp.mac.Api } {
     match move std.mem.replace(mut s.dec, .Away) { .Film { d } => { d.set_words(s.path, like); s.dec = .Film { d } }, o => s.dec = o }
 }
 

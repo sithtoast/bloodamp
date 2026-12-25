@@ -45,7 +45,7 @@ pub fn has_ending(name: str, endings: [str]) -> bool {
 }
 
 /// Prints what a file is.
-priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { bloodamp.pcm.Error } {
+priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api } fails { bloodamp.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
     s.set_words(bloodamp.tracks.Like {})
     let i: bloodamp.pcm.Info = s.info.clone()

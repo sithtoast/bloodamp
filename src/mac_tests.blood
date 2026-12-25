@@ -12,6 +12,24 @@ test "text goes to macOS and comes back" {
     }
 }
 
+test "a film finds its words however macOS writes its accents" {
+    if std.os.target() is .MacOs {
+        provide { std.sys.Fs = std.sys.MemFs(), bloodamp.mac.Api } {
+            // The same name twice: with the accent on its letter, and with the two apart.
+            let one: str = "F\u{ea}te"
+            let two: str = "Fe\u{302}te"
+            assert one != two && bloodamp.mac.composed(two) == one && bloodamp.mac.composed(one) == one && bloodamp.mac.composed("Film") == "Film"
+            for (film, words) in [(one.clone(), one.clone()), (one.clone(), two.clone()), (two.clone(), one.clone()), (two.clone(), two.clone())] {
+                std.sys.Fs.make_dir_all("/d")?
+                for name in ["$words.srt", "$words.fr.srt", "${words}s.srt"] { std.sys.Fs.write("/d/$name", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n".to_vec())? }
+                let l: Vec<bloodamp.words.List> = bloodamp.words.beside("/d/$film.mkv")
+                assert l.len() == 2 && l[0].own != l[1].own && (l[0].tongue == "French" || l[1].tongue == "French")
+                std.sys.Fs.remove_tree("/d")?
+            }
+        }
+    }
+}
+
 test "numbers go down a line in order, and nobody waits for more" {
     if std.os.target() is .MacOs {
         provide { bloodamp.mac.Api } {

@@ -330,21 +330,24 @@ pub fn read(path: str) -> Option<List> needs { std.sys.Fs } {
 }
 
 /// The files with words beside a film: those that have its name, and perhaps a language after it.
-pub fn beside(path: str) -> Vec<List> needs { std.sys.Fs } {
+pub fn beside(path: str) -> Vec<List> needs { std.sys.Fs, bloodamp.mac.Api } {
     let out: Vec<List> = []
     let flavor: std.path.PathFlavor = std.path.host_flavor()
     let dir: str = std.path.parent_in(flavor, path) ?? ""
-    let film: str = std.path.file_name_in(flavor, path) ?? return out
+    let film: str = bloodamp.mac.composed(std.path.file_name_in(flavor, path) ?? return out)
     let stem: str = film.clone()
     for i in 1..film.len() { if film.byte(i) == '.' { stem = film[..i].clone() } }
-    let names: Vec<str> = []
+    // Each as it's compared, and as the disk has it.
+    let names: Vec<(str, str)> = []
     for e in std.sys.Fs.list(if dir.is_empty() { "." } else { dir }) ?? [] {
-        if is_words(e.name) && e.name.len() >= stem.len() + 4 && e.name.starts_with(stem) && e.name.byte(stem.len()) == '.' { names.push(e.name.clone()) }
+        if !is_words(e.name) { continue }
+        let name: str = bloodamp.mac.composed(e.name)
+        if name.len() >= stem.len() + 4 && name.starts_with(stem) && name.byte(stem.len()) == '.' { names.push((name, e.name.clone())) }
     }
-    names.sort_by { a, b => bloodamp.browse.order(a, b) }
-    for name in names {
+    names.sort_by { a, b => bloodamp.browse.order(a.0, b.0) }
+    for (name, real) in names {
         if out.len() >= FILES { break }
-        let .Some(l) = read(if dir.is_empty() { name.clone() } else { std.path.join_in(flavor, dir, name) }) else { continue }
+        let .Some(l) = read(if dir.is_empty() { real.clone() } else { std.path.join_in(flavor, dir, real) }) else { continue }
         // `read` has named it after the file. What's between the film's name and the ending, such as "en" or "en.forced".
         l.own = name.len() == stem.len() + 4
         if !l.own {

@@ -327,7 +327,7 @@ pub fn Decoder.tongue(d: Decoder) -> str {
 }
 
 /// Gets ready to say what there is to read, and picks what that is.
-pub fn Decoder.set_words(mut d: Decoder, path: str, like: bloodamp.tracks.Like) needs { std.sys.Fs } {
+pub fn Decoder.set_words(mut d: Decoder, path: str, like: bloodamp.tracks.Like) needs { std.sys.Fs, bloodamp.mac.Api } {
     let also: Vec<u64> = []
     for w in d.words { if !w.bad && w.track > 0 { also.push(w.track) } }
     d.reads = !also.is_empty()
