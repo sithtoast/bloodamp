@@ -16,7 +16,7 @@ priv const SIZE: u64 = 6
 priv const SEEN: u64 = 7
 priv const CLOSE: u64 = 8
 priv const DRAG: u64 = 9
-priv const DROP: u64 = 10
+pub const DROP: u64 = 10
 priv const WHEEL: u64 = 11
 priv const SCREEN: u64 = 12
 
@@ -59,6 +59,8 @@ pub struct Display {
 }
 
 pub fn none() -> Display { Display {} }
+/// One without a window, that hears what comes down `line`.
+pub fn on_line(line: i32) -> Display { Display { view: 1, line } }
 pub fn Display.is_open(d: Display) -> bool { d.view != 0 }
 pub fn Display.raw_fd(d: Display) -> i32 { d.line }
 
@@ -97,6 +99,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingEntered:"), bloodamp.mac.Api.on_drag().raw(), c"Q@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingExited:"), bloodamp.mac.Api.on_drag_over().raw(), c"v@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"performDragOperation:"), bloodamp.mac.Api.on_drop().raw(), c"B@:@")
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"application:openURLs:"), bloodamp.mac.Api.on_open().raw(), c"v@:@@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstResponder"), bloodamp.mac.Api.on_yes().raw(), c"B@:")
     // A click counts even if another program was in front, as it does on the other systems.
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstMouse:"), bloodamp.mac.Api.on_yes().raw(), c"B@:@")
@@ -124,7 +127,7 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     if !(std.os.target() is .MacOs) { return 0 }
     let pool: u64 = bloodamp.mac.Api.pool()
     let app: u64 = bloodamp.mac.Api.ask(app_class(), bloodamp.mac.Api.sel(c"sharedApplication"))
-    // A program with a place in the Dock and a menu, though it isn't in a bundle.
+    // A program with a place in the Dock and a menu, even if it isn't in a bundle.
     let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"setActivationPolicy:"), 0)
     let alloc: u64 = bloodamp.mac.Api.sel(c"alloc")
     let size: bloodamp.mac.Rect = bloodamp.mac.Rect { w: w.to_f64(), h: h.to_f64() }
@@ -490,6 +493,18 @@ pub fn on_drop(view: u64, what: u64, drag: u64) -> u64 {
     1
 }
 
+/// Files were opened with the app: in the Finder, or by dropping them on its icon. The player gets them as if they
+/// had been dropped on the window. When they start the app, this comes before there's a player, and waits for it.
+@target(os: "macos")
+@c_fn("bloodamp_mac_open")
+pub fn on_open(view: u64, what: u64, app: u64, list: u64) {
+    provide { bloodamp.mac.Api } {
+        let window: u64 = field(view, c"window")
+        if (bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"isMiniaturized")) & 255) != 0 { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"deminiaturize:"), 0) }
+        say(view, [DROP, bloodamp.mac.Api.ask(list, bloodamp.mac.Api.sel(c"retain")), 0, 0])
+    }
+}
+
 /// Takes over the window that `make` has made, and shows it. This and all below is for the player's thread.
 pub fn open(view: u64, title: str, icon: [u32]) -> Display needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return Display {} }
@@ -503,7 +518,8 @@ pub fn open(view: u64, title: str, icon: [u32]) -> Display needs { bloodamp.mac.
     }
     bloodamp.mac.Api.end_pool(pool)
     d.title(title)
-    order(view, c"bloodampShow:", picture(icon))
+    // An app has a sharper one of its own.
+    order(view, c"bloodampShow:", if bloodamp.mac.bundled() { 0 } else { picture(icon) })
     d
 }
 
@@ -566,7 +582,13 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
             SCREEN => out.push(.Full { on: a != 0 }),
             CLOSE => out.push(.Close),
             DRAG => out.push(.Drag { on: a != 0 }),
-            DROP => { d.take_files(a); out.push(.Drop) },
+            DROP => {
+                d.take_files(a)
+                // Several at once count as one, with the files of all.
+                let told: bool = false
+                for e in out { if e is .Drop { told = true } }
+                if !told { out.push(.Drop) }
+            },
             WHEEL => {
                 d.wheel += std.f64.from_bits(c)
                 while d.wheel.abs() >= 1.0 {
@@ -585,7 +607,6 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
 
 priv fn Display.take_files(mut d: Display, list: u64) needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return }
-    d.files = []
     let pool: u64 = bloodamp.mac.Api.pool()
     for i in 0..bloodamp.mac.Api.ask(list, bloodamp.mac.Api.sel(c"count")) {
         let url: u64 = bloodamp.mac.Api.tell(list, bloodamp.mac.Api.sel(c"objectAtIndex:"), i)

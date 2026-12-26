@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A Mac app, `Bloodamp.app`, to double-click. It opens the window with the file browser, plays files that are opened with it in the Finder or dropped on its icon, and shows a box if it can't start. It needs Apple silicon and macOS 15 or later.
+
 ## 0.1.0 - 2026-12-24
 
 The first release, for Linux and Windows.

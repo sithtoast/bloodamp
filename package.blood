@@ -31,7 +31,7 @@ Package {
             "AudioQueueEnqueueBuffer", "AudioQueueStart", "AudioQueuePause", "AudioQueueFlush", "AudioQueueDispose",
             "AudioQueueGetCurrentTime", "AudioQueueSetParameter", "AudioQueueSetProperty",
             "AudioObjectGetPropertyData", "bloodamp_mac_any", "bloodamp_mac_event", "bloodamp_mac_change",
-            "bloodamp_mac_close", "bloodamp_mac_drag", "bloodamp_mac_drag_over", "bloodamp_mac_drop", "bloodamp_mac_yes",
+            "bloodamp_mac_close", "bloodamp_mac_drag", "bloodamp_mac_drag_over", "bloodamp_mac_drop", "bloodamp_mac_open", "bloodamp_mac_yes",
             "bloodamp_mac_order", "bloodamp_mac_played",
         ]
         macos: Link { frameworks: ["AppKit", "QuartzCore", "IOSurface", "CoreGraphics", "CoreFoundation", "AudioToolbox", "CoreAudio"], libs: ["objc"] }

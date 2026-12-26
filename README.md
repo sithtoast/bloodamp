@@ -14,7 +14,7 @@ A file is recognized by what's in it, whatever its name. Folders are searched fo
 
 ## Download
 
-[Releases](https://github.com/sithtoast/bloodamp/releases) has it ready to run for Linux and Windows. Unpack the whole folder. There's nothing to install, and `README.txt` in it says how to start and what it needs. For macOS, build it as below.
+[Releases](https://github.com/sithtoast/bloodamp/releases) has it ready to run for Linux and Windows, and from 0.1.1 on for macOS. Unpack the whole folder. There's nothing to install, and `README.txt` in it says how to start and what it needs.
 
 ## Play
 
@@ -67,6 +67,12 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 ## macOS
 
 `tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. The green button gives any window a screen of its own, and `f` does so for a film.
+
+`tools/build-mac` tests, and builds `Bloodamp.app` and the download with it, which it puts in `dist`. The app always opens the window, with the browser if it isn't given files. Open With in the Finder offers it for all the files it plays, and it takes files that are dropped on its icon. It doesn't ask to be the app that they open with, but macOS may still pick it for tracker music (MOD, S3M, XM and IT), which few other apps name. Get Info in the Finder changes that.
+
+The first time Bloodamp looks in Desktop, Documents, Downloads or another disk, macOS asks whether it may. If you say no, it can still play a file that you open from the Finder there, but won't find the subtitles beside it.
+
+An app you build yourself has a signature without a name. That's enough on the Mac that built it, but others refuse it until you allow it in System Settings, under Privacy & Security. The top of the script says how to sign it with a certificate from Apple and have it notarized.
 
 ## What it needs
 
@@ -128,11 +134,11 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it.
 - `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
-- `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.
+- `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`, which `tools/build-mac` runs too. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
 
 ## Credits
 

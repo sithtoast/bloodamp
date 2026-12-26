@@ -1,5 +1,5 @@
-/// `bloodamp`: plays music files from a terminal, and music and films in a window. On Windows, always in a
-/// window.
+/// `bloodamp`: plays music files from a terminal, and music and films in a window. On Windows, and as an app on
+/// macOS, always in a window.
 namespace bloodamp
 
 @derive(cli.Command)
@@ -59,13 +59,13 @@ priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api } fa
 
 /// Says what went wrong, in a box if there's no console to say it on.
 priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac.Api } {
-    if !bloodamp.win.tell(why) { std.sys.Stdio.eprintln("bloodamp: $why") }
+    if !bloodamp.win.tell(why) && !bloodamp.mac.tell(why) { std.sys.Stdio.eprintln("bloodamp: $why") }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.0", std.os.args())? } catch { u => return cli.report(u) }
-        let windowed: bool = c.window || std.os.target() is .Windows
+        let windowed: bool = c.window || std.os.target() is .Windows || bloodamp.mac.bundled()
         let songs: Vec<str> = []
         let search: bloodamp.browse.Search = bloodamp.browse.search(c.files)
         while search.step(mut songs) {}

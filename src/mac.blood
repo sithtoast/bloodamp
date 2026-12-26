@@ -103,6 +103,8 @@ pub shareable extern service Api {
     fn on_drag_over() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
     @target(os: "macos") @c_symbol("bloodamp_mac_drop")
     fn on_drop() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @target(os: "macos") @c_symbol("bloodamp_mac_open")
+    fn on_open() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>
     @target(os: "macos") @c_symbol("bloodamp_mac_yes")
     fn on_yes() -> std.ffi.CFn<fn(u64, u64) -> u64>
     @target(os: "macos") @c_symbol("bloodamp_mac_order")
@@ -235,6 +237,36 @@ pub fn composed(s: str) -> str needs { Api } {
     Api.drop(t)
     Api.end_pool(pool)
     if out.is_empty() { s.clone() } else { out }
+}
+
+/// Whether this is Bloodamp.app, and not a program on its own.
+pub fn bundled() -> bool needs { Api } {
+    if !(std.os.target() is .MacOs) { return false }
+    let pool: u64 = Api.pool()
+    let id: u64 = Api.ask(Api.ask(Api.class(c"NSBundle"), Api.sel(c"mainBundle")), Api.sel(c"bundleIdentifier"))
+    Api.end_pool(pool)
+    id != 0
+}
+
+/// Says something in a box, for an app that was started without a terminal to print it on. This is for the program's
+/// first thread.
+pub fn tell(why: str) -> bool needs { Api } {
+    if !(std.os.target() is .MacOs) { return false }
+    if !bundled() { return false }
+    for fd in 0..3i32 { if Api.terminal(fd).is_some() { return false } }
+    let pool: u64 = Api.pool()
+    let app: u64 = Api.ask(Api.class(c"NSApplication"), Api.sel(c"sharedApplication"))
+    let _ = Api.tell(app, Api.sel(c"activateIgnoringOtherApps:"), 1)
+    let box: u64 = Api.ask(Api.class(c"NSAlert"), Api.sel(c"new"))
+    for (what, says) in [(c"setMessageText:", "Bloodamp"), (c"setInformativeText:", why.clone())] {
+        let t: u64 = text(says)
+        let _ = Api.tell(box, Api.sel(what), t)
+        Api.drop(t)
+    }
+    let _ = Api.ask(box, Api.sel(c"runModal"))
+    Api.drop(box)
+    Api.end_pool(pool)
+    true
 }
 
 /// Where to find the terminal that the keys come from. It can't be waited for under the name that's always the same.
