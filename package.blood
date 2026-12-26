@@ -2,11 +2,12 @@
 Package {
     name: "bloodamp"
     version: "0.1.0"
+    toolchain: "0.0.22"
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
     deps: [
         // Draws films on macOS.
-        Dep { name: "ichor", source: .Git { url: "https://github.com/sithtoast/ichor", rev: "bd809614039e92d09ffe6533daecb29762d50d7d" }, allow_ffi: true, allow_callbacks: ["ichor_window_closing"] },
+        Dep { name: "ichor", source: .Git { url: "https://github.com/sithtoast/ichor", rev: "fbced163d06be4566076fd880738a02790111b27" }, allow_ffi: true, allow_callbacks: ["ichor_window_closing"] },
     ]
     // Functions of Windows and macOS themselves, for those versions. The Linux one calls none.
     ffi: Ffi {

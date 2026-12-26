@@ -4,8 +4,8 @@ Lock {
       name: "ichor"
       url: "https://github.com/sithtoast/ichor"
       version: "0.1.0"
-      commit: "bd809614039e92d09ffe6533daecb29762d50d7d"
-      hash: "blake3:15d5de780ccf3942ce69344bfd183854204d3da29688f512a842acd8f993fe12"
+      commit: "fbced163d06be4566076fd880738a02790111b27"
+      hash: "blake3:02537ae968fc6b87f18e74a4d9f27d5dc83194312c5a0cbd39299f4185f8bff8"
       allow_ffi: true
       allow_callbacks: ["ichor_window_closing"]
     }

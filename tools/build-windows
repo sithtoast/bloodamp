@@ -4,7 +4,7 @@
 # It downloads nothing but what package.blood depends on. WSL fetches that, with tools/env's Blood and Git, as blood.exe
 # would need Git for Windows. It needs, on the Windows side:
 #   Visual Studio's C++ Build Tools with a Windows SDK
-#   BLOODAMP_TOOLS   a folder with Blood 0.0.21 in blood/ and Clang in llvm/, as palscape-blood's
+#   BLOODAMP_TOOLS   a folder with Blood 0.0.22 in blood/ and Clang in llvm/, as palscape-blood's
 #                    tools/build-windows.sh makes (default: src\palscape-blood\tools)
 set -eu
 cd "$(dirname "$0")/.."
@@ -17,12 +17,11 @@ done
 
 work=$dir/build
 mkdir -p "$work" "$dir/app/licenses"
-# Fetched on a Linux disk, as Blood doesn't accept what it gets on a Windows one, and then copied. Blood 0.0.21 keeps
-# packages within packages, such as examples, out of its folder and wants them gone. It checks what's left itself.
+# Fetched on a Linux disk, as Blood doesn't accept what it gets on a Windows one, and then copied. Blood checks
+# itself that all of it is there.
 pkgs=$(mktemp -d)
 trap 'rm -rf "$pkgs"' EXIT
 BLOOD_PKG_CACHE="$pkgs" tools/env blood pkg fetch >/dev/null
-find "$pkgs" -mindepth 3 -name package.blood -printf '%h\0' | xargs -0r rm -rf
 rsync -rt --delete --exclude=/git "$pkgs/" "$work/pkgs/"
 rsync -rt --delete src "$work/"
 cp package.blood package.lock "$work/"

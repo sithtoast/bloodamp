@@ -225,7 +225,6 @@ pub fn Screen.send(mut s: Screen, scale: f32) needs { ichor.Mac, bloodamp.mac.Ap
         s.sized = [w, h]
         s.surface.resize(w, h)
         bloodamp.cocoa.set_scale(s.layer(), scale)
-        bloodamp.cocoa.send_layers()
     }
     let frame: Option<ichor.Frame> = s.surface.begin(BLACK)
     if move frame is .Some(f) {

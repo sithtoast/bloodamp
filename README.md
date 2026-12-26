@@ -80,7 +80,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 - Linux with PulseAudio, or PipeWire's version of it. WSL has this built in.
 - For the window: an X display, which Wayland desktops offer through Xwayland, and any common TrueType font
-- To build on Linux: Blood 0.0.20, which `tools/env` expects in `~/.local/blood`
+- To build on Linux: Blood 0.0.22, which `tools/env` expects in `~/.local/blood`
 
 ## What it doesn't do yet
 

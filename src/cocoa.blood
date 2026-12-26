@@ -218,7 +218,7 @@ pub fn set_scale(layer: u64, scale: f32) needs { bloodamp.mac.Api } {
 
 /// Sends on what this thread has changed about layers. macOS does that by itself where it handles events, and the player's
 /// thread doesn't. Until it's done, the window shows nothing that was drawn.
-pub fn send_layers() needs { bloodamp.mac.Api } {
+priv fn send_layers() needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return }
     let _ = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"CATransaction"), bloodamp.mac.Api.sel(c"flush"))
 }
