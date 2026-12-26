@@ -21,15 +21,17 @@ tools_win=${BLOODAMP_TOOLS:-$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %USERPROF
 
 # Both at once: they share nothing but the source.
 tools/build-windows "$win" >"$work/windows.log" 2>&1 & windows=$!
-mkdir "$work/src" "$work/out"
-cp -r src package.blood "$work/src/"
-docker run --rm -v "$work/src:/src:ro" -v "$work/out:/out" -v "$HOME/.local/blood:/blood:ro" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
+mkdir "$work/src" "$work/out" "$work/pkgs"
+cp -r src package.blood package.lock "$work/src/"
+# Fetched out here, so the container needs no Git.
+BLOOD_PKG_CACHE="$work/pkgs" tools/env blood pkg fetch >/dev/null
+docker run --rm -v "$work/src:/src:ro" -v "$work/out:/out" -v "$HOME/.local/blood:/blood:ro" -v "$work/pkgs:/pkgs" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
     dnf -yq --setopt=install_weak_deps=False install clang lld
     cp -r /blood /tools; cp -r /src /build; cd /build
-    export BLOOD_CC=/usr/bin/clang PATH="/tools:$PATH"
+    export BLOOD_CC=/usr/bin/clang BLOOD_PKG_CACHE=/pkgs PATH="/tools:$PATH"
     blood test
     blood build bloodamp.main -o /out/bloodamp
-    chown -R "$OWNER" /out' >"$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; wait $windows || true; exit 1; }
+    chown -R "$OWNER" /out /pkgs' >"$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; wait $windows || true; exit 1; }
 wait $windows || { cat "$work/windows.log" >&2; exit 1; }
 
 grep -h "^ok listed" "$work/linux.log" "$work/windows.log"
