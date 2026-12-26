@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-26
+
+The first download for macOS, and films that need less of the processor.
 
 - On macOS the graphics chip scales and colours films, with the same result as before. A 1080p film at 60 pictures a second takes less than a third of the processor time it did.
 - A Mac app, `Bloodamp.app`, to double-click. It opens the window with the file browser, plays files that are opened with it in the Finder or dropped on its icon, and shows a box if it can't start. It needs Apple silicon and macOS 15 or later.
+- On Windows, films take about an eighth less processor time. On Linux, VP9 and AV1 films take less too.
 
 ## 0.1.0 - 2026-12-24
 

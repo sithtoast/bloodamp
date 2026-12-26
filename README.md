@@ -14,7 +14,7 @@ A file is recognized by what's in it, whatever its name. Folders are searched fo
 
 ## Download
 
-[Releases](https://github.com/sithtoast/bloodamp/releases) has it ready to run for Linux and Windows, and from 0.1.1 on for macOS. Unpack the whole folder. There's nothing to install, and `README.txt` in it says how to start and what it needs.
+[Releases](https://github.com/sithtoast/bloodamp/releases) has it ready to run for Linux, Windows and macOS. Unpack the whole folder. There's nothing to install, and `README.txt` in it says how to start and what it needs.
 
 ## Play
 
