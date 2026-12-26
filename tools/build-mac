@@ -1,0 +1,152 @@
+#!/bin/sh
+# Tests and builds Bloodamp.app on a Mac, to double-click, packs the download for macOS, and puts both in DIR.
+# Usage: tools/build-mac [DIR]     (default: dist)
+# It publishes nothing, and needs only what tools/build does. The signature it gives the app is one without a name, which
+# is enough on the Mac that made it. On others, macOS refuses the app until its owner allows it in System Settings.
+# For a download that opens anywhere:
+#   BLOODAMP_SIGN     the "Developer ID Application" certificate to sign with, as codesign takes it
+#   BLOODAMP_NOTARY   the keychain profile that xcrun notarytool store-credentials made. This sends the app to Apple.
+set -eu
+cd "$(dirname "$0")/.."
+[ "$(uname)" = Darwin ] || { echo "build-mac: this has to run on a Mac" >&2; exit 1; }
+[ -z "${BLOODAMP_NOTARY:-}" ] || [ -n "${BLOODAMP_SIGN:-}" ] || { echo "build-mac: Apple only takes what's signed, so BLOODAMP_NOTARY needs BLOODAMP_SIGN" >&2; exit 1; }
+version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
+grep -q "\"bloodamp\", \"$version\"" src/main.blood || { echo "build-mac: package.blood and src/main.blood have different versions" >&2; exit 1; }
+[ -z "$(git status --porcelain)" ] || echo "build-mac: there are changes that aren't committed, so this is only for trying out" >&2
+mkdir -p "${1:-dist}"
+out=$(cd "${1:-dist}" && pwd)
+id=io.github.sithtoast.bloodamp
+app=$out/Bloodamp.app
+# Whatever else has that name isn't this script's to replace.
+if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" != $id ]; then
+    echo "build-mac: $app is something else" >&2; exit 1
+fi
+# Where the Blood that builds this has its licences, as parts of it end up in the program.
+blood=$(tools/env sh -c 'command -v blood') || { echo "build-mac: there is no Blood; see tools/env" >&2; exit 1; }
+blood=$(cd "$(dirname "$(realpath "$blood")")" && pwd)
+[ -e "$blood/LICENSE" ] || blood=$(dirname "$blood")
+[ -e "$blood/LICENSE" ] || blood=$HOME/.blood/default
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+top=bloodamp-$version-macos-arm64
+dir=$work/$top
+new=$dir/Bloodamp.app/Contents
+mkdir -p "$new/MacOS" "$new/Resources" "$dir/licenses" "$work/Bloodamp.iconset"
+tools/env blood test
+tools/env blood build bloodamp.main -o "$new/MacOS/Bloodamp"
+
+# What every download has, as in tools/pack. The app has the licences too, as it may be passed on without the rest.
+cp LICENSE PATENTS-AV1.txt THIRD-PARTY.md CHANGELOG.md "$dir/"
+cp licenses/* "$dir/licenses/"
+cp "$blood/LICENSE" "$dir/licenses/Blood.txt"
+cp "$blood/THIRD-PARTY-NOTICES.md" "$dir/licenses/Blood-third-party.md"
+cp "$blood/UNICODE-LICENSE.txt" "$dir/licenses/Unicode.txt"
+cat tools/readme-macos.txt tools/readme-all.txt | sed "s/@VERSION@/$version/g" >"$dir/README.txt"
+cp -R "$dir/LICENSE" "$dir/PATENTS-AV1.txt" "$dir/THIRD-PARTY.md" "$dir/licenses" "$new/Resources/"
+
+# The icon: the window's own, icon() in src/window.blood, on the rounded square that Mac icons have.
+python3 -I - "$work/icon.png" <<'PY'
+import struct, sys, zlib
+SIZE, EDGE, ROUND = 1024, 100, 185
+RED, WHITE = (0xa8, 0x1a, 0x2a), (0xff, 0xf1, 0xec)
+UNIT = (SIZE - 2 * EDGE) / 60 # that icon's square goes from 2 to 62
+def place(v): return EDGE + (v - 2) * UNIT
+BARS = [(place(12 + i * 11), place(51 - tall), place(19 + i * 11), place(51), 2 * UNIT) for i, tall in enumerate([22, 38, 30, 14])]
+def cover(x, y, box):
+    # How much of the dot at x, y is inside a box with round corners, going by how far its middle is from the edge.
+    l, t, r, b, round_ = box
+    dx = max(l + round_ - x, x - r + round_); dy = max(t + round_ - y, y - b + round_)
+    far = (max(dx, 0) ** 2 + max(dy, 0) ** 2) ** .5 + min(max(dx, dy), 0) - round_
+    return min(1, max(0, .5 - far))
+rows = []
+for y in range(SIZE):
+    row = bytearray(b"\0")
+    near = [b for b in BARS if b[1] - 1 < y + .5 < b[3] + 1]
+    for x in range(SIZE):
+        solid = cover(x + .5, y + .5, (EDGE, EDGE, SIZE - EDGE, SIZE - EDGE, ROUND))
+        white = max((cover(x + .5, y + .5, b) for b in near), default=0)
+        row += bytes((*(round(r + (w - r) * white) for r, w in zip(RED, WHITE)), round(255 * solid)))
+    rows.append(bytes(row))
+def part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+with open(sys.argv[1], "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 6, 0, 0, 0)) + part(b"sRGB", b"\0")
+            + part(b"IDAT", zlib.compress(b"".join(rows), 9)) + part(b"IEND", b""))
+PY
+# Not the smallest ones: macOS puts those on a grey plate, and makes better ones from these.
+for size in 64 128 256 512 1024; do
+    sips -z $size $size "$work/icon.png" --out "$work/$size.png" >/dev/null
+done
+cp "$work/64.png" "$work/Bloodamp.iconset/icon_32x32@2x.png"
+for size in 128 256 512; do
+    cp "$work/$size.png" "$work/Bloodamp.iconset/icon_${size}x$size.png"
+    cp "$work/$((size * 2)).png" "$work/Bloodamp.iconset/icon_${size}x$size@2x.png"
+done
+iconutil -c icns "$work/Bloodamp.iconset" -o "$new/Resources/Bloodamp.icns"
+
+# kind NAME ENDING...: files that the Finder offers to open with the app. "Alternate" leaves them to the apps they
+# open with now, unless macOS knows none that names the ending. These are the endings in src/browse.blood.
+kind() {
+    printf '        <dict>\n            <key>CFBundleTypeName</key><string>%s</string>\n' "$1"
+    printf '            <key>CFBundleTypeRole</key><string>Viewer</string>\n            <key>LSHandlerRank</key><string>Alternate</string>\n'
+    printf '            <key>CFBundleTypeExtensions</key>\n            <array>'
+    shift
+    printf '<string>%s</string>' "$@"
+    printf '</array>\n        </dict>\n'
+}
+cat >"$new/Info.plist" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>$id</string>
+    <key>CFBundleName</key><string>Bloodamp</string>
+    <key>CFBundleExecutable</key><string>Bloodamp</string>
+    <key>CFBundleIconFile</key><string>Bloodamp</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$(git rev-list --count HEAD)</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSDesktopFolderUsageDescription</key><string>Bloodamp plays the music and films you have there, and looks for subtitles beside films.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Bloodamp plays the music and films you have there, and looks for subtitles beside films.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Bloodamp plays the music and films you have there, and looks for subtitles beside films.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Bloodamp plays the music and films you have on that disk, and looks for subtitles beside films.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Bloodamp plays the music and films you have on that disk, and looks for subtitles beside films.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+$(kind Music wav flac mp3 ogg oga opus m4a)
+$(kind "Tracker music" mod s3m xm it)
+$(kind Film webm mkv mp4 m4v mov)
+    </array>
+</dict>
+</plist>
+XML
+plutil -lint -s "$new/Info.plist"
+
+# With the limits that Apple asks for before it notarizes an app, so that it's always tried with those.
+if [ -n "${BLOODAMP_SIGN:-}" ]; then
+    codesign --force --options runtime --timestamp --sign "$BLOODAMP_SIGN" "$dir/Bloodamp.app"
+else
+    codesign --force --options runtime --sign - "$dir/Bloodamp.app"
+fi
+codesign --verify --strict --deep "$dir/Bloodamp.app"
+if [ -n "${BLOODAMP_NOTARY:-}" ]; then
+    ditto -c -k --norsrc --noextattr --keepParent "$dir/Bloodamp.app" "$work/notary.zip"
+    xcrun notarytool submit "$work/notary.zip" --keychain-profile "$BLOODAMP_NOTARY" --wait
+    xcrun stapler staple "$dir/Bloodamp.app"
+fi
+
+# ditto keeps the app as it was signed. What gets unpacked is checked once more.
+ditto -c -k --norsrc --noextattr --keepParent "$dir" "$work/$top.zip"
+mkdir "$work/check"
+ditto -x -k "$work/$top.zip" "$work/check"
+codesign --verify --strict --deep "$work/check/$top/Bloodamp.app"
+rm -rf "$app"
+mv "$dir/Bloodamp.app" "$app"
+mv -f "$work/$top.zip" "$out/"
+echo "Built $app"
+(cd "$out" && shasum -a 256 "$top.zip")

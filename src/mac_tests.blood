@@ -46,6 +46,31 @@ test "numbers go down a line in order, and nobody waits for more" {
     }
 }
 
+test "files that are opened twice in a row all come, and count as one drop" {
+    if std.os.target() is .MacOs {
+        provide { bloodamp.mac.Api } {
+            // A program on its own has no box, and no window without --window.
+            assert !bloodamp.mac.bundled() && !bloodamp.mac.tell("no")
+            let line: [i32; 2] = bloodamp.mac.line() ?? [-1; 2]
+            let pool: u64 = bloodamp.mac.Api.pool()
+            for path in ["/a/One.flac", "/a/Fête.mkv"] {
+                let t: u64 = bloodamp.mac.text(path)
+                let url: u64 = bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSURL"), bloodamp.mac.Api.sel(c"fileURLWithPath:"), t)
+                let list: u64 = bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSArray"), bloodamp.mac.Api.sel(c"arrayWithObject:"), url)
+                bloodamp.mac.pass(line[1], [bloodamp.cocoa.DROP, bloodamp.mac.Api.ask(list, bloodamp.mac.Api.sel(c"retain")), 0, 0])
+                bloodamp.mac.Api.drop(t)
+            }
+            bloodamp.mac.Api.end_pool(pool)
+            let d: bloodamp.cocoa.Display = bloodamp.cocoa.on_line(line[0])
+            assert d.events().len() == 1
+            let files: Vec<str> = d.dropped()
+            assert files.len() == 2 && files[0] == "/a/One.flac" && bloodamp.mac.composed(files[1]) == "/a/Fête.mkv"
+            assert d.events().is_empty() && d.dropped().is_empty()
+            for fd in line { let _ = bloodamp.mac.Api.close(fd) }
+        }
+    }
+}
+
 test "keys on a Mac have the names the window knows" {
     assert bloodamp.cocoa.letter('f') == .Some(102) && bloodamp.cocoa.letter(0xf702) == .Some(bloodamp.x11.LEFT)
     assert bloodamp.cocoa.letter(0x7f) == .Some(bloodamp.x11.BACKSPACE) && bloodamp.cocoa.letter(0x1b) == .Some(bloodamp.x11.ESCAPE)
