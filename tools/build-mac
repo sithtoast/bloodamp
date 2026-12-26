@@ -32,6 +32,7 @@ top=bloodamp-$version-macos-arm64
 dir=$work/$top
 new=$dir/Bloodamp.app/Contents
 mkdir -p "$new/MacOS" "$new/Resources" "$dir/licenses" "$work/Bloodamp.iconset"
+tools/env blood pkg fetch >/dev/null
 tools/env blood test
 tools/env blood build bloodamp.main -o "$new/MacOS/Bloodamp"
 

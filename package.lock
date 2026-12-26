@@ -2,7 +2,7 @@ Lock {
   deps: [
     LockedDep {
       name: "ichor"
-      url: "file:///Users/wmh/Dev/ichor"
+      url: "https://github.com/sithtoast/ichor"
       version: "0.1.0"
       commit: "bd809614039e92d09ffe6533daecb29762d50d7d"
       hash: "blake3:15d5de780ccf3942ce69344bfd183854204d3da29688f512a842acd8f993fe12"
