@@ -30,7 +30,7 @@ docker run --rm -v "$work/src:/src:ro" -v "$work/out:/out" -v "$HOME/.local/bloo
     cp -r /blood /tools; cp -r /src /build; cd /build
     export BLOOD_CC=/usr/bin/clang BLOOD_PKG_CACHE=/pkgs PATH="/tools:$PATH"
     blood test
-    blood build bloodamp.main -o /out/bloodamp
+    blood build bloodamp.main --lto full -o /out/bloodamp
     chown -R "$OWNER" /out /pkgs' >"$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; wait $windows || true; exit 1; }
 wait $windows || { cat "$work/windows.log" >&2; exit 1; }
 

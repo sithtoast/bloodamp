@@ -1,3 +1,5 @@
 #!/bin/sh
 # Builds ./bloodamp, or whatever -o names. The first time, it fetches what package.blood depends on.
+# On Linux, films need a third more processor time with Blood 0.0.22 unless it optimizes the program as a whole.
+case "$(uname) $*" in *--lto*) ;; Linux*) set -- --lto full "$@" ;; esac
 cd "$(dirname "$0")/.." && tools/env blood pkg fetch >/dev/null && exec tools/env blood build bloodamp.main -o ./bloodamp "$@"
