@@ -76,7 +76,7 @@ priv fn between(a: [u8], b: [u8], part: u32, mut out: [u8]) {
 
 /// How to get from brightness and two colours to red, green and blue, in 256ths.
 @derive(Copy)
-priv struct Recipe { black: i32, y: i32, rv: i32, gu: i32, gv: i32, bu: i32 }
+pub struct Recipe { pub black: i32, pub y: i32, pub rv: i32, pub gu: i32, pub gv: i32, pub bu: i32 }
 
 priv fn recipe(s: bloodamp.film.Shape) -> Recipe {
     if s.recipe == 709 { return if s.full { Recipe { black: 0, y: 256, rv: 403, gu: 48, gv: 120, bu: 475 } } else { Recipe { black: 16, y: 298, rv: 459, gu: 55, gv: 136, bu: 541 } } }
@@ -106,33 +106,52 @@ priv fn colour(y: [u8], u: [u8], v: [u8], ys: [u32], cs: [u32], r: Recipe, mut o
     }
 }
 
+/// Where the dots of a box come from in a picture whose planes have been halved until they're `shrink` times smaller.
+pub struct Plan {
+    pub shrink: u64,
+    /// For each column and each row, in 256ths of a dot: in the brightness, and in the two colours.
+    pub xs: Vec<u32>, pub ys: Vec<u32>, pub cx: Vec<u32>, pub cy: Vec<u32>,
+    pub r: Recipe,
+}
+
+/// How to show the part that `s` says of a picture `pw` by `ph` at `to`.
+pub fn plan(pw: u64, ph: u64, s: bloodamp.film.Shape, to: Box) -> Plan {
+    // A file's pictures can turn out to have another size than it said.
+    let fits: bool = (s.of[0] == 0 || s.of == [pw, ph]) && s.x + s.w <= pw && s.y + s.h <= ph && s.w > 0 && s.h > 0
+    let x: f64 = if fits { s.x } else { 0 }.to_f64()
+    let y: f64 = if fits { s.y } else { 0 }.to_f64()
+    let w: f64 = if fits { s.w } else { pw }.to_f64()
+    let h: f64 = if fits { s.h } else { ph }.to_f64()
+    let shrink: u64 = 1
+    let big: (u64, u64) = (pw, ph)
+    let half: (u64, u64) = ((pw + 1) / 2, (ph + 1) / 2)
+    while shrink < 16 && w / shrink.to_f64() >= to.w.to_f64() * 2.0 && h / shrink.to_f64() >= to.h.to_f64() * 2.0 {
+        shrink *= 2
+        big = ((big.0 + 1) / 2, (big.1 + 1) / 2)
+        half = ((half.0 + 1) / 2, (half.1 + 1) / 2)
+    }
+    let k: f64 = shrink.to_f64()
+    Plan {
+        shrink, xs: places(to.w, x / k, w / k, big.0), ys: places(to.h, y / k, h / k, big.1),
+        cx: places(to.w, x / k / 2.0, w / k / 2.0, half.0), cy: places(to.h, y / k / 2.0, h / k / 2.0, half.1), r: recipe(s),
+    }
+}
+
 /// Paints the part of `p` that `s` says to show into `to`, which has to lie on the canvas.
 pub fn Painter.paint(mut a: Painter, mut c: bloodamp.canvas.Canvas, p: bloodamp.vp8.Picture, s: bloodamp.film.Shape, to: Box) needs { std.tasks.Tasks } {
     if p.w == 0 || p.h == 0 || to.w == 0 || to.h == 0 || to.x + to.w > c.w || to.y + to.h > c.h { return }
-    // A file's pictures can turn out to have another size than it said.
-    let fits: bool = (s.of[0] == 0 || s.of == [p.w, p.h]) && s.x + s.w <= p.w && s.y + s.h <= p.h && s.w > 0 && s.h > 0
-    let x: f64 = if fits { s.x } else { 0 }.to_f64()
-    let y: f64 = if fits { s.y } else { 0 }.to_f64()
-    let w: f64 = if fits { s.w } else { p.w }.to_f64()
-    let h: f64 = if fits { s.h } else { p.h }.to_f64()
-    let shrink: u64 = 1
-    while shrink < 16 && w / shrink.to_f64() >= to.w.to_f64() * 2.0 && h / shrink.to_f64() >= to.h.to_f64() * 2.0 { shrink *= 2 }
+    let l: Plan = plan(p.w, p.h, s, to)
     let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)
-    if shrink == 1 { lay(mut c, p.y, p.u, p.v, (p.w, p.h), half, x, y, w, h, 1.0, s, to); return }
+    if l.shrink == 1 { lay(mut c, p.y, p.u, p.v, (p.w, p.h), half, l, to); return }
     a.small = [halve_plane(p.y, p.w, p.h), halve_plane(p.u, half.0, half.1), halve_plane(p.v, half.0, half.1)]
     let n: u64 = 2
-    while n < shrink { for i in 0..3u64 { a.small[i] = halve(a.small[i]) }; n *= 2 }
-    lay(mut c, a.small[0].d, a.small[1].d, a.small[2].d, (a.small[0].w, a.small[0].h), (a.small[1].w, a.small[1].h), x, y, w, h, shrink.to_f64(), s, to)
+    while n < l.shrink { for i in 0..3u64 { a.small[i] = halve(a.small[i]) }; n *= 2 }
+    lay(mut c, a.small[0].d, a.small[1].d, a.small[2].d, (a.small[0].w, a.small[0].h), (a.small[1].w, a.small[1].h), l, to)
 }
 
 priv fn halve_plane(d: Vec<u8>, w: u64, h: u64) -> Plane needs { std.tasks.Tasks } { halve(Plane { d: d.clone(), w, h }) }
 
-priv fn lay(mut c: bloodamp.canvas.Canvas, py: [u8], pu: [u8], pv: [u8], big: (u64, u64), half: (u64, u64), x: f64, y: f64, w: f64, h: f64, shrink: f64, s: bloodamp.film.Shape, to: Box) needs { std.tasks.Tasks } {
-    let xs: Vec<u32> = places(to.w, x / shrink, w / shrink, big.0)
-    let ys: Vec<u32> = places(to.h, y / shrink, h / shrink, big.1)
-    let cx: Vec<u32> = places(to.w, x / shrink / 2.0, w / shrink / 2.0, half.0)
-    let cy: Vec<u32> = places(to.h, y / shrink / 2.0, h / shrink / 2.0, half.1)
-    let r: Recipe = recipe(s)
+priv fn lay(mut c: bloodamp.canvas.Canvas, py: [u8], pu: [u8], pv: [u8], big: (u64, u64), half: (u64, u64), l: Plan, to: Box) needs { std.tasks.Tasks } {
     let wide: u64 = c.w
     let rows: u64 = std.num.max(to.h / 32, 16)
     std.tasks.par_for_chunks_mut(mut c.px[to.y * wide..(to.y + to.h) * wide], rows * wide, |k, mut out| {
@@ -142,10 +161,10 @@ priv fn lay(mut c: bloodamp.canvas.Canvas, py: [u8], pu: [u8], pv: [u8], big: (u
         let rv: Vec<u8> = std.Vec.filled(half.0 + 1, 0u8)
         for i in 0..out.len() / wide {
             let n: u64 = k * rows + i
-            row(py, big, ys[n], mut ry)
-            row(pu, half, cy[n], mut ru)
-            row(pv, half, cy[n], mut rv)
-            colour(ry, ru, rv, xs, cx, r, mut out[i * wide + to.x..i * wide + to.x + to.w])
+            row(py, big, l.ys[n], mut ry)
+            row(pu, half, l.cy[n], mut ru)
+            row(pv, half, l.cy[n], mut rv)
+            colour(ry, ru, rv, l.xs, l.cx, l.r, mut out[i * wide + to.x..i * wide + to.x + to.w])
         }
     })
 }

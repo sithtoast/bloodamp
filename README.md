@@ -66,7 +66,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## macOS
 
-`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. The green button gives any window a screen of its own, and `f` does so for a film.
+`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. It also needs Ichor, which calls Metal and is Blood too. That isn't published yet, so `package.blood` names a folder on the Mac that Bloodamp is made on, on every system. The green button gives any window a screen of its own, and `f` does so for a film.
 
 ## What it needs
 
@@ -125,7 +125,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. `dots.blood` is what both kinds of pictures share.
 - `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
 - `src/av1.blood`: AV1 pictures. `av1_head.blood` reads what comes before each, `av1_odds.blood` how likely everything is, `av1_read.blood` the blocks, with `av1_near.blood` for how those around them move and `av1_numbers.blood` for what's corrected. `av1_make.blood` makes them, with `av1_still.blood` for squares that go by their surroundings, `av1_move.blood` for those that move and `av1_turn.blood` for corrections. `av1_smooth.blood` smooths the seams, `av1_clean.blood` clears rings and restores what was lost, and `av1_show.blood` adds film grain and brings them down to 8 bits. `av1_tables.blood` has the numbers.
-- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it.
+- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. On macOS `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. If there's no chip that Metal can use, `paint.blood` does it there too.
 - `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.

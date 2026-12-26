@@ -53,6 +53,8 @@ pub struct View {
     pub words: bloodamp.words.Said = bloodamp.words.Said {},
     /// The sounds and words that a film has, if there's a choice.
     pub choices: Vec<bloodamp.tracks.Choice> = [],
+    /// Which of a film's pictures is on, to tell it from the others.
+    pub picture: [u64; 2] = [0; 2],
     /// When this is, on the system's clock.
     pub now: u64 = 0,
 }
@@ -110,6 +112,8 @@ pub linear struct Window {
     priv lit: bool = true,
     /// The display has a film's picture with black around it, and nothing else.
     priv bare: bool = false,
+    /// With only a film and its words on, if the display draws the film: those words.
+    priv wrote: Option<bloodamp.words.Said> = .None,
     /// What `sent` says isn't what the display has.
     priv unsure: bool = false,
     pub browser: Browser = Browser {},
@@ -132,7 +136,7 @@ pub linear struct Window {
 pub fn none() -> Window { Window { x: bloodamp.desk.none() } }
 
 /// `made` is a window that's there already, as Windows and macOS need, or 0.
-pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
+pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
     let .Some(text) = bloodamp.font.load() else { fail bloodamp.x11.Error { why: "There's no TrueType font on this system to write with. Any common one will do, such as DejaVu Sans." } }
     let x: bloodamp.desk.Display = bloodamp.desk.open("Bloodamp", WIDTH, HEIGHT, LEAST_WIDTH, LEAST_HEIGHT, icon(), made)?
     let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
@@ -140,7 +144,7 @@ pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, std
     Window { x, c, text, home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "" }
 }
 
-pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api } {
+pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ichor.Mac } {
     let Window { x, .. } = move w
     x.close()
 }
@@ -148,7 +152,7 @@ pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api } {
 pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
 pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
-pub fn Window.send(mut w: Window) needs { std.sys.Net, bloodamp.mac.Api } { w.x.send() }
+pub fn Window.send(mut w: Window) needs { std.sys.Net, bloodamp.mac.Api, ichor.Mac } { w.x.send() }
 pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 /// Whether anyone could see it.
 pub fn Window.seen(w: Window) -> bool { w.seen }
@@ -465,7 +469,7 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 }
 
 /// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
-pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, std.tasks.Tasks } {
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.tasks.Tasks } {
     if !w.x.is_open() { return }
     w.playing = v.playing
     w.set_choices(v)
@@ -477,15 +481,16 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
     let name: str = if v.title.is_empty() { "Bloodamp" } else { "${v.title} – Bloodamp" }
     if name != w.named { w.x.title(name); w.named = name }
     if !(w.followed is .Some(n) && n == v.song) { w.followed = .Some(v.song); w.show_row(v.song, l) }
-    if w.browser.on { w.bare = false; w.draw_browser(); w.draw_over(); w.changed = false; w.flush(); return }
+    if w.browser.on { w.bare = false; w.wrote = .None; w.draw_browser(); w.draw_over(); w.changed = false; w.flush(); return }
     if w.is_filled() { w.draw_film(v, p, l); return }
     w.bare = false
+    w.wrote = .None
     w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), GROUND)
     w.draw_title(v, l)
     if w.film is .Some(f) {
         let all: bloodamp.paint.Box = bloodamp.paint.Box { x: l.left.to_u64(), y: l.graph.to_u64(), w: (l.right - l.left).to_u64(), h: l.graph_h.to_u64() }
         w.c.fill(all.x.to_i64(), all.y.to_i64(), all.w.to_i64(), all.h.to_i64(), 0)
-        w.painter.paint(mut w.c, p, f, bloodamp.paint.fit(f, all))
+        let _ = w.lay_film(v, p, f, bloodamp.paint.fit(f, all))
         w.draw_words(v.words, bloodamp.paint.fit(f, all), 0.0, w.c.h.to_f32())
     }
     else { w.draw_bars(s, l) }
@@ -499,17 +504,21 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
 }
 
 /// A film's picture in all of the window, with the controls on it if they're wanted.
-priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, std.tasks.Tasks } {
+priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.tasks.Tasks } {
     let .Some(f) = w.film else { return }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
+    // If the display draws the film, the canvas only has what's on it. Most pictures change nothing there.
+    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && w.notice.is_empty() && p.w > 0
+    let same: bool = plain && !w.changed && !w.stale && w.wrote is .Some(s) && s == v.words
+    if same && w.x.film(p, v.picture, f, at) { return }
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
     let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && w.notice.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
     if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
-    w.painter.paint(mut w.c, p, f, at)
+    let under: bool = w.lay_film(v, p, f, at)
     if w.lit {
         // Dark enough to read on a white picture, and no edge to see.
         let high: i64 = w.c.h.to_i64()
@@ -530,11 +539,21 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
     w.draw_menu(l)
     w.draw_over()
     w.changed = false
+    w.wrote = if under && plain { .Some(v.words.clone()) } else { .None }
+    if under { w.bare = false; w.flush(); return }
     w.stale = false
     w.unsure = true
     w.bare = clear && p.w > 0
     let send: bloodamp.paint.Box = if alone { at } else { all }
     w.x.put(w.c.px, w.c.w, send.x, send.y, send.w, send.h)
+}
+
+/// Has the display draw a film's picture under the canvas at `to`, which lets it through there. If it doesn't do that, the
+/// picture goes on the canvas, and this answers false.
+priv fn Window.lay_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ichor.Mac, std.tasks.Tasks } {
+    if !w.x.film(p, v.picture, f, to) { w.painter.paint(mut w.c, p, f, to); return false }
+    w.c.fill(to.x.to_i64(), to.y.to_i64(), to.w.to_i64(), to.h.to_i64(), bloodamp.canvas.THROUGH)
+    true
 }
 
 /// Scrolls just far enough to show song `n`.
@@ -735,7 +754,7 @@ priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
 
 /// Sends the rows that changed, from the first dot that did to the last.
 @overflow(wrap)
-priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api } {
+priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac } {
     let wide: u64 = w.c.w
     let all: bool = w.stale || w.unsure || w.sent.len() != w.c.px.len()
     if all { w.sent = w.c.px.clone(); w.stale = false; w.unsure = false; w.x.put(w.c.px, wide, 0, 0, wide, w.c.h); return }

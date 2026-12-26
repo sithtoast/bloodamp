@@ -1,14 +1,18 @@
 /// A window on the desktop: X11's on Linux, and the system's own on Windows and macOS.
 namespace bloodamp.desk
 
-pub linear struct Display { priv x: bloodamp.x11.Display, priv g: bloodamp.glass.Display, priv m: bloodamp.cocoa.Display }
+pub linear struct Display {
+    priv x: bloodamp.x11.Display, priv g: bloodamp.glass.Display, priv m: bloodamp.cocoa.Display
+    /// The graphics chip, which draws the window on macOS if there's one. Without it `m` does.
+    priv chip: Option<bloodamp.metal.Screen> = .None
+}
 
 pub fn none() -> Display { Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.none() } }
 
 /// Opens a window `w` by `h`, in units that `scale` turns into dots. On Windows and macOS, `made` is
 /// the one that `bloodamp.glass.run` or `bloodamp.cocoa.make` has made.
 pub fn open(title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32], made: u64) -> Display
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api } fails { bloodamp.x11.Error }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac } fails { bloodamp.x11.Error }
 {
     if std.os.target() is .Windows {
         if made == 0 { fail bloodamp.x11.Error { why: "Windows didn't open a window." } }
@@ -16,13 +20,16 @@ pub fn open(title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32],
     }
     if std.os.target() is .MacOs {
         if made == 0 { fail bloodamp.x11.Error { why: "macOS didn't open a window." } }
-        return Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.open(made, title, icon) }
+        let chip: Option<bloodamp.metal.Screen> = try { .Some(bloodamp.metal.open()?) } catch { ichor.Error { .. } => .None }
+        if chip is .Some(c) { bloodamp.cocoa.use_layer(made, c.layer()) }
+        return Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.open(made, title, icon), chip }
     }
     Display { x: bloodamp.x11.open(title, w, h, least_w, least_h, icon)?, g: bloodamp.glass.none(), m: bloodamp.cocoa.none() }
 }
 
-pub fn Display.close(move d: Display) needs { std.sys.Net, bloodamp.mac.Api } {
-    let Display { x, m, .. } = move d
+pub fn Display.close(move d: Display) needs { std.sys.Net, bloodamp.mac.Api, ichor.Mac } {
+    let Display { x, m, chip, .. } = move d
+    if move chip is .Some(c) { c.close() }
     x.close()
     m.close()
 }
@@ -30,7 +37,11 @@ pub fn Display.close(move d: Display) needs { std.sys.Net, bloodamp.mac.Api } {
 pub fn Display.is_open(d: Display) -> bool { d.x.is_open() || d.g.is_open() || d.m.is_open() }
 pub fn Display.raw_fd(d: Display) -> i32 { if std.os.target() is .MacOs { d.m.raw_fd() } else { d.x.raw_fd() } }
 pub fn Display.has_output(d: Display) -> bool { d.x.has_output() }
-pub fn Display.send(mut d: Display) needs { std.sys.Net, bloodamp.mac.Api } { if std.os.target() is .MacOs { d.m.send() } else { d.x.send() } }
+pub fn Display.send(mut d: Display) needs { std.sys.Net, bloodamp.mac.Api, ichor.Mac } {
+    let scale: f32 = d.m.scale
+    let chip: Option<bloodamp.metal.Screen> = d.take_chip()
+    if move chip is .Some(c) { c.send(scale); d.give_chip(c) } else if std.os.target() is .MacOs { d.m.send() } else { d.x.send() }
+}
 pub fn Display.lost(d: Display) -> Option<str> { d.x.lost.clone() }
 
 /// How many dots stand for one: 1, or more on a dense screen.
@@ -49,6 +60,24 @@ pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, b
 pub fn Display.swap_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.fill_screen(on) } else if std.os.target() is .MacOs { d.m.fill_screen(on) } else { d.x.swap_screen() } }
 pub fn Display.resize(mut d: Display, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.resize(w, h) } else if std.os.target() is .MacOs { d.m.resize(w, h) } else { d.x.resize(w, h) } }
 pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.title(text) } else if std.os.target() is .MacOs { d.m.title(text) } else { d.x.title(text) } }
-pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } {
-    if std.os.target() is .Windows { d.g.put(px, stride, x, y, w, h) } else if std.os.target() is .MacOs { d.m.put(px, stride, x, y, w, h) } else { d.x.put(px, stride, x, y, w, h) }
+pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac } {
+    let chip: Option<bloodamp.metal.Screen> = d.take_chip()
+    if move chip is .Some(c) { c.put(px, stride, x, y, w, h); d.give_chip(c) }
+    else if std.os.target() is .Windows { d.g.put(px, stride, x, y, w, h) } else if std.os.target() is .MacOs { d.m.put(px, stride, x, y, w, h) } else { d.x.put(px, stride, x, y, w, h) }
+}
+
+/// Whether films can be left to `film`.
+pub fn Display.draws_films(d: Display) -> bool { d.chip.is_some() }
+
+/// Has the display draw picture `p` of a film at `to`, under what `put` gives it. `number` tells it from others. False if
+/// it can't: then it has to be painted on the canvas.
+pub fn Display.film(mut d: Display, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ichor.Mac } {
+    let chip: Option<bloodamp.metal.Screen> = d.take_chip()
+    if move chip is .Some(c) { let ok: bool = c.film(p, number, f, to); d.give_chip(c); ok } else { false }
+}
+
+/// What's in an option can only be changed outside of it.
+priv fn Display.take_chip(mut d: Display) -> Option<bloodamp.metal.Screen> { std.mem.replace(mut d.chip, .None) }
+priv fn Display.give_chip(mut d: Display, move c: bloodamp.metal.Screen) needs { ichor.Mac } {
+    if std.mem.replace(mut d.chip, .Some(c)) is .Some(old) { old.close() }
 }

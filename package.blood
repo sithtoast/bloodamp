@@ -4,6 +4,10 @@ Package {
     version: "0.1.0"
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
+    deps: [
+        // Draws films on macOS. It isn't published yet, so this is where it is on the Mac that it's made on.
+        Dep { name: "ichor", source: .Git { url: "file:///Users/wmh/Dev/ichor", rev: "bd809614039e92d09ffe6533daecb29762d50d7d" }, allow_ffi: true, allow_callbacks: ["ichor_window_closing"] },
+    ]
     // Functions of Windows and macOS themselves, for those versions. The Linux one calls none.
     ffi: Ffi {
         symbols: [

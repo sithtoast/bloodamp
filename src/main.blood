@@ -63,7 +63,7 @@ priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.0", std.os.args())? } catch { u => return cli.report(u) }
         let windowed: bool = c.window || std.os.target() is .Windows
         let songs: Vec<str> = []

@@ -4,9 +4,13 @@ namespace bloodamp.canvas
 pub struct Canvas {
     pub w: u64 = 0,
     pub h: u64 = 0,
-    /// 0xRRGGBB, row by row.
+    /// 0xRRGGBB, row by row. The 8 bits above those say how much of a film shows through, if it's drawn under this and
+    /// not on it: from 0 for nothing to 255 for all.
     pub px: Vec<u32> = [],
 }
+
+/// What a dot is where there's only the film.
+pub const THROUGH: u32 = 0xff00_0000
 
 pub fn Canvas.resize(mut c: Canvas, w: u64, h: u64) {
     c.w = w
@@ -14,13 +18,13 @@ pub fn Canvas.resize(mut c: Canvas, w: u64, h: u64) {
     c.px = std.Vec.filled(w * h, 0u32)
 }
 
-/// `a` of 256 parts of `over`, the rest `under`.
+/// `a` of 256 parts of `over`, the rest `under`. As much less of a film shows through.
 @overflow(wrap) @inline
 pub fn mix(under: u32, over: u32, a: u32) -> u32 {
     let b: u32 = 256 - a
     let rb: u32 = ((under & 0xff00ff) * b + (over & 0xff00ff) * a) >> 8
     let g: u32 = ((under & 0x00ff00) * b + (over & 0x00ff00) * a) >> 8
-    (rb & 0xff00ff) | (g & 0x00ff00)
+    (((under >> 24) * b) >> 8) << 24 | (rb & 0xff00ff) | (g & 0x00ff00)
 }
 
 /// Fills a rectangle, or as much of it as is on the picture.

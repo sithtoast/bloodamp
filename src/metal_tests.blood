@@ -1,0 +1,109 @@
+namespace bloodamp
+
+/// Something without any pattern to it.
+priv fn grain(n: u64, mut seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { seed = (seed * 1103515245 + 12345) & 0x7fff_ffff; out.push(((seed >> 16) & 255).to_u8()) }
+    out
+}
+
+priv fn grainy(w: u64, h: u64, mut seed: u64) -> bloodamp.vp8.Picture {
+    let half: u64 = ((w + 1) / 2) * ((h + 1) / 2)
+    bloodamp.vp8.Picture { w, h, y: grain(w * h, mut seed), u: grain(half, mut seed), v: grain(half, mut seed) }
+}
+
+test "the graphics chip gives a film the same dots as the processor" {
+    if std.os.target() is .MacOs {
+        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ichor.Mac } {
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+            defer chip.close()
+            let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
+            let seed: u64 = 7
+            let n: u64 = 0
+            // As it is, larger, smaller, so much smaller that it's halved once to four times, and with odd sizes. The last four
+            // numbers are the part to show.
+            for (w, h, to_w, to_h, x, y, some_w, some_h) in [
+                (64u64, 48u64, 64u64, 48u64, 0u64, 0u64, 64u64, 48u64), (33, 21, 200, 131, 0, 0, 33, 21), (65, 49, 50, 40, 0, 0, 65, 49),
+                (101, 67, 50, 33, 0, 0, 101, 67), (203, 131, 41, 29, 0, 0, 203, 131), (403, 259, 37, 23, 0, 0, 403, 259), (643, 515, 31, 27, 0, 0, 643, 515),
+                (1200, 900, 3, 2, 0, 0, 1200, 900), (160, 120, 211, 97, 8, 6, 144, 90), (321, 243, 60, 44, 11, 7, 290, 220), (1, 1, 9, 5, 0, 0, 1, 1), (2, 3, 1, 1, 0, 0, 2, 3),
+            ] {
+                let p: bloodamp.vp8.Picture = grainy(w, h, mut seed)
+                for (recipe, full) in [(601u32, false), (601, true), (709, false), (709, true)] {
+                    let f: bloodamp.film.Shape = bloodamp.film.Shape { x, y, w: some_w, h: some_h, wide: some_w.to_f32(), high: some_h.to_f32(), recipe, full }
+                    let to: bloodamp.paint.Box = bloodamp.paint.Box { x: 5, y: 3, w: to_w, h: to_h }
+                    let a: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+                    a.resize(to_w + 11, to_h + 7)
+                    a.fill(0, 0, a.w.to_i64(), a.h.to_i64(), 0x123456)
+                    let b: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas { w: a.w, h: a.h, px: a.px.clone() }
+                    hand.paint(mut a, p, f, to)
+                    b.fill(5, 3, to_w.to_i64(), to_h.to_i64(), bloodamp.canvas.THROUGH)
+                    chip.put(b.px, b.w, 0, 0, b.w, b.h)
+                    n += 1
+                    assert chip.film(p, [1, n], f, to)
+                    assert chip.look()? == a.px
+                }
+            }
+        }
+    }
+}
+
+/// Shades and shapes, some on top of others.
+priv fn draw_over(mut c: bloodamp.canvas.Canvas) {
+    c.shade(0, 30, 210, 0, 0)
+    c.round(10.0, 5.0, 60.0, 50.0, 12.0, 0xd92638)
+    c.round(20.5, 9.25, 60.0, 50.0, 12.0, 0xf4ebe8)
+    c.shade(40, 50, 0, 215, 0)
+    c.round(50.0, 60.0, 21.0, 21.0, 10.5, 0xffffff)
+}
+
+test "what's drawn over a film looks the same on the graphics chip" {
+    if std.os.target() is .MacOs {
+        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ichor.Mac } {
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+            defer chip.close()
+            let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
+            let seed: u64 = 3
+            let p: bloodamp.vp8.Picture = grainy(80, 60, mut seed)
+            let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 80, h: 60, wide: 80.0, high: 60.0 }
+            let to: bloodamp.paint.Box = bloodamp.paint.Box { w: 120, h: 90 }
+            let a: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+            let b: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+            a.resize(120, 90)
+            b.resize(120, 90)
+            hand.paint(mut a, p, f, to)
+            b.fill(0, 0, 120, 90, bloodamp.canvas.THROUGH)
+            draw_over(mut a)
+            draw_over(mut b)
+            chip.put(b.px, 120, 0, 0, 120, 90)
+            assert chip.film(p, [1, 1], f, to)
+            let got: Vec<u32> = chip.look()?
+            // Each layer is rounded down once on its own here, and together with the film there.
+            for i in 0..got.len() { for shift in [0u32, 8, 16] { assert ((got[i] >> shift & 255).to_i32() - (a.px[i] >> shift & 255).to_i32()).abs() <= 4 } }
+        }
+    }
+}
+
+test "the graphics chip only takes what changed, and the next picture" {
+    if std.os.target() is .MacOs {
+        provide { bloodamp.mac.Api, ichor.Mac } {
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+            defer chip.close()
+            let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+            c.resize(20, 10)
+            chip.put(c.px, 20, 0, 0, 20, 10)
+            c.fill(0, 0, 20, 10, 0xffffff)
+            chip.put(c.px, 20, 3, 2, 5, 4)
+            let got: Vec<u32> = chip.look()?
+            for i in 0..200u64 { assert got[i] == (if i % 20 >= 3 && i % 20 < 8 && i / 20 >= 2 && i / 20 < 6 { 0xffffff } else { 0 }) }
+            // Partly off the canvas is no trouble, nor is another size.
+            chip.put(c.px, 20, 15, 8, 50, 50)
+            assert chip.look()?[199] == 0xffffff
+            c.resize(7, 9)
+            chip.put(c.px, 7, 2, 2, 1, 1)
+            assert chip.look()?.len() == 63
+            // One with too little in it isn't drawn.
+            let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 4, h: 4 }
+            assert !chip.film(bloodamp.vp8.Picture { w: 4, h: 4, y: [0u8; 16].to_vec() }, [1, 1], f, bloodamp.paint.Box { w: 4, h: 4 })
+        }
+    }
+}

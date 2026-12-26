@@ -93,7 +93,7 @@ priv struct Player {
 
 /// Plays `files`, in a window or the terminal. Answers how many couldn't be.
 pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     if !windowed || !(std.os.target() is .Windows) { return play_on(files, volume, start, windowed, 0)? }
@@ -123,7 +123,7 @@ priv struct Outcome { failed: u64 = 0, sound: str = "", window: str = "" }
 /// Plays `files` in a window on macOS. It has to be made and looked after by the program's first thread, so the
 /// rest gets another. That one can't have the system's own terminal or environment.
 pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let made: u64 = bloodamp.cocoa.make(bloodamp.window.WIDTH, bloodamp.window.HEIGHT, bloodamp.window.LEAST_WIDTH, bloodamp.window.LEAST_HEIGHT)
@@ -140,7 +140,7 @@ pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
 
 /// Plays in window `made`, and then takes it away.
 priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac }
 {
     let how: Outcome = try { Outcome { failed: play_on(files, volume, start, true, made)? } } catch {
         bloodamp.pulse.Error { why } => Outcome { sound: why },
@@ -152,7 +152,7 @@ priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
 
 /// The same, in window `made` if there's one already.
 priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: u64) -> u64
-    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let infos: Vec<Option<bloodamp.pcm.Info>> = []
@@ -179,7 +179,7 @@ priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: 
 }
 
 priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64)
-    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
     let watch: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Hup, .Int])?
@@ -210,7 +210,7 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
 
 /// The loop itself.
 priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: bloodamp.wait.Waiter, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64, asks: std.sync.Channel<bloodamp.reel.Ask>, news: std.sync.Channel<bloodamp.reel.News>)
-    needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
     wait.watch(out.raw_fd(), screen.raw_fd(), if win.is_open() { win.raw_fd() } else { -1 })?
@@ -683,7 +683,7 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     v
 }
 
-priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Clock, std.tasks.Tasks } {
+priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, bloodamp.mac.Api, ichor.Mac, std.sys.Clock, std.tasks.Tasks } {
     if p.over || !win.seen() || win.has_output() { return }
     let now: u64 = std.sys.Clock.now()
     if !p.trouble.is_empty() { win.say(p.trouble); p.trouble = "" }
@@ -711,6 +711,7 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
     let bars: u64 = win.bar_count()
     if win.shows_bars() { p.spectrum.look(heard, bars, past, p.paused || p.idle) }
     let v: bloodamp.window.View = p.view(out)
+    v.picture = [p.show.now.turn, p.show.now.at]
     win.draw(v, p.spectrum, p.show.now.p)
     p.wrote = v.words
     p.show.fresh = false

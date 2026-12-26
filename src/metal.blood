@@ -1,0 +1,250 @@
+/// Draws the window with the graphics chip on macOS: a film's picture, scaled and coloured, under the canvas.
+///
+/// It does what `bloodamp.paint` does on the processor, with the same whole numbers, so both give the same dots. All of
+/// this is for the player's thread.
+namespace bloodamp.metal
+
+pub linear struct Screen {
+    priv device: ichor.Device
+    priv how: ichor.Pipeline
+    priv surface: ichor.Surface
+    /// The canvas, the picture's three planes, and where each dot of the film comes from. They're a dot in size until
+    /// there's something to put in them.
+    priv canvas: ichor.Texture
+    priv y: ichor.Texture
+    priv u: ichor.Texture
+    priv v: ichor.Texture
+    priv places: ichor.Texture
+    /// Which picture the planes have, if any, and what `places` is for.
+    priv has: Option<[u64; 2]> = .None
+    priv placed: Placed = Placed {}
+    /// What the shader wants to know besides.
+    priv facts: [f32; 11] = [0.0f32; 11]
+    /// What the layer was told last: how many dots stand for one, and how many there are.
+    priv scale: f32 = 0.0
+    priv sized: [u32; 2] = [0; 2]
+    /// Something has changed since the last `send`.
+    priv fresh: bool = false
+}
+
+@derive(Copy, Eq)
+priv struct Placed { w: u64 = 0, h: u64 = 0, shape: bloodamp.film.Shape = bloodamp.film.Shape {}, to: bloodamp.paint.Box = bloodamp.paint.Box {} }
+
+priv const SHADERS: str = r"
+#include <metal_stdlib>
+using namespace metal;
+
+typedef texture2d<float, access::read> Sheet;
+
+// One triangle that covers everything.
+vertex float4 all_of_it(uint i [[vertex_id]]) { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1); }
+
+// A dot of a plane that has been halved N times. Each time it gets the rounded middle of two by two dots of the one before,
+// and past the last row or column there's that one again.
+template <int N> struct Half {
+    static int2 size(Sheet t) { return (Half<N - 1>::size(t) + 1) / 2; }
+    static int at(Sheet t, int2 p) {
+        int2 a = p * 2, b = min(a + 1, Half<N - 1>::size(t) - 1);
+        return (Half<N - 1>::at(t, a) + Half<N - 1>::at(t, int2(b.x, a.y)) + Half<N - 1>::at(t, int2(a.x, b.y)) + Half<N - 1>::at(t, b) + 2) >> 2;
+    }
+};
+template <> struct Half<0> {
+    static int2 size(Sheet t) { return int2(t.get_width(), t.get_height()); }
+    static int at(Sheet t, int2 p) { return int(t.read(uint2(p)).r * 255 + 0.5); }
+};
+
+// The dot at a place in 256ths: first between two rows, then along them.
+template <int N> int pick(Sheet t, int2 at) {
+    int2 a = at >> 8, f = at & 255, b = min(a + 1, Half<N>::size(t) - 1);
+    int l = Half<N>::at(t, a), r = f.x == 0 ? l : Half<N>::at(t, int2(b.x, a.y));
+    if (f.y != 0) {
+        l = (l * (256 - f.y) + Half<N>::at(t, int2(a.x, b.y)) * f.y + 128) >> 8;
+        r = f.x == 0 ? l : (r * (256 - f.y) + Half<N>::at(t, b) * f.y + 128) >> 8;
+    }
+    return l + (((r - l) * f.x + 128) >> 8);
+}
+
+template <int N> int3 picks(Sheet y, Sheet u, Sheet v, int2 big, int2 small) {
+    return int3(pick<N>(y, big), pick<N>(u, small), pick<N>(v, small));
+}
+
+static int place(Sheet places, int i, int row) {
+    int3 n = int3(places.read(uint2(i, row)).rgb * 255 + 0.5);
+    return n.r << 16 | n.g << 8 | n.b;
+}
+
+fragment float4 dot_of_it(float4 where [[position]], constant float *facts [[buffer(0)]],
+    Sheet canvas [[texture(0)]], Sheet y [[texture(1)]], Sheet u [[texture(2)]], Sheet v [[texture(3)]], Sheet places [[texture(4)]])
+{
+    uint2 p = uint2(where.xy);
+    int4 c = int4(canvas.read(p) * 255 + 0.5);
+    int2 q = int2(p) - int2(facts[0], facts[1]);
+    if (c.a == 0 || any(q < 0) || q.x >= int(facts[2]) || q.y >= int(facts[3])) return float4(float3(c.rgb) / 255, 1);
+    int2 big = int2(place(places, q.x, 0), place(places, q.y, 1)), small = int2(place(places, q.x, 2), place(places, q.y, 3));
+    int3 n;
+    switch (int(facts[4])) {
+        case 1: n = picks<0>(y, u, v, big, small); break;
+        case 2: n = picks<1>(y, u, v, big, small); break;
+        case 4: n = picks<2>(y, u, v, big, small); break;
+        case 8: n = picks<3>(y, u, v, big, small); break;
+        default: n = picks<4>(y, u, v, big, small); break;
+    }
+    int l = (n.x - int(facts[5])) * int(facts[6]) + 128, b = n.y - 128, r = n.z - 128;
+    int3 film = clamp(int3(l + int(facts[7]) * r, l - int(facts[8]) * b - int(facts[9]) * r, l + int(facts[10]) * b) >> 8, 0, 255);
+    int3 sum = c.rgb + ((film * (c.a + (c.a >> 7))) >> 8);
+    return float4(float3(min(sum, 255)) / 255, 1);
+}
+"
+
+/// Gets the chip ready. It fails if there's none that Metal can use.
+pub fn open() -> Screen needs { ichor.Mac } fails { ichor.Error } {
+    let device: ichor.Device = ichor.open()?
+    errdefer device.close()
+    let shaders: ichor.Shaders = device.compile(SHADERS)?
+    let made: Result<ichor.Pipeline, ichor.Error> = try { .Ok(device.pipeline(shaders, "all_of_it", "dot_of_it", .Bgra8)?) } catch { e => .Err(e) }
+    shaders.close()
+    let how: ichor.Pipeline = made?
+    errdefer how.close()
+    let surface: ichor.Surface = device.surface(.Bgra8)?
+    errdefer surface.close()
+    let canvas: ichor.Texture = device.texture(1, 1, .Bgra8)?
+    errdefer canvas.close()
+    let y: ichor.Texture = device.texture(1, 1, .R8)?
+    errdefer y.close()
+    let u: ichor.Texture = device.texture(1, 1, .R8)?
+    errdefer u.close()
+    let v: ichor.Texture = device.texture(1, 1, .R8)?
+    errdefer v.close()
+    let places: ichor.Texture = device.texture(1, 1, .Bgra8)?
+    Screen { device, how, surface, canvas, y, u, v, places }
+}
+
+pub fn Screen.close(move s: Screen) needs { ichor.Mac } {
+    let Screen { device, how, surface, canvas, y, u, v, places, .. } = move s
+    canvas.close()
+    y.close()
+    u.close()
+    v.close()
+    places.close()
+    surface.close()
+    how.close()
+    device.close()
+}
+
+/// The layer that it draws on, for the window to show.
+pub fn Screen.layer(s: Screen) -> u64 { s.surface.layer() }
+
+/// Makes a texture that size, unless it is already. What was in it is gone then, and it answers true.
+priv fn fit(d: ichor.Device, mut t: ichor.Texture, w: u64, h: u64, format: ichor.TextureFormat) -> bool needs { ichor.Mac } fails { ichor.Error } {
+    if t.size() == (w.to_u32(), h.to_u32()) { return false }
+    let new: ichor.Texture = d.texture(w.to_u32(), h.to_u32(), format)?
+    std.mem.replace(mut t, new).close()
+    true
+}
+
+/// Changes a rectangle of the canvas. `px` is all of the window, `stride` dots wide.
+pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { ichor.Mac } {
+    if stride == 0 || px.len() < stride || x >= stride { return }
+    let high: u64 = px.len() / stride
+    let wide: u64 = std.num.min(w, stride - x)
+    let tall: u64 = std.num.min(h, high - std.num.min(y, high))
+    if wide == 0 || tall == 0 { return }
+    try {
+        if fit(s.device, mut s.canvas, stride, high, .Bgra8)? { s.canvas.write_colors(px)? }
+        else { s.canvas.write_colors_part(ichor.Part { x: x.to_u32(), y: y.to_u32(), w: wide.to_u32(), h: tall.to_u32() }, px[y * stride + x..], stride)? }
+        s.fresh = true
+    } catch { ichor.Error { .. } => () }
+}
+
+/// Shows picture `p` at `to`, wherever the canvas lets it through. `number` tells it from others. False if it can't, and then
+/// it's for `bloodamp.paint` to do.
+pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ichor.Mac } {
+    let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)
+    if p.w == 0 || p.h == 0 || p.w > MOST || p.h > MOST || to.w == 0 || to.h == 0 || to.w > MOST || to.h > MOST { return false }
+    if p.y.len() < p.w * p.h || p.u.len() < half.0 * half.1 || p.v.len() < half.0 * half.1 { return false }
+    try {
+        let placed: Placed = Placed { w: p.w, h: p.h, shape: f, to }
+        if placed != s.placed { s.place(placed)?; s.fresh = true }
+        if s.has != .Some(number) {
+            // Until all three are there, it has none.
+            s.has = .None
+            let _ = fit(s.device, mut s.y, p.w, p.h, .R8)?
+            let _ = fit(s.device, mut s.u, half.0, half.1, .R8)?
+            let _ = fit(s.device, mut s.v, half.0, half.1, .R8)?
+            s.y.write(p.y)?
+            s.u.write(p.u)?
+            s.v.write(p.v)?
+            s.has = .Some(number)
+            s.fresh = true
+        }
+        true
+    } catch { ichor.Error { .. } => { s.has = .None; s.placed = Placed {}; false } }
+}
+
+/// The largest picture and window there can be, either way.
+priv const MOST: u64 = 16384
+
+/// Works out where the dots of the film come from.
+priv fn Screen.place(mut s: Screen, n: Placed) needs { ichor.Mac } fails { ichor.Error } {
+    let l: bloodamp.paint.Plan = bloodamp.paint.plan(n.w, n.h, n.shape, n.to)
+    // A row for each of the four lists. A place takes 24 bits at most, and goes in as if it were a colour.
+    let wide: u64 = std.num.max(n.to.w, n.to.h)
+    let all: Vec<u32> = std.Vec.filled(wide * 4, 0u32)
+    let row: u64 = 0
+    for list in [l.xs, l.ys, l.cx, l.cy] {
+        for i in 0..list.len() { all[row * wide + i] = list[i] }
+        row += 1
+    }
+    let _ = fit(s.device, mut s.places, wide, 4, .Bgra8)?
+    s.places.write_colors(all)?
+    let r: bloodamp.paint.Recipe = l.r
+    s.facts = [n.to.x.to_f32(), n.to.y.to_f32(), n.to.w.to_f32(), n.to.h.to_f32(), l.shrink.to_f32(),
+        r.black.to_f32(), r.y.to_f32(), r.rv.to_f32(), r.gu.to_f32(), r.gv.to_f32(), r.bu.to_f32()]
+    s.placed = n
+}
+
+/// Draws all of it on `f`.
+priv fn Screen.draw(s: Screen, mut f: ichor.Frame) needs { ichor.Mac } {
+    f.use_pipeline(s.how)
+    f.set_floats(0, s.facts)
+    f.set_texture(0, s.canvas)
+    f.set_texture(1, s.y)
+    f.set_texture(2, s.u)
+    f.set_texture(3, s.v)
+    f.set_texture(4, s.places)
+    f.draw(0, 3)
+}
+
+/// Shows what has changed since last time. `scale` is how many dots stand for one.
+pub fn Screen.send(mut s: Screen, scale: f32) needs { ichor.Mac, bloodamp.mac.Api } {
+    if !s.fresh { return }
+    s.fresh = false
+    let (w, h) = s.canvas.size()
+    if scale != s.scale || [w, h] != s.sized {
+        s.scale = scale
+        s.sized = [w, h]
+        s.surface.resize(w, h)
+        bloodamp.cocoa.set_scale(s.layer(), scale)
+        bloodamp.cocoa.send_layers()
+    }
+    let frame: Option<ichor.Frame> = s.surface.begin(BLACK)
+    if move frame is .Some(f) {
+        s.draw(mut f)
+        try { f.finish()? } catch { ichor.Error { .. } => () }
+    }
+}
+
+priv const BLACK: ichor.Color = ichor.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+
+/// What `send` would show, as 0xRRGGBB. This is for the tests.
+pub fn Screen.look(mut s: Screen) -> Vec<u32> needs { ichor.Mac } fails { ichor.Error } {
+    let (w, h) = s.canvas.size()
+    let t: ichor.Target = s.device.target(w, h, .Bgra8)?
+    defer t.close()
+    let frame: Option<ichor.Frame> = t.begin(BLACK)
+    if move frame is .Some(f) { s.draw(mut f); f.finish()? }
+    let b: Vec<u8> = t.read()
+    let out: Vec<u32> = Vec.with_capacity(b.len() / 4)
+    for i in 0..b.len() / 4 { out.push(b[i * 4].to_u32() | b[i * 4 + 1].to_u32() << 8 | b[i * 4 + 2].to_u32() << 16) }
+    out
+}

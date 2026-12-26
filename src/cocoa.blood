@@ -101,7 +101,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     // A click counts even if another program was in front, as it does on the other systems.
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstMouse:"), bloodamp.mac.Api.on_yes().raw(), c"B@:@")
     let order: u64 = bloodamp.mac.Api.on_order().raw()
-    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampEnd:"] {
+    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampEnd:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), order, c"v@:@")
     }
     bloodamp.mac.Api.finish_class(c)
@@ -150,17 +150,7 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     // The view shows what's in this layer, which the player fills. While the window is being resized the picture stays at the top left.
     let layer: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"CALayer"), bloodamp.mac.Api.sel(c"new"))
     let _ = bloodamp.mac.Api.set_field(view, c"layer", layer)
-    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setOpaque:"), 1)
-    let corner: u64 = bloodamp.mac.text("topLeft")
-    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setContentsGravity:"), corner)
-    bloodamp.mac.Api.drop(corner)
-    let ground: u32 = bloodamp.window.GROUND
-    let space: u64 = srgb()
-    let color: u64 = bloodamp.mac.Api.color(space, [(ground >> 16 & 255).to_f64() / 255.0, (ground >> 8 & 255).to_f64() / 255.0, (ground & 255).to_f64() / 255.0, 1.0])
-    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setBackgroundColor:"), color)
-    bloodamp.mac.Api.drop(color)
-    bloodamp.mac.Api.drop(space)
-    bloodamp.mac.Api.tell_f64(layer, bloodamp.mac.Api.sel(c"setContentsScale:"), bloodamp.mac.Api.ask_f64(window, bloodamp.mac.Api.sel(c"backingScaleFactor")))
+    dress(layer, bloodamp.mac.Api.ask_f64(window, bloodamp.mac.Api.sel(c"backingScaleFactor")))
     let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setLayer:"), layer)
     let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setWantsLayer:"), 1)
 
@@ -181,6 +171,53 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     let _ = bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"center"))
     bloodamp.mac.Api.end_pool(pool)
     view
+}
+
+/// How the window's layer looks. What's drawn on it isn't stretched, and starts at the top left.
+priv fn dress(layer: u64, scale: f64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setOpaque:"), 1)
+    let corner: u64 = bloodamp.mac.text("topLeft")
+    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setContentsGravity:"), corner)
+    bloodamp.mac.Api.drop(corner)
+    let ground: u32 = bloodamp.window.GROUND
+    let space: u64 = srgb()
+    let color: u64 = bloodamp.mac.Api.color(space, [(ground >> 16 & 255).to_f64() / 255.0, (ground >> 8 & 255).to_f64() / 255.0, (ground & 255).to_f64() / 255.0, 1.0])
+    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setBackgroundColor:"), color)
+    bloodamp.mac.Api.drop(color)
+    bloodamp.mac.Api.drop(space)
+    bloodamp.mac.Api.tell_f64(layer, bloodamp.mac.Api.sel(c"setContentsScale:"), scale)
+}
+
+/// Has the window show a layer that something else draws on, instead of the pictures that `send` gives it. This is for the
+/// player's thread, before `open`.
+pub fn use_layer(view: u64, layer: u64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    if view == 0 || layer == 0 { return }
+    let pool: u64 = bloodamp.mac.Api.pool()
+    dress(layer, bloodamp.mac.Api.ask_f64(field(view, c"window"), bloodamp.mac.Api.sel(c"backingScaleFactor")))
+    let space: u64 = srgb()
+    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setColorspace:"), space)
+    bloodamp.mac.Api.drop(space)
+    send_layers()
+    bloodamp.mac.Api.end_pool(pool)
+    // `order` drops it once.
+    order(view, c"bloodampLayer:", bloodamp.mac.Api.ask(layer, bloodamp.mac.Api.sel(c"retain")))
+}
+
+/// Says how many dots of a layer stand for one.
+pub fn set_scale(layer: u64, scale: f32) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let change: u64 = bloodamp.mac.Api.class(c"CATransaction")
+    let _ = bloodamp.mac.Api.tell(change, bloodamp.mac.Api.sel(c"setDisableActions:"), 1)
+    bloodamp.mac.Api.tell_f64(layer, bloodamp.mac.Api.sel(c"setContentsScale:"), scale.to_f64())
+}
+
+/// Sends on what this thread has changed about layers. macOS does that by itself where it handles events, and the player's
+/// thread doesn't. Until it's done, the window shows nothing that was drawn.
+pub fn send_layers() needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"CATransaction"), bloodamp.mac.Api.sel(c"flush"))
 }
 
 priv fn srgb() -> u64 needs { bloodamp.mac.Api } {
@@ -256,7 +293,7 @@ pub fn end(view: u64) needs { bloodamp.mac.Api } { if view != 0 { order(view, c"
 pub fn on_order(view: u64, what: u64, o: u64) {
     provide { bloodamp.mac.Api } {
         let window: u64 = field(view, c"window")
-        let value: u64 = if o == 0 || what == bloodamp.mac.Api.sel(c"bloodampTitle:") || what == bloodamp.mac.Api.sel(c"bloodampShow:") { 0 } else { bloodamp.mac.Api.ask(o, bloodamp.mac.Api.sel(c"unsignedLongLongValue")) }
+        let value: u64 = if o == 0 || what == bloodamp.mac.Api.sel(c"bloodampTitle:") || what == bloodamp.mac.Api.sel(c"bloodampShow:") || what == bloodamp.mac.Api.sel(c"bloodampLayer:") { 0 } else { bloodamp.mac.Api.ask(o, bloodamp.mac.Api.sel(c"unsignedLongLongValue")) }
         if what == bloodamp.mac.Api.sel(c"bloodampTitle:") { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setTitle:"), o) }
         else if what == bloodamp.mac.Api.sel(c"bloodampShow:") {
             let app: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSApplication"), bloodamp.mac.Api.sel(c"sharedApplication"))
@@ -264,6 +301,10 @@ pub fn on_order(view: u64, what: u64, o: u64) {
             let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"makeKeyAndOrderFront:"), 0)
             let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"activateIgnoringOtherApps:"), 1)
             tell_size(view)
+        }
+        else if what == bloodamp.mac.Api.sel(c"bloodampLayer:") {
+            let _ = bloodamp.mac.Api.set_field(view, c"layer", o)
+            let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setLayer:"), o)
         }
         else if what == bloodamp.mac.Api.sel(c"bloodampSize:") { if field(view, c"changing") == 0 { set_size(window, value & 0xffff_ffff, value >> 32) } }
         else if what == bloodamp.mac.Api.sel(c"bloodampFull:") {
