@@ -141,7 +141,7 @@ pub linear struct Window {
 pub fn none() -> Window { Window { x: bloodamp.desk.none() } }
 
 /// `made` is a window that's there already, as Windows and macOS need, or 0.
-pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.Mac, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
+pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } fails { bloodamp.x11.Error } {
     let .Some(text) = bloodamp.font.load() else { fail bloodamp.x11.Error { why: "There's no TrueType font on this system to write with. Any common one will do, such as DejaVu Sans." } }
     let x: bloodamp.desk.Display = bloodamp.desk.open("Bloodamp", WIDTH, HEIGHT, LEAST_WIDTH, LEAST_HEIGHT, icon(), made)?
     let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
@@ -149,7 +149,7 @@ pub fn open(made: u64) -> Window needs { bloodamp.win.Api, bloodamp.mac.Api, fer
     Window { x, c, text, home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "" }
 }
 
-pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferritin.Mac } {
+pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferritin.any.Chip } {
     let Window { x, .. } = move w
     x.close()
 }
@@ -157,13 +157,13 @@ pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferri
 pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
 pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
-pub fn Window.send(mut w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferritin.Mac } { w.x.send() }
+pub fn Window.send(mut w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferritin.any.Chip } { w.x.send(w.seen) }
 pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 /// Whether anyone could see it.
 pub fn Window.seen(w: Window) -> bool { w.seen }
 /// Whether something other than the passing of time calls for drawing.
 pub fn Window.changed(w: Window, now: u64) -> bool {
-    w.changed || w.stale || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end
+    w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end
 }
 
 /// Says something for a few seconds. With nothing to say, it stops saying what it did.
@@ -479,8 +479,9 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 }
 
 /// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
-pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.Mac, std.tasks.Tasks } {
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     if !w.x.is_open() { return }
+    if w.x.is_stuck(w.c.w, w.c.h) { w.x.leave_chip(); w.stale = true; w.bare = false; w.wrote = .None }
     w.playing = v.playing
     w.set_choices(v)
     w.now = v.now
@@ -515,7 +516,7 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
 }
 
 /// A film's picture in all of the window, with the controls on it if they're wanted.
-priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.Mac, std.tasks.Tasks } {
+priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     let .Some(f) = w.film else { return }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
@@ -561,7 +562,7 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
 
 /// Has the display draw a film's picture under the canvas at `to`, which lets it through there. If it doesn't do that, the
 /// picture goes on the canvas, and this answers false.
-priv fn Window.lay_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.Mac, std.tasks.Tasks } {
+priv fn Window.lay_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip, std.tasks.Tasks } {
     if !w.x.film(p, v.picture, f, to) { w.painter.paint(mut w.c, p, f, to); return false }
     w.c.fill(to.x.to_i64(), to.y.to_i64(), to.w.to_i64(), to.h.to_i64(), bloodamp.canvas.THROUGH)
     true
@@ -765,7 +766,7 @@ priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
 
 /// Sends the rows that changed, from the first dot that did to the last.
 @overflow(wrap)
-priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.Mac } {
+priv fn Window.flush(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
     let wide: u64 = w.c.w
     let all: bool = w.stale || w.unsure || w.sent.len() != w.c.px.len()
     if all { w.sent = w.c.px.clone(); w.stale = false; w.unsure = false; w.x.put(w.c.px, wide, 0, 0, wide, w.c.h); return }

@@ -8,8 +8,8 @@ Package {
     deps: [
         // Decodes H.264, on every system.
         Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", rev: "12d1c0b9e8225aa3335981dd8f0846ebbc092147" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] },
-        // Draws films on macOS.
-        Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", rev: "29fd6abb5a8c885767298e5d9315f3c990b6e446" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
+        // Draws films on macOS and Windows.
+        Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", rev: "f9ae5687f76094ab9fecfbce08695a0c73859495" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
         // Fetches what's opened by its address on the web.
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
@@ -32,8 +32,8 @@ Package {
             "GetWindowRect", "GetClientRect", "GetWindowPlacement", "SetWindowPlacement", "MonitorFromWindow",
             "GetMonitorInfoW", "ValidateRect", "LoadCursorW", "SetCursor", "SetCapture", "ReleaseCapture",
             "TrackMouseEvent", "ScreenToClient", "DwmSetWindowAttribute", "MessageBoxW", "GetDC", "ReleaseDC",
-            "SetDIBitsToDevice", "CreateBitmap", "DeleteObject", "CreateIconIndirect", "DragAcceptFiles",
-            "DragQueryFileW", "DragFinish", "OpenClipboard", "GetClipboardData", "CloseClipboard",
+            "SetDIBitsToDevice", "CreateSolidBrush", "CreateBitmap", "DeleteObject", "CreateIconIndirect",
+            "DragAcceptFiles", "DragQueryFileW", "DragFinish", "OpenClipboard", "GetClipboardData", "CloseClipboard",
             "GlobalLock", "GlobalUnlock", "GlobalSize", "timeBeginPeriod", "waveOutOpen", "waveOutPrepareHeader",
             "waveOutUnprepareHeader", "waveOutWrite", "waveOutGetPosition", "waveOutSetVolume", "waveOutPause",
             "waveOutRestart", "waveOutReset", "waveOutClose", "bloodamp_window",

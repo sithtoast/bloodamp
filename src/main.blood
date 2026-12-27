@@ -57,7 +57,7 @@ priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.Mac } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.1", std.os.args())? } catch { u => return cli.report(u) }
         // Files on the web are fetched in the background.
         let far: bloodamp.far.Store = bloodamp.far.store()
@@ -84,7 +84,7 @@ pub fn main() -> u8 {
 }
 
 /// Does what the command line says.
-priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.Mac, bloodamp.far.Web } {
+priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, bloodamp.far.Web } {
     let windowed: bool = c.window || std.os.target() is .Windows || bloodamp.mac.bundled()
     let songs: Vec<str> = []
     let search: bloodamp.browse.Search = bloodamp.browse.search(c.files)

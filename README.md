@@ -72,6 +72,8 @@ Songs with the same sample rate and number of channels follow each other without
 - `bloodamp.exe` opens the window, with the browser if no files are named. Files can be dropped on its icon too.
 - `bloodamp-console.exe` is for a command prompt, where it can print what `--info`, `--wav` and `--help` have to say. It plays in the window as well: there's no player in the terminal on Windows.
 
+Films are drawn by the graphics chip, through Vulkan, which comes with the drivers of most chips. [Ferritin](https://github.com/sithtoast/ferritin) calls it, and is Blood too. On a PC without it, or if the chip fails or can't draw a window that large, the processor draws them, with the same result.
+
 Neither is signed, so Windows may warn before it runs a copy that was downloaded.
 
 ## macOS
@@ -143,7 +145,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. What they share with H.264 is in Angiogram.
 - `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
 - `src/av1.blood`: AV1 pictures. `av1_head.blood` reads what comes before each, `av1_odds.blood` how likely everything is, `av1_read.blood` the blocks, with `av1_near.blood` for how those around them move and `av1_numbers.blood` for what's corrected. `av1_make.blood` makes them, with `av1_still.blood` for squares that go by their surroundings, `av1_move.blood` for those that move and `av1_turn.blood` for corrections. `av1_smooth.blood` smooths the seams, `av1_clean.blood` clears rings and restores what was lost, and `av1_show.blood` adds film grain and brings them down to 8 bits. `av1_tables.blood` has the numbers.
-- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. On macOS `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. If there's no chip that Metal can use, `paint.blood` does it there too.
+- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. On macOS and Windows `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
 - `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.

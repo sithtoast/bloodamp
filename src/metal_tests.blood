@@ -1,5 +1,19 @@
 namespace bloodamp
 
+/// Whether there's no graphics chip to test with: never on macOS, and on Windows if it has no Vulkan that Ferritin can use.
+pub fn nothing_to_draw_with() -> bool needs { ferritin.any.Chip } {
+    if std.os.target() is .MacOs { return false }
+    if !(std.os.target() is .Windows) { return true }
+    try { ferritin.any.open()?.close(); false } catch { ferritin.Error { .. } => true }
+}
+
+/// Something to draw in on Windows, which nobody sees. The others need none.
+pub fn hidden_window(w: i32, h: i32) -> u64 needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return 0 }
+    bloodamp.win.Api.create(0, bloodamp.win.wide("Static"), bloodamp.win.wide("A test"), 0x8000_0000, 0, 0, w, h, 0, 0, 0, 0)
+}
+pub fn end_window(window: u64) needs { bloodamp.win.Api } { if std.os.target() is .Windows { let _ = bloodamp.win.Api.destroy(window) } }
+
 /// Something without any pattern to it.
 priv fn grain(n: u64, mut seed: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(n)
@@ -13,9 +27,11 @@ priv fn grainy(w: u64, h: u64, mut seed: u64) -> bloodamp.vp8.Picture {
 }
 
 test "the graphics chip gives a film the same dots as the processor" {
-    if std.os.target() is .MacOs {
-        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.Mac } {
-            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+    provide { std.tasks.PoolTasks, bloodamp.win.Api, ferritin.any.Chip } {
+        if !nothing_to_draw_with() {
+            let window: u64 = hidden_window(64, 64)
+            defer end_window(window)
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open(window)?
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
             let seed: u64 = 7
@@ -57,9 +73,11 @@ priv fn draw_over(mut c: bloodamp.canvas.Canvas) {
 }
 
 test "what's drawn over a film looks the same on the graphics chip" {
-    if std.os.target() is .MacOs {
-        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.Mac } {
-            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+    provide { std.tasks.PoolTasks, bloodamp.win.Api, ferritin.any.Chip } {
+        if !nothing_to_draw_with() {
+            let window: u64 = hidden_window(64, 64)
+            defer end_window(window)
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open(window)?
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
             let seed: u64 = 3
@@ -84,9 +102,11 @@ test "what's drawn over a film looks the same on the graphics chip" {
 }
 
 test "the graphics chip only takes what changed, and the next picture" {
-    if std.os.target() is .MacOs {
-        provide { bloodamp.mac.Api, ferritin.Mac } {
-            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+    provide { bloodamp.win.Api, ferritin.any.Chip } {
+        if !nothing_to_draw_with() {
+            let window: u64 = hidden_window(64, 64)
+            defer end_window(window)
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open(window)?
             defer chip.close()
             let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
             c.resize(20, 10)
@@ -104,6 +124,141 @@ test "the graphics chip only takes what changed, and the next picture" {
             // One with too little in it isn't drawn.
             let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 4, h: 4 }
             assert !chip.film(bloodamp.vp8.Picture { w: 4, h: 4, y: [0u8; 16].to_vec() }, [1, 1], f, bloodamp.paint.Box { w: 4, h: 4 })
+        }
+    }
+}
+
+namespace bloodamp.metal
+
+test "a window that's larger than the canvas is black there" {
+    provide { bloodamp.win.Api, ferritin.any.Chip } {
+        if !bloodamp.nothing_to_draw_with() {
+            let window: u64 = bloodamp.hidden_window(64, 64)
+            defer bloodamp.end_window(window)
+            let s: Screen = open(window)?
+            defer s.close()
+            let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+            c.resize(20, 10)
+            c.fill(0, 0, 20, 10, 0xffffff)
+            // The film's box goes past the canvas too, as it does when the canvas has become smaller.
+            c.fill(12, 5, 8, 5, bloodamp.canvas.THROUGH)
+            s.put(c.px, 20, 0, 0, 20, 10)
+            let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: 2, h: 2, y: [255u8, 255, 255, 255], u: [128u8], v: [128u8] }
+            assert s.film(p, [1, 1], bloodamp.film.Shape { w: 2, h: 2, wide: 2.0, high: 2.0, full: true }, bloodamp.paint.Box { x: 12, y: 5, w: 30, h: 30 })
+            let got: Vec<u32> = s.look_at(50, 40)?
+            for i in 0..got.len() { assert got[i] == (if i % 50 < 20 && i / 50 < 10 { 0xffffff } else { 0 }) }
+            // A smaller one shows as much as it has room for.
+            assert s.look_at(3, 2)? == [0xffffffu32; 6].to_vec()
+        }
+    }
+}
+
+test "a window that's too large for the graphics chip isn't drawn by it, nor after it failed" {
+    provide { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        if !bloodamp.nothing_to_draw_with() {
+            let window: u64 = bloodamp.hidden_window(64, 64)
+            defer bloodamp.end_window(window)
+            let s: Screen = open(window)?
+            defer s.close()
+            assert s.most >= 4096 && s.draws(4096, 4096) && !s.draws(s.most + 1, 1) && !s.draws(1, s.most + 1)
+            // A chip that can do less.
+            s.most = 4096
+            assert s.draws(4096, 4096) && !s.draws(5120, 1440)
+            // One mistake isn't the end, and the next picture that's shown makes up for it.
+            s.put([0xffffffu32; 64], 8, 0, 0, 8, 8)
+            s.failed = TRIES - 1
+            assert s.draws(8, 8)
+            if std.os.target() is .MacOs { s.send(1.0); assert s.failed == 0 }
+            s.failed = TRIES
+            assert !s.draws(8, 8)
+            // Showing what there is doesn't bring back what couldn't be written.
+            s.send(1.0)
+            assert !s.draws(8, 8)
+        }
+    }
+}
+
+namespace bloodamp.glass
+
+/// The same as `open`, but nobody sees the window.
+pub fn open_unseen(window: u64) -> Display { Display { window } }
+
+namespace bloodamp.desk
+
+/// Whether a window's child is as wide as its inside and a row higher, and can be seen if `on`.
+priv fn child_fits(window: u64, on: bool) -> bool needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return true }
+    let child: u64 = bloodamp.glass.child(window)
+    let a: bloodamp.win.Rect = bloodamp.win.Rect {}
+    let b: bloodamp.win.Rect = bloodamp.win.Rect {}
+    let _ = bloodamp.win.Api.inner(window, mut a)
+    let _ = bloodamp.win.Api.inner(child, mut b)
+    // The bit that says it's to be seen.
+    a.right > 0 && a.right == b.right && a.bottom + 1 == b.bottom && (bloodamp.win.Api.get_long(child, -16) & 0x1000_0000 != 0) == on
+}
+
+/// Goes through all of it in window `made`.
+priv fn go_back(made: u64) needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } fails { ferritin.Error } {
+    let d: Display = Display { x: bloodamp.x11.none(), g: bloodamp.glass.open_unseen(made), m: bloodamp.cocoa.none(), chip: .Some(bloodamp.metal.open(bloodamp.glass.child(made))?) }
+    defer d.close()
+    assert child_fits(made, false)
+    d.g.cover(true)
+    assert child_fits(made, true)
+    for (w, h) in [(700u64, 500u64), (450, 400)] { d.resize(w, h); assert child_fits(made, true) }
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(450, 400)
+    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: 2, h: 2, y: [255u8, 255, 255, 255], u: [128u8], v: [128u8] }
+    let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 2, h: 2, wide: 2.0, high: 2.0 }
+    let all: bloodamp.paint.Box = bloodamp.paint.Box { w: 450, h: 400 }
+    d.put(c.px, 450, 0, 0, 450, 400)
+    assert d.film(p, [1, 1], f, all) && d.draws_films() && !d.is_stuck(450, 400)
+    d.send(true)
+    assert !d.is_stuck(450, 400) && d.is_stuck(20000, 400) && d.is_stuck(450, 20000)
+    d.leave_chip()
+    // Until there's something else to see, the last picture stays.
+    assert !d.draws_films() && !d.is_stuck(20000, 400) && !d.film(p, [1, 2], f, all) && child_fits(made, true)
+    d.put(c.px, 450, 0, 0, 450, 400)
+    assert child_fits(made, false)
+    d.send(true)
+}
+
+test "without the graphics chip, a window on Windows hides the child that it drew in" {
+    if std.os.target() is .Windows {
+        provide { std.tasks.PoolTasks, std.sys.Host, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+            if !bloodamp.nothing_to_draw_with() {
+                let me: u32 = bloodamp.glass.here()
+                let why: str = ""
+                scope {
+                    let t: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.glass.run(me, 480, 360, 390, 320) }
+                    let made: u64 = bloodamp.glass.wait()
+                    why = try { go_back(made)?; "" } catch { ferritin.Error { what } => what }
+                    bloodamp.glass.end(made)
+                    let _ = t.join()
+                }
+                assert why == ""
+            }
+        }
+    }
+}
+
+namespace bloodamp.metal
+
+test "what the display had no picture for is shown the next time" {
+    if std.os.target() is .MacOs {
+        provide { bloodamp.mac.Api, ferritin.any.Chip } {
+            let s: Screen = open(0)?
+            defer s.close()
+            s.put([0u32; 64], 8, 0, 0, 8, 8)
+            s.send(1.0)
+            assert !s.fresh
+            // There's never a picture to draw on without a size, and `send` only gives it one if the canvas has another.
+            s.surface.resize(0, 0)
+            s.put([0xffffffu32; 64], 8, 0, 0, 8, 8)
+            s.send(1.0)
+            assert s.fresh
+            s.surface.resize(8, 8)
+            s.send(1.0)
+            assert !s.fresh
         }
     }
 }

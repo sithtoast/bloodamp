@@ -154,6 +154,8 @@ pub shareable extern service Api {
     @target(os: "windows")
     fn paint(dc: u64, x: i32, y: i32, w: u32, h: u32, from_x: i32, from_y: i32, first: u32, lines: u32, @ptr px: [u32], info: Bitmap, colors: u32) -> i32 = "SetDIBitsToDevice";
     @target(os: "windows")
+    fn brush(color: u32) -> u64 = "CreateSolidBrush";
+    @target(os: "windows")
     fn bitmap(w: i32, h: i32, planes: u32, bits: u32, @ptr px: [u32]) -> u64 = "CreateBitmap";
     @target(os: "windows")
     fn drop_object(object: u64) -> i32 = "DeleteObject";
