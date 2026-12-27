@@ -108,7 +108,7 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
     if t.packed { return .None }
     if t.codec == "V_MPEG4/ISO/AVC" {
         // These pictures say all about themselves, and what they say is what comes out.
-        let d: bloodamp.h264.Decoder = bloodamp.h264.decoder()
+        let d: angiogram.h264.Decoder = angiogram.h264.decoder()
         if d.set_up(t.setup).is_none() { return .None }
         let .Some(l) = d.look() else { return .None }
         w = l.w

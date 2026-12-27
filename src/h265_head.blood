@@ -5,7 +5,7 @@ namespace bloodamp.h265
 priv fn bits_for(n: u64) -> u64 { let k: u64 = 0; while 1u64 << k < n { k += 1 }; k }
 
 /// Skips what kind of film it is and which decoders can play it.
-priv fn skip_level(s: [u8], mut b: bloodamp.h264.Bits, more: u64) {
+priv fn skip_level(s: [u8], mut b: angiogram.h264.Bits, more: u64) {
     b.at += 96
     let there: [bool; 16] = [false; 16]
     for i in 0..more { there[i * 2 & 15] = b.bit(s); there[i * 2 + 1 & 15] = b.bit(s) }
@@ -19,7 +19,7 @@ priv const SCALES_SIZE: u64 = 8160
 
 /// Reads how finely coefficients are stored, or takes the usual ways.
 @overflow(wrap)
-priv fn read_scales(s: [u8], mut b: bloodamp.h264.Bits, told: bool) -> Vec<u8> {
+priv fn read_scales(s: [u8], mut b: angiogram.h264.Bits, told: bool) -> Vec<u8> {
     let lists: Vec<u8> = std.Vec.filled(24 * 64, 16u8)
     let flat: [i32; 24] = [16; 24]
     for size in 0..4u64 {
@@ -58,7 +58,7 @@ priv fn read_scales(s: [u8], mut b: bloodamp.h264.Bits, told: bool) -> Vec<u8> {
 
 /// Reads which pictures are kept, which may be told by how that differs from an earlier set.
 @overflow(wrap)
-priv fn read_set(s: [u8], mut b: bloodamp.h264.Bits, sets: Vec<Set>, last: bool) -> Option<Set> {
+priv fn read_set(s: [u8], mut b: angiogram.h264.Bits, sets: Vec<Set>, last: bool) -> Option<Set> {
     let out: Set = Set {}
     let n: u64 = sets.len()
     if n > 0 && b.bit(s) {
@@ -103,7 +103,7 @@ priv fn read_set(s: [u8], mut b: bloodamp.h264.Bits, sets: Vec<Set>, last: bool)
 }
 
 @overflow(wrap)
-priv fn read_film(s: [u8], mut b: bloodamp.h264.Bits) -> (u64, Film) {
+priv fn read_film(s: [u8], mut b: angiogram.h264.Bits) -> (u64, Film) {
     let f: Film = Film {}
     b.at += 4
     let more: u64 = b.take(s, 3).to_u64()
@@ -192,11 +192,11 @@ priv fn read_film(s: [u8], mut b: bloodamp.h264.Bits) -> (u64, Film) {
 
 /// The part that isn't needed to decode, but to show things right.
 @overflow(wrap)
-priv fn read_extras(s: [u8], mut b: bloodamp.h264.Bits, mut f: Film, more: u64) {
+priv fn read_extras(s: [u8], mut b: angiogram.h264.Bits, mut f: Film, more: u64) {
     if b.bit(s) {
         let kind: u32 = b.take(s, 8)
         if kind == 255 { f.wide = b.take(s, 16); f.high = b.take(s, 16) }
-        else if kind < 17 { f.wide = bloodamp.h264.SHAPES[kind.to_u64() * 2]; f.high = bloodamp.h264.SHAPES[kind.to_u64() * 2 + 1] }
+        else if kind < 17 { f.wide = angiogram.h264.SHAPES[kind.to_u64() * 2]; f.high = angiogram.h264.SHAPES[kind.to_u64() * 2 + 1] }
         if f.wide == 0 || f.high == 0 { f.wide = 1; f.high = 1 }
     }
     if b.bit(s) { let _ = b.bit(s) }
@@ -218,7 +218,7 @@ priv fn read_extras(s: [u8], mut b: bloodamp.h264.Bits, mut f: Film, more: u64) 
 
 /// Skips how a film's data has to come in.
 @overflow(wrap)
-priv fn skip_buffers(s: [u8], mut b: bloodamp.h264.Bits, more: u64) {
+priv fn skip_buffers(s: [u8], mut b: angiogram.h264.Bits, more: u64) {
     let kinds: [bool; 2] = [b.bit(s), b.bit(s)]
     let finer: bool = false
     if kinds[0] || kinds[1] {
@@ -238,7 +238,7 @@ priv fn skip_buffers(s: [u8], mut b: bloodamp.h264.Bits, more: u64) {
 }
 
 @overflow(wrap)
-priv fn read_style(s: [u8], mut b: bloodamp.h264.Bits) -> (u64, Style) {
+priv fn read_style(s: [u8], mut b: angiogram.h264.Bits) -> (u64, Style) {
     let y: Style = Style {}
     let n: u64 = b.number(s).to_u64()
     y.film = b.number(s).to_u64()
@@ -303,8 +303,8 @@ priv fn read_style(s: [u8], mut b: bloodamp.h264.Bits) -> (u64, Style) {
 
 /// Reads the start of a slice, and puts the slice with the others of its picture.
 @overflow(wrap)
-priv fn take_slice(mut d: Decoder, move s: Vec<u8>, b: bloodamp.h264.Bits, kind: u8, layer: u8, time: u64) {
-    let b: bloodamp.h264.Bits = b
+priv fn take_slice(mut d: Decoder, move s: Vec<u8>, b: angiogram.h264.Bits, kind: u8, layer: u8, time: u64) {
+    let b: angiogram.h264.Bits = b
     let first: bool = b.bit(s)
     let any: bool = kind >= 16
     let w: Whole = Whole { kind, layer }
@@ -366,7 +366,7 @@ priv fn take_slice(mut d: Decoder, move s: Vec<u8>, b: bloodamp.h264.Bits, kind:
 }
 
 @overflow(wrap)
-priv fn read_head(s: [u8], mut b: bloodamp.h264.Bits, f: Film, y: Style, mut w: Whole, mut h: Head) -> bool {
+priv fn read_head(s: [u8], mut b: angiogram.h264.Bits, f: Film, y: Style, mut w: Whole, mut h: Head) -> bool {
     b.at += y.extra
     h.kind = b.number(s)
     if h.kind > 2 { return false }
@@ -447,7 +447,7 @@ priv fn read_head(s: [u8], mut b: bloodamp.h264.Bits, f: Film, y: Style, mut w: 
 }
 
 @overflow(wrap)
-priv fn read_weights(s: [u8], mut b: bloodamp.h264.Bits, f: Film, mut h: Head) {
+priv fn read_weights(s: [u8], mut b: angiogram.h264.Bits, f: Film, mut h: Head) {
     h.weight_bits[0] = std.num.min(b.number(s), 7).to_i32()
     if !f.grey { h.weight_bits[1] = std.num.clamp(h.weight_bits[0] + b.signed(s), 0, 7) }
     for list in 0..2u64 {

@@ -2,7 +2,7 @@
 """Checks the H.265 decoder against the official test clips, picture by picture.
 Name the folder that has them, as in https://fate-suite.ffmpeg.org/hevc-conformance/, the folder with the sums of
 their pictures, from FFmpeg's tests/ref/fate (hevc-conformance-*), and, if only some are wanted, parts of names."""
-import glob, os, shutil, subprocess, sys, tempfile, time
+import alone, glob, os, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 # Decodes a bare stream, and says how long each picture is and its Adler-32 sum, in the order they're to be seen.
@@ -58,23 +58,17 @@ pub fn main() -> u8 {
 # Kinds that Bloodamp doesn't do: colour in more dots than one for every four, and more than 12 bits for a dot.
 OTHERS = ("422", "444", "RExt", "GENERAL_16b", "EXTPREC", "TSUNEQBD", "WPP_HIGH_TP", "PERSIST", "ADJUST_IPRED", "EXPLICIT_RDPCM", "IPCM_A_4", "IPCM_B_4", "CCP_", "Bitdepth_A_RExt", "Bitdepth_B_RExt")
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 if len(sys.argv) < 3: sys.exit(__doc__)
 files = sorted(f for e in ("*.bit", "*.bin") for f in glob.glob(os.path.join(sys.argv[1], e)))
 files = [f for f in files if (any(x in f for x in sys.argv[3:]) if len(sys.argv) > 3 else not any(x in os.path.basename(f) for x in OTHERS))]
 
 with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     # The decoder and a small program around it, as a project of its own.
-    tool, src = os.path.join(tmp, "sums"), os.path.join(tmp, "src")
-    os.mkdir(src)
-    for part in ("vp8*", "h264*", "h265*", "dots"):
-        for path in glob.glob(os.path.join(ROOT, "src", part + ".blood")): shutil.copy(path, src)
-    with open(os.path.join(src, "main.blood"), "w") as f: f.write(PROGRAM)
-    with open(os.path.join(tmp, "package.blood"), "w") as f: f.write('Package { name: "bloodamp", entry: "bloodamp.main", caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler] }\n')
+    tool = os.path.join(tmp, "sums")
     if os.environ.get("USE_TOOL"): shutil.copy(os.environ["USE_TOOL"], tool)
     else:
-        built = subprocess.run([os.path.abspath(os.path.join(ROOT, "tools/env")), "blood", "build", "bloodamp.main", "-o", tool], cwd=tmp, capture_output=True, text=True)
-        if not os.path.exists(tool): sys.exit(built.stdout + built.stderr)
+        wrong = alone.build(tmp, tool, PROGRAM, ["vp8*", "h265*"], ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
+        if wrong: sys.exit(wrong)
         if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 
     def check(path):

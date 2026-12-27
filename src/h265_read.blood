@@ -84,9 +84,9 @@ priv fn Job.pick(mut j: Job, c: u64) -> bool { choose(mut j.odds, j.data, mut j.
 priv fn Job.toss(mut j: Job) -> bool { j.odds.toss(j.data) }
 
 @inline(always) @overflow(wrap)
-priv fn choose(mut a: bloodamp.h264.Arithmetic, d: [u8], mut states: [u8; 162], which: u64) -> bool {
+priv fn choose(mut a: angiogram.h264.Arithmetic, d: [u8], mut states: [u8; 162], which: u64) -> bool {
     let s: u8 = states[which]
-    let low: u32 = bloodamp.h264.NARROW[(s >> 1).to_u64() * 4 + (a.range >> 6 & 3).to_u64()].to_u32()
+    let low: u32 = angiogram.h264.NARROW[(s >> 1).to_u64() * 4 + (a.range >> 6 & 3).to_u64()].to_u32()
     let high: u32 = a.range - low
     let edge: u64 = high.to_u64() << a.spare.to_u64()
     if a.value < edge {
@@ -100,13 +100,13 @@ priv fn choose(mut a: bloodamp.h264.Arithmetic, d: [u8], mut states: [u8; 162], 
     a.range = low << shift
     a.spare -= shift
     a.refill(d)
-    states[which] = bloodamp.h264.AFTER_LPS[(s >> 1).to_u64()] << 1 | (if s < 2 { s ^ 1 } else { s & 1 })
+    states[which] = angiogram.h264.AFTER_LPS[(s >> 1).to_u64()] << 1 | (if s < 2 { s ^ 1 } else { s & 1 })
     s & 1 == 0
 }
 
 /// Several at once that are as likely as each other.
 @inline(always) @overflow(wrap)
-priv fn tosses(mut a: bloodamp.h264.Arithmetic, d: [u8], n: u64) -> u32 {
+priv fn tosses(mut a: angiogram.h264.Arithmetic, d: [u8], n: u64) -> u32 {
     let x: u32 = 0
     for _ in 0..n { x = x << 1 | (if a.toss(d) { 1 } else { 0u32 }) }
     x
@@ -130,7 +130,7 @@ priv fn read_slice(mut j: Job, n: u64) {
     let at: u64 = j.place[j.head.first].to_u64()
     let count: u64 = j.order.len()
     let r: u64 = j.head.first
-    j.odds = bloodamp.h264.start_odds(j.data, j.slices[n].at)
+    j.odds = angiogram.h264.start_odds(j.data, j.slices[n].at)
     j.bad = false
     let new_tile: bool = at == 0 || j.tiles[r] != j.tiles[j.order[at - 1].to_u64()]
     if !j.head.part || new_tile || j.mark == 0 || j.regions[j.mark.to_u64()].start != j.head.start { new_region(mut j, n, r) }
@@ -173,7 +173,7 @@ priv fn read_slice(mut j: Job, n: u64) {
 
 /// Goes on `skip` bytes after where the last choice ended.
 @overflow(wrap)
-priv fn restart(mut j: Job, skip: u64) { j.odds = bloodamp.h264.start_odds(j.data, (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 + skip) }
+priv fn restart(mut j: Job, skip: u64) { j.odds = angiogram.h264.start_odds(j.data, (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 + skip) }
 
 priv fn new_region(mut j: Job, n: u64, r: u64) {
     if j.regions.len() > 65000 { j.bad = true; return }
@@ -477,7 +477,7 @@ priv fn make_room(mut j: Job, n: u64) {
 /// Reads dots that are stored just as they are.
 @overflow(wrap)
 priv fn read_plain(mut j: Job, x: u64, y: u64, log: u64) {
-    let b: bloodamp.h264.Bits = bloodamp.h264.Bits { at: (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 * 8, end: 0 }
+    let b: angiogram.h264.Bits = angiogram.h264.Bits { at: (j.odds.at * 8 - j.odds.spare.to_u64() + 7) / 8 * 8, end: 0 }
     for plane in 0..(if j.film.grey { 1u64 } else { 3 }) {
         let half: u64 = if plane == 0 { 0 } else { 1 }
         let bits: u64 = j.film.plain_deep[half]
@@ -491,7 +491,7 @@ priv fn read_plain(mut j: Job, x: u64, y: u64, log: u64) {
     }
     j.way = [1; 4]
     paint(mut j.ways, j.wide, x >> 2, y >> 2, 1u64 << (log - 2), 1u64 << (log - 2), 1)
-    j.odds = bloodamp.h264.start_odds(j.data, b.at / 8)
+    j.odds = angiogram.h264.start_odds(j.data, b.at / 8)
 }
 
 /// Cuts a square further for its corrections, or reads them. `lit` says whether the two colours have any.

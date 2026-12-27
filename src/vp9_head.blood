@@ -107,13 +107,13 @@ priv fn read(mut g: Reading, mut j: Job, p: [u8]) -> bool needs { std.tasks.Task
     true
 }
 
-priv fn change(mut b: bloodamp.h264.Bits, d: [u8], n: u64) -> i32 { let v: i32 = b.take(d, n).to_i32(); if b.bit(d) { -v } else { v } }
+priv fn change(mut b: angiogram.h264.Bits, d: [u8], n: u64) -> i32 { let v: i32 = b.take(d, n).to_i32(); if b.bit(d) { -v } else { v } }
 
 /// Reads the first part, which isn't packed. Answers what it says, and where the second one starts and how long it is.
 /// For a picture that's there already, there's no size, and `context` is where it is.
 @overflow(wrap)
 priv fn read_head(mut g: Reading, d: [u8]) -> Option<(Head, u64, u64)> {
-    let b: bloodamp.h264.Bits = bloodamp.h264.Bits { at: 0, end: d.len() * 8 }
+    let b: angiogram.h264.Bits = angiogram.h264.Bits { at: 0, end: d.len() * 8 }
     let h: Head = Head {}
     if b.take(d, 2) != 2 { return .None }
     let profile: u32 = b.take(d, 1)
@@ -240,7 +240,7 @@ priv fn read_head(mut g: Reading, d: [u8]) -> Option<(Head, u64, u64)> {
 priv fn fits(k: Kind, from: Kind) -> bool { k.w * 2 >= from.w && k.h * 2 >= from.h && k.w <= from.w * 16 && k.h <= from.h * 16 }
 
 /// What the dots are like.
-priv fn read_kind(mut g: Reading, mut h: Head, d: [u8], mut b: bloodamp.h264.Bits, profile: u32) -> bool {
+priv fn read_kind(mut g: Reading, mut h: Head, d: [u8], mut b: angiogram.h264.Bits, profile: u32) -> bool {
     if profile >= 2 { h.kind.deep = if b.bit(d) { 12 } else { 10 } }
     g.tone = b.take(d, 3)
     if g.tone == 7 {

@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "angiogram"
+      url: "https://github.com/sithtoast/angiogram"
+      version: "0.1.0"
+      commit: "12d1c0b9e8225aa3335981dd8f0846ebbc092147"
+      hash: "blake3:3419355ab3a193d71c7e1eddcf9e91deddd06a79816604b747de7b16598a37c7"
+      allow_ffi: true
+      allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture"]
+    }
+    LockedDep {
       name: "ichor"
       url: "https://github.com/sithtoast/ichor"
       version: "0.1.0"

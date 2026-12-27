@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the VP8 decoder against the official test files, picture by picture.
 Name the folder that has them, a copy of https://github.com/webmproject/vp8-test-vectors"""
-import glob, hashlib, os, re, shutil, subprocess, sys, tempfile
+import alone, glob, hashlib, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 # Decodes a file in the bare IVF wrapping the test files have, and writes every picture that's to be seen.
@@ -33,19 +33,14 @@ pub fn main() -> u8 {
 }
 """
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 files = sorted(glob.glob(os.path.join(sys.argv[1], "*.ivf"))) if len(sys.argv) == 2 else []
 if not files: sys.exit(__doc__)
 
 with tempfile.TemporaryDirectory() as tmp:
     # The decoder and a small program around it, as a project of its own.
-    tool, src = os.path.join(tmp, "frames"), os.path.join(tmp, "src")
-    os.mkdir(src)
-    for path in glob.glob(os.path.join(ROOT, "src/vp8*.blood")) + [os.path.join(ROOT, "src/dots.blood")]: shutil.copy(path, src)
-    with open(os.path.join(src, "main.blood"), "w") as f: f.write(PROGRAM)
-    with open(os.path.join(tmp, "package.blood"), "w") as f: f.write('Package { name: "bloodamp", entry: "bloodamp.main", caps: [.Fs, .Env, .Stdio] }\n')
-    built = subprocess.run([os.path.abspath(os.path.join(ROOT, "tools/env")), "blood", "build", "bloodamp.main", "-o", tool], cwd=tmp, capture_output=True, text=True)
-    if not os.path.exists(tool): sys.exit(built.stdout + built.stderr)
+    tool = os.path.join(tmp, "frames")
+    wrong = alone.build(tmp, tool, PROGRAM, ["vp8*"], ".Fs, .Env, .Stdio")
+    if wrong: sys.exit(wrong)
 
     def check(path):
         out = os.path.join(tmp, os.path.basename(path) + ".yuv")

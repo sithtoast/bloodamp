@@ -2,13 +2,13 @@
 """Checks the H.264 decoder against the official test clips, picture by picture.
 Name the folder that has them as they come, in .zip files, from the folders AVCv1 and FRExt of
 https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/ and, if only some are wanted, parts of their names."""
-import glob, os, shutil, subprocess, sys, tempfile, zipfile
+import alone, glob, os, shutil, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 # Decodes a bare stream, and writes every picture in the order they're to be seen.
 PROGRAM = """namespace bloodamp
 
-priv fn take(mut v: bloodamp.h264.Decoder, mut p: bloodamp.vp8.Picture, mut out: Vec<u8>) {
+priv fn take(mut v: angiogram.h264.Decoder, mut p: angiogram.h264.Picture, mut out: Vec<u8>) {
     while v.picture(mut p) is .Some(_) { out.push_bytes(p.y); out.push_bytes(p.u); out.push_bytes(p.v) }
 }
 
@@ -17,8 +17,8 @@ pub fn main() -> u8 {
         let a: Vec<str> = std.os.args()
         if a.len() != 2 { std.sys.Stdio.eprintln("frames IN.264 OUT.yuv"); return 2 }
         let d: Vec<u8> = std.sys.Fs.read(a[0]) ?? []
-        let v: bloodamp.h264.Decoder = bloodamp.h264.decoder()
-        let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+        let v: angiogram.h264.Decoder = angiogram.h264.decoder()
+        let p: angiogram.h264.Picture = angiogram.h264.Picture {}
         let out: Vec<u8> = []
         let from: u64 = 0
         let i: u64 = 0
@@ -43,20 +43,15 @@ pub fn main() -> u8 {
 OTHERS = ("FM1_", "FM2_", "FREH10-", "Hi422", "Hi10", "FREXT1_TANDBERG", "FREXT2_TANDBERG", "FREXT3_TANDBERG", "alphaconformance", "CI1_FT", "sp1_", "sp2_")
 STREAMS, PICTURES = (".264", ".h264", ".jsv", ".avc", ".26l", ".jvt"), (".yuv", ".qcif")
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 files = sorted(glob.glob(os.path.join(sys.argv[1], "*.zip"))) if len(sys.argv) > 1 else []
 if not files: sys.exit(__doc__)
 files = [f for f in files if not os.path.basename(f).lower().startswith(tuple(x.lower() for x in OTHERS)) and (len(sys.argv) == 2 or any(x in f for x in sys.argv[2:]))]
 
 with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     # The decoder and a small program around it, as a project of its own.
-    tool, src = os.path.join(tmp, "frames"), os.path.join(tmp, "src")
-    os.mkdir(src)
-    for path in glob.glob(os.path.join(ROOT, "src/vp8*.blood")) + glob.glob(os.path.join(ROOT, "src/h264*.blood")) + [os.path.join(ROOT, "src/dots.blood")]: shutil.copy(path, src)
-    with open(os.path.join(src, "main.blood"), "w") as f: f.write(PROGRAM)
-    with open(os.path.join(tmp, "package.blood"), "w") as f: f.write('Package { name: "bloodamp", entry: "bloodamp.main", caps: [.Fs, .Env, .Stdio] }\n')
-    built = subprocess.run([os.path.abspath(os.path.join(ROOT, "tools/env")), "blood", "build", "bloodamp.main", "-o", tool], cwd=tmp, capture_output=True, text=True)
-    if not os.path.exists(tool): sys.exit(built.stdout + built.stderr)
+    tool = os.path.join(tmp, "frames")
+    wrong = alone.build(tmp, tool, PROGRAM, [], ".Fs, .Env, .Stdio")
+    if wrong: sys.exit(wrong)
     if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 
     def check(path):
