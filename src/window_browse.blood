@@ -2,6 +2,9 @@
 /// the rest while it's there, and what's playing goes on.
 namespace bloodamp.window
 
+/// No address is longer than this, in bytes.
+priv const MOST_TYPED: u64 = 4000
+
 pub struct Browser {
     pub on: bool = false,
     pub dir: str = "",
@@ -12,6 +15,13 @@ pub struct Browser {
     /// How far it's scrolled, in dots, and the item that the pointer or the keys are on.
     pub scroll: f32 = 0.0,
     pub at: Option<u64> = .None,
+    /// The address that's typed at the top, and whether the keys go there. The next letter goes in front of the byte `caret`,
+    /// or replaces all if that's `marked`. `only` if the browser was opened just for that.
+    pub address: str = "",
+    pub typing: bool = false,
+    pub marked: bool = false,
+    pub only: bool = false,
+    pub caret: u64 = 0,
 }
 
 /// Where things are, in dots.
@@ -33,7 +43,7 @@ pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloo
     w.browser.places = bloodamp.browse.places(w.home)
     let videos: str = ""
     for p in w.browser.places { if p.name == "Videos" { videos = p.path.clone() } }
-    let near: str = if playing.is_empty() { videos } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
+    let near: str = if playing.is_empty() || bloodamp.far.is_far(playing) { videos } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
     for dir in [w.browser.dir.clone(), near, w.home.clone(), bloodamp.browse.ROOT] {
         if !dir.is_empty() && w.look_in(dir, "") { break }
     }
@@ -47,10 +57,111 @@ pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloo
 
 pub fn Window.stop_browsing(mut w: Window) {
     w.browser.on = false
+    w.browser.typing = false
     w.over = .Nothing
     w.held = .Nothing
     w.bare = false
     w.changed = true
+}
+
+/// Has the keys go into the address at the top of the browser. `only` if that's all the browser is open for.
+pub fn Window.type_address(mut w: Window, only: bool) {
+    w.browser.typing = true
+    w.browser.only = only
+    w.browser.marked = !w.browser.address.is_empty()
+    w.browser.caret = w.browser.address.len()
+    w.browser.at = .None
+    w.changed = true
+}
+
+/// Text that was pasted. It's added to the address if one is being typed, and else played if it's one.
+pub fn Window.paste(mut w: Window, text: str) {
+    if w.browser.on && w.browser.typing {
+        for l in text.lines() { if !l.trim().is_empty() { w.add_typed(bloodamp.tags.clean(l.trim())); return } }
+        return
+    }
+    let .Some(to) = bloodamp.far.address(text) else { w.say("What was copied isn't a web address"); return }
+    w.wanted = [to]
+    w.stop_browsing()
+}
+
+priv fn Window.add_typed(mut w: Window, text: str) {
+    w.changed = true
+    if w.browser.marked { w.browser.address = ""; w.browser.caret = 0; w.browser.marked = false }
+    if w.browser.address.len() + text.len() > MOST_TYPED { return }
+    let old: str = w.browser.address.clone()
+    let at: u64 = w.browser.caret
+    w.browser.address = "${old[..at]}$text${old[at..]}"
+    w.browser.caret = at + text.len()
+}
+
+/// The start of the letter before byte `at`, or of the one after it.
+priv fn letter_from(text: str, at: u64, back: bool) -> u64 {
+    let p: u64 = at
+    loop {
+        if if back { p == 0 } else { p >= text.len() } { return p }
+        if back { p -= 1 } else { p += 1 }
+        if p == 0 || p >= text.len() || text.byte(p) & 0xc0 != 0x80 { return p }
+    }
+}
+
+/// A key while an address is typed. False if it's not for that.
+priv fn Window.address_key(mut w: Window, sym: u32) -> bool {
+    let b: str = w.browser.address.clone()
+    let at: u64 = w.browser.caret
+    if sym >= 32 && sym < 127 {
+        let c: Vec<u8> = [sym.to_u8()]
+        w.add_typed(std.text.from_utf8_slice(c) ?? "")
+        return true
+    }
+    if sym == bloodamp.x11.BACKSPACE {
+        if w.browser.marked { w.browser.address = ""; w.browser.caret = 0 }
+        else { let from: u64 = letter_from(b, at, true); w.browser.address = "${b[..from]}${b[at..]}"; w.browser.caret = from }
+    }
+    else if sym == bloodamp.x11.LEFT { w.browser.caret = if w.browser.marked { 0 } else { letter_from(b, at, true) } }
+    else if sym == bloodamp.x11.RIGHT { w.browser.caret = letter_from(b, at, false) }
+    else if sym == bloodamp.x11.HOME { w.browser.caret = 0 }
+    else if sym == bloodamp.x11.END { w.browser.caret = b.len() }
+    else if sym == bloodamp.x11.ESCAPE { if w.browser.only { w.stop_browsing() } else { w.browser.typing = false } }
+    else if sym == bloodamp.x11.ENTER || sym == bloodamp.x11.PAD_ENTER {
+        if b.trim().is_empty() { return true }
+        let .Some(to) = bloodamp.far.address(b) else { w.say("That isn't a web address"); return true }
+        w.wanted = [to]
+        w.stop_browsing()
+    }
+    else { w.browser.typing = false; return false }
+    w.browser.marked = false
+    true
+}
+
+/// Where the address is typed: from the left to the right.
+priv fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.text.width("Open", 18.0 * s.u) + 14.0 * s.u, s.right - 38.0 * s.u) }
+
+priv fn Window.draw_address(mut w: Window, s: Shelf) {
+    let u: f32 = s.u
+    let (l, r) = w.address_box(s)
+    let on: bool = w.browser.typing
+    w.c.round(l, 13.0 * u, r - l, 30.0 * u, 8.0 * u, if on || w.over == .Address { TRACK } else { LIFT })
+    let text: str = w.browser.address.clone()
+    let from: f32 = l + 10.0 * u
+    let room: f32 = r - 10.0 * u - from
+    if text.is_empty() {
+        let hint: str = w.text.fit("A web address", 13.0 * u, room)
+        let _ = w.text.write(mut w.c, hint, from, 32.5 * u, 13.0 * u, if on { FAINT } else { DIM })
+    }
+    // What's around the caret, if there's no room for all of it.
+    let start: u64 = 0
+    let caret: u64 = if on { std.num.min(w.browser.caret, text.len()) } else { 0 }
+    while w.text.width(text[start..caret], 13.0 * u) > room { start = letter_from(text, start, false) }
+    let end: u64 = text.len()
+    while w.text.width(text[start..end], 13.0 * u) > room { end = letter_from(text, end, true) }
+    let shown: str = text[start..end].clone()
+    if on && w.browser.marked { let wide: f32 = w.text.width(shown, 13.0 * u); w.c.round(from - 2.0 * u, 18.0 * u, wide + 4.0 * u, 20.0 * u, 3.0 * u, DARK_BLOOD) }
+    let _ = w.text.write(mut w.c, shown, from, 32.5 * u, 13.0 * u, if on { TEXT } else { DIM })
+    if on && !w.browser.marked {
+        let x: f32 = from + w.text.width(text[start..caret], 13.0 * u)
+        w.c.round(x, 19.0 * u, std.f32.max(1.5 * u, 1.0), 18.0 * u, 0.0, BRIGHT)
+    }
 }
 
 /// Shows what's in `dir`, with `name` picked out. False if it can't be read, and then nothing changes.
@@ -128,6 +239,8 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
     let y: f32 = py.to_f32()
     let u: f32 = s.u
     if (y - 28.0 * u).abs() <= 16.0 * u && (x - (s.right - 12.0 * u)).abs() <= 16.0 * u { return .Shut }
+    let (from, to) = w.address_box(s)
+    if (y - 28.0 * u).abs() <= 15.0 * u && x >= from && x < to { return .Address }
     if (y - s.places).abs() <= 13.0 * u {
         let chips: Vec<(f32, f32)> = w.chips(s)
         for i in 0..chips.len() { if x >= chips[i].0 && x < chips[i].1 { return .Place { n: i } } }
@@ -150,7 +263,9 @@ priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, blooda
 
 pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
-    match w.shelf_spot(x, y) {
+    let spot: Spot = w.shelf_spot(x, y)
+    if spot == .Address { if !w.browser.typing { w.type_address(false) } else { w.browser.marked = false } } else { w.browser.typing = false }
+    match spot {
         .Shut => w.stop_browsing(),
         .Place { n } => { let to: str = w.browser.places[n].path.clone(); w.go_to(to, "") },
         .Up => w.go_up(),
@@ -196,6 +311,7 @@ pub fn Window.shelf_wheel(mut w: Window, x: i64, y: i64, up: bool) {
 /// A key while the browser is open. A letter goes to the next name that starts with it.
 pub fn Window.shelf_key(mut w: Window, sym: u32, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
+    if w.browser.typing && w.address_key(sym) { return }
     let count: u64 = w.browser.items.len()
     let s: Shelf = w.shelf()
     let page: u64 = std.num.max(((s.end - s.list) / s.row).to_u64(), 2) - 1
@@ -286,6 +402,7 @@ pub fn Window.draw_browser(mut w: Window) {
     }
 
     let _ = w.text.write(mut w.c, "Open", s.left, 34.0 * u, 18.0 * u, TEXT)
+    w.draw_address(s)
     let x: f32 = s.right - 12.0 * u
     let y: f32 = 28.0 * u
     if w.over == .Shut { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
@@ -349,6 +466,8 @@ pub fn Window.draw_over(mut w: Window) {
         for b in [(0.0f32, 0.0f32, wide, t), (0.0f32, high - t, wide, t), (0.0f32, 0.0f32, t, high), (wide - t, 0.0f32, t, high)] { w.c.round(b.0, b.1, b.2, b.3, 0.0, BLOOD) }
         w.sign("Drop to play", high * 0.5, BLOOD)
     }
+    // In the middle of the picture, or of where one would be.
+    if !w.waiting.is_empty() && !w.dragged && !w.browser.on { let text: str = w.waiting.clone(); let l: Layout = w.layout(); w.sign(text, l.graph + l.graph_h * 0.5, TRACK) }
     if !w.notice.is_empty() { let text: str = w.notice.clone(); w.sign(text, high - 74.0 * u, TRACK) }
 }
 

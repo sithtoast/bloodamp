@@ -26,6 +26,8 @@ pub enum Event {
     Drag { on: bool }
     /// Files were dropped on it: `dropped` has them.
     Drop
+    /// Text was pasted: `pasted` has it.
+    Paste
 }
 
 pub const HOME: u32 = 0xff50
@@ -51,6 +53,7 @@ priv const MAX_ANSWER: u64 = 4_194_304
 priv const PART: u32 = 65536
 priv const LONGEST: u64 = 16_777_216
 priv const ATOM: u32 = 4
+priv const KEY_V: u32 = 118
 priv const CARDINAL: u32 = 6
 priv const STRING: u32 = 31
 
@@ -59,6 +62,8 @@ priv const STRING: u32 = 31
 priv struct DragNames {
     aware: u32 = 0, enter: u32 = 0, position: u32 = 0, status: u32 = 0, leave: u32 = 0, drop: u32 = 0,
     finished: u32 = 0, selection: u32 = 0, copy: u32 = 0, kinds: u32 = 0, uris: u32 = 0, place: u32 = 0, parts: u32 = 0,
+    /// What was copied last, by anyone, and where it's to be put.
+    copied: u32 = 0, paste: u32 = 0,
 }
 
 /// A drag that's over the window, or has just ended there.
@@ -83,6 +88,9 @@ pub linear struct Display {
     priv names: DragNames = DragNames {},
     priv drag: Drag = Drag {},
     priv files: Vec<u8> = [],
+    /// What was pasted last, and the number of the request for it, while that's unanswered.
+    priv text: str = "",
+    priv text_asked: u64 = 0,
     priv fd: Option<std.os.Fd> = .None,
     priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv tx: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -244,6 +252,7 @@ priv fn Display.act(mut d: Display, p: [u8]) {
                 let sym: u32 = d.keys[at + shift]
                 // Ctrl and Alt make it somebody else's key.
                 if (p[28] & 12) == 0 { d.events.push(.Key { sym: if sym == 0 { d.keys[at] } else { sym } }) }
+                else if (p[28] & 12) == 4 && d.keys[at] == KEY_V { d.ask_copied(std.bytes.load_u32_le(p, 4)) }
             }
         },
         4 => d.events.push(.Press { button: p[1].to_u32(), x, y }),
@@ -264,7 +273,15 @@ priv fn Display.act(mut d: Display, p: [u8]) {
             if name == d.state { d.ask_state() }
             else if d.drag.parted && name == d.names.place && p[16] == 0 { d.drag.words = 0; d.ask_files() }
         },
-        31 => if d.drag.source != 0 && std.bytes.load_u32_le(p, 12) == d.names.selection {
+        31 => if std.bytes.load_u32_le(p, 12) == d.names.copied {
+            // Nothing, or nothing that's text.
+            if std.bytes.load_u32_le(p, 20) == 0 { d.text = ""; d.events.push(.Paste) } else {
+                let b: std.bytes.Bytes = std.bytes.Bytes.new()
+                for v in [d.window, d.names.paste, 0, 0, PART] { b.push_u32_le(v) }
+                d.ask(20, 1, b)
+                d.text_asked = d.requests
+            }
+        } else if d.drag.source != 0 && std.bytes.load_u32_le(p, 12) == d.names.selection {
             if std.bytes.load_u32_le(p, 20) == 0 { d.end_drop(false) } else { d.drag.words = 0; d.ask_files() }
         },
         33 => if std.bytes.load_u32_le(p, 8) == d.protocols { if std.bytes.load_u32_le(p, 12) == d.delete { d.events.push(.Close) } } else { d.act_drag(p) },
@@ -308,6 +325,14 @@ priv fn Display.heed(mut d: Display, p: [u8]) {
         d.state_asked = 0
         if p[0] == 1 { d.events.push(.Full { on: lists(p, d.full) }) }
     }
+    else if d.text_asked > 0 && number == d.text_asked & 65535 {
+        // A long text comes in parts, and can't be an address.
+        let good: bool = p[0] == 1 && p[1] == 8 && std.bytes.load_u32_le(p, 8) != d.names.parts
+        let len: u64 = if good { std.num.min(std.bytes.load_u32_le(p, 16).to_u64(), p.len() - 32) } else { 0 }
+        d.text_asked = 0
+        d.text = std.text.from_utf8_slice(p[32..32 + len]) ?? ""
+        d.events.push(.Paste)
+    }
     else if d.drag.kinds_asked > 0 && number == d.drag.kinds_asked & 65535 {
         d.drag.kinds_asked = 0
         if p[0] == 1 && lists(p, d.names.uris) { d.drag.fits = true }
@@ -348,6 +373,16 @@ priv fn Display.ask_files(mut d: Display) {
     d.ask(20, 1, b)
     d.drag.files_asked = d.requests
 }
+
+/// Asks for the text that was copied last, whoever has it.
+priv fn Display.ask_copied(mut d: Display, time: u32) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.window, d.names.copied, d.utf8, d.names.paste, time] { b.push_u32_le(v) }
+    d.ask(24, 0, b)
+}
+
+/// The text that was pasted last.
+pub fn Display.pasted(mut d: Display) -> str { std.mem.replace(mut d.text, "") }
 
 /// Says whether what's being dragged can be dropped here.
 priv fn Display.tell_drag(mut d: Display) {
@@ -402,14 +437,14 @@ priv fn Display.atom(mut d: Display, name: str) -> u32 needs { std.sys.Net, std.
 priv fn Display.welcome_drags(mut d: Display) needs { std.sys.Net, std.sys.Clock } fails { Error } {
     let before: u64 = d.requests
     // All at once, so there's only one wait.
-    let names: [str; 13] = ["XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished",
-        "XdndSelection", "XdndActionCopy", "XdndTypeList", "text/uri-list", "BLOODAMP_DROP", "INCR"]
+    let names: [str; 15] = ["XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished",
+        "XdndSelection", "XdndActionCopy", "XdndTypeList", "text/uri-list", "BLOODAMP_DROP", "INCR", "CLIPBOARD", "BLOODAMP_PASTE"]
     for n in names { d.ask_atom(n) }
     let a: Vec<u32> = []
     for i in 0..names.len() { a.push(std.bytes.load_u32_le(d.answer_to(before + 1 + i)?, 8)) }
     d.names = DragNames {
         aware: a[0], enter: a[1], position: a[2], status: a[3], leave: a[4], drop: a[5], finished: a[6],
-        selection: a[7], copy: a[8], kinds: a[9], uris: a[10], place: a[11], parts: a[12],
+        selection: a[7], copy: a[8], kinds: a[9], uris: a[10], place: a[11], parts: a[12], copied: a[13], paste: a[14],
     }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_u32_le(5)

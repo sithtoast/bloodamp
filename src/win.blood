@@ -168,6 +168,21 @@ pub shareable extern service Api {
     fn end_drop(drop: u64) = "DragFinish";
 
     @target(os: "windows")
+    fn open_copied(window: u64) -> i32 = "OpenClipboard";
+    @target(os: "windows")
+    fn copied(kind: u32) -> u64 = "GetClipboardData";
+    @target(os: "windows")
+    fn close_copied() -> i32 = "CloseClipboard";
+    @target(os: "windows")
+    fn hold(memory: u64) -> u64 = "GlobalLock";
+    @target(os: "windows")
+    fn let_go(memory: u64) -> i32 = "GlobalUnlock";
+    @target(os: "windows")
+    fn size_of(memory: u64) -> u64 = "GlobalSize";
+    @target(os: "windows")
+    fn copy_text(@ptr mut to: [u16], from: u64, size: u64) = "RtlMoveMemory";
+
+    @target(os: "windows")
     fn finer_time(ms: u32) -> u32 = "timeBeginPeriod";
     @target(os: "windows")
     fn wave_open(mut wave: u64, device: u32, f: Format, event: u64, data: u64, flags: u32) -> u32 = "waveOutOpen";

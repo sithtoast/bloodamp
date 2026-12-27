@@ -125,11 +125,13 @@ priv fn windows_home() -> str needs { std.sys.Fs } {
     ""
 }
 
-/// The paths in a list of addresses, which is how programs hand over files. Only those on this machine.
+/// The paths in a list of addresses, which is how programs hand over files. Those on the web stay as they are, and those on
+/// other machines are left out.
 pub fn from_uris(text: str) -> Vec<str> {
     let out: Vec<str> = []
     for l in text.lines() {
         let line: str = l.trim()
+        if bloodamp.far.is_far(line) { out.push(line); continue }
         if !line.starts_with("file:/") { continue }
         let rest: str = line[5..].clone()
         // After two slashes comes the machine's name, which is mostly left out.
@@ -154,7 +156,7 @@ pub fn search(paths: [str]) -> Search needs { std.sys.Fs } {
     let s: Search = Search {}
     for i in 0..paths.len() {
         let path: str = paths[paths.len() - 1 - i].clone()
-        s.left.push(Step { path, depth: 0, folder: is_dir(path) })
+        s.left.push(Step { path, depth: 0, folder: !bloodamp.far.is_far(path) && is_dir(path) })
     }
     s
 }

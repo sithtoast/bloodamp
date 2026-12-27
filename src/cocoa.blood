@@ -19,6 +19,7 @@ priv const DRAG: u64 = 9
 pub const DROP: u64 = 10
 priv const WHEEL: u64 = 11
 priv const SCREEN: u64 = 12
+pub const PASTE: u64 = 13
 
 /// Titled, with the three buttons, and resizable. And the mark of one that has a screen of its own.
 priv const STYLE: u64 = 15
@@ -45,6 +46,7 @@ pub struct Display {
     priv hidden: bool = false,
     priv wheel: f64 = 0.0,
     priv files: Vec<str> = [],
+    priv text: str = "",
     /// The pictures, what each lacks of what the window shows, and the one that's being changed.
     priv surfaces: Vec<u64> = [],
     priv lacks: Vec<Part> = [],
@@ -99,6 +101,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingEntered:"), bloodamp.mac.Api.on_drag().raw(), c"Q@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingExited:"), bloodamp.mac.Api.on_drag_over().raw(), c"v@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"performDragOperation:"), bloodamp.mac.Api.on_drop().raw(), c"B@:@")
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"paste:"), bloodamp.mac.Api.on_paste().raw(), c"v@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"application:openURLs:"), bloodamp.mac.Api.on_open().raw(), c"v@:@@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstResponder"), bloodamp.mac.Api.on_yes().raw(), c"B@:")
     // A click counts even if another program was in front, as it does on the other systems.
@@ -161,10 +164,14 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     let area: u64 = bloodamp.mac.Api.new_area(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSTrackingArea"), alloc),
         bloodamp.mac.Api.sel(c"initWithRect:options:owner:userInfo:"), bloodamp.mac.Rect {}, 0x243, view, 0)
     let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"addTrackingArea:"), area)
-    let kind: u64 = bloodamp.mac.text("public.file-url")
-    let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"registerForDraggedTypes:"),
-        bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSArray"), bloodamp.mac.Api.sel(c"arrayWithObject:"), kind))
-    bloodamp.mac.Api.drop(kind)
+    // Files, and links from a browser.
+    let kinds: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSArray"), bloodamp.mac.Api.sel(c"array"))
+    for name in ["public.file-url", "public.url"] {
+        let kind: u64 = bloodamp.mac.text(name)
+        kinds = bloodamp.mac.Api.tell(kinds, bloodamp.mac.Api.sel(c"arrayByAddingObject:"), kind)
+        bloodamp.mac.Api.drop(kind)
+    }
+    let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"registerForDraggedTypes:"), kinds)
 
     let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setContentView:"), view)
     let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setDelegate:"), view)
@@ -241,13 +248,17 @@ priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     entry(main, "Hide Bloodamp", c"hide:", "h")
     // Not `terminate:`, which would end the program before it can say how it went.
     entry(main, "Quit Bloodamp", c"bloodampQuit:", "q")
+    let edit: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     let window: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
-    let name: u64 = bloodamp.mac.text("Window")
-    let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setTitle:"), name)
-    bloodamp.mac.Api.drop(name)
+    for (m, title) in [(edit, "Edit"), (window, "Window")] {
+        let name: u64 = bloodamp.mac.text(title)
+        let _ = bloodamp.mac.Api.tell(m, bloodamp.mac.Api.sel(c"setTitle:"), name)
+        bloodamp.mac.Api.drop(name)
+    }
+    entry(edit, "Paste", c"paste:", "v")
     entry(window, "Minimize", c"performMiniaturize:", "m")
     entry(window, "Close", c"performClose:", "w")
-    for m in [main, window] {
+    for m in [main, edit, window] {
         let item: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenuItem"), new)
         let _ = bloodamp.mac.Api.tell(item, bloodamp.mac.Api.sel(c"setSubmenu:"), m)
         let _ = bloodamp.mac.Api.tell(bar, add, item)
@@ -534,6 +545,19 @@ pub fn on_drop(view: u64, what: u64, drag: u64) -> u64 {
     1
 }
 
+/// Paste was chosen in the menu, or its key pressed. The player gets the text, if there's any, and has to drop that.
+@target(os: "macos")
+@c_fn("bloodamp_mac_paste")
+pub fn on_paste(view: u64, what: u64, from: u64) {
+    provide { bloodamp.mac.Api } {
+        let board: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSPasteboard"), bloodamp.mac.Api.sel(c"generalPasteboard"))
+        let kind: u64 = bloodamp.mac.text("public.utf8-plain-text")
+        let text: u64 = bloodamp.mac.Api.tell(board, bloodamp.mac.Api.sel(c"stringForType:"), kind)
+        bloodamp.mac.Api.drop(kind)
+        say(view, [PASTE, if text == 0 { 0 } else { bloodamp.mac.Api.ask(text, bloodamp.mac.Api.sel(c"retain")) }, 0, 0])
+    }
+}
+
 /// Files were opened with the app: in the Finder, or by dropping them on its icon. The player gets them as if they
 /// had been dropped on the window. When they start the app, this comes before there's a player, and waits for it.
 @target(os: "macos")
@@ -630,6 +654,11 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
                 for e in out { if e is .Drop { told = true } }
                 if !told { out.push(.Drop) }
             },
+            PASTE => {
+                d.text = bloodamp.mac.read(a)
+                if a != 0 { bloodamp.mac.Api.drop(a) }
+                out.push(.Paste)
+            },
             WHEEL => {
                 d.wheel += std.f64.from_bits(c)
                 while d.wheel.abs() >= 1.0 {
@@ -651,7 +680,11 @@ priv fn Display.take_files(mut d: Display, list: u64) needs { bloodamp.mac.Api }
     let pool: u64 = bloodamp.mac.Api.pool()
     for i in 0..bloodamp.mac.Api.ask(list, bloodamp.mac.Api.sel(c"count")) {
         let url: u64 = bloodamp.mac.Api.tell(list, bloodamp.mac.Api.sel(c"objectAtIndex:"), i)
-        if (bloodamp.mac.Api.ask(url, bloodamp.mac.Api.sel(c"isFileURL")) & 255) == 0 { continue }
+        if (bloodamp.mac.Api.ask(url, bloodamp.mac.Api.sel(c"isFileURL")) & 255) == 0 {
+            let there: str = bloodamp.mac.read(bloodamp.mac.Api.ask(url, bloodamp.mac.Api.sel(c"absoluteString")))
+            if bloodamp.far.is_far(there) { d.files.push(there) }
+            continue
+        }
         let path: str = bloodamp.mac.read(bloodamp.mac.Api.ask(url, bloodamp.mac.Api.sel(c"path")))
         if !path.is_empty() { d.files.push(path) }
     }
@@ -660,6 +693,9 @@ priv fn Display.take_files(mut d: Display, list: u64) needs { bloodamp.mac.Api }
 }
 
 pub fn Display.dropped(mut d: Display) -> Vec<str> { std.mem.replace(mut d.files, []) }
+
+/// The text that was pasted last.
+pub fn Display.pasted(mut d: Display) -> str { std.mem.replace(mut d.text, "") }
 
 pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.mac.Api } {
     // Moving the mouse shows it without being asked, so hiding is always worth saying.

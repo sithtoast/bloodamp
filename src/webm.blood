@@ -470,6 +470,9 @@ pub fn Reader.place(r: Reader) -> Place { Place { at: r.at, end: r.end, time: r.
 pub fn Place.at(p: Place) -> u64 { p.at }
 pub fn Reader.go_back(mut r: Reader, p: Place) { r.jump(p.at); r.end = p.end; r.time = p.time; r.laces = p.laces.clone(); r.stamp = p.stamp }
 
+/// The part of the file, by its place and length, that `next` will probably read.
+pub fn Reader.needs(r: Reader) -> (u64, u64) { (r.at, std.num.min(PIECE * 4, r.size - std.num.min(r.at, r.size))) }
+
 /// To be called once the asides are taken.
 pub fn Reader.forget(mut r: Reader) { r.kept = .None }
 

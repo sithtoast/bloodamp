@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- Plays music and films from the web, by the address of the file: on the command line, typed at the top of the file browser (`u`), pasted into the window, or dropped on it as a link on Linux and macOS. Servers need TLS 1.3 for `https`. The [README](https://github.com/sithtoast/bloodamp#from-the-web) says what else it takes.
+
 ## 0.1.1 - 2026-12-26
 
 The first download for macOS, and films that need less of the processor.

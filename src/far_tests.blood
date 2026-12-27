@@ -1,0 +1,77 @@
+namespace bloodamp.far
+
+/// Bytes that can be told apart, as they'd be from `at` on.
+priv fn some(at: u64, n: u64) -> Vec<u8> { let v: Vec<u8> = []; for i in at..at + n { v.push((i % 251).to_u8()) }; v }
+
+test "addresses on the web are told from paths" {
+    for a in ["http://a/b", "HTTPS://a.b/c.mp3"] { assert is_far(a) }
+    for a in ["", "http://", "/http://a", "https", "ftp://a/b", "C:\\a", "file:///a"] { assert !is_far(a) }
+    assert address("  https://a.b/c d.mp3 \n") == .Some("https://a.b/c%20d.mp3")
+    assert address("\r\n\r\nhttp://a/b\r\nhttp://c/d") == .Some("http://a/b")
+    assert address("example.com/song.mp3") == .Some("https://example.com/song.mp3")
+    for a in ["", "song.mp3", "/a.b/c", "./a.b/c", "../a", "ftp://a.b/c", "C:\\a.b/c", "a word", "a/b.c"] { assert address(a).is_none() }
+}
+
+test "what comes from the web is put together in any order" {
+    let f: Far = far(1, "http://a/b")
+    assert f.missing(0) == 0 && f.missing(700_000) == 700_000 - 700_000 % PART
+    // Over the border of two parts.
+    f.put(PART, some(PART, 1000))
+    f.put(0, some(0, PART))
+    assert f.missing(0) == PART + 1000
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert f.take(PART - 10, 100, mut out) == 100
+    let want: Vec<u8> = some(PART - 10, 100)
+    for i in 0..100u64 { assert out.byte(i) == want[i] }
+    // Twice is as good as once, and what would leave a gap isn't kept.
+    f.put(0, some(0, PART))
+    f.put(PART + 2000, some(PART + 2000, 10))
+    assert f.missing(0) == PART + 1000 && f.kept == PART + 1000
+    out.clear()
+    assert f.take(PART + 1000, 10, mut out) == 0 && out.is_empty()
+}
+
+test "what's needed first is fetched first" {
+    let f: Far = far(1, "http://a/b")
+    assert f.wants().is_none()
+    f.mark(0, 100)
+    assert f.wants() == .Some(0)
+    f.put(0, some(0, 5000))
+    assert f.wants() == .Some(5000)
+    // The player is short of something further on, and someone waits for something else.
+    assert f.has(0, 5000) && !f.has(0, 5001) && !f.has(10 * PART, 7)
+    assert f.wants() == .Some(10 * PART)
+    f.waits.push((9, 20 * PART))
+    assert f.wants() == .Some(20 * PART)
+    f.waits.clear()
+    f.put(10 * PART, some(10 * PART, 7))
+    assert f.wants() == .Some(5000) && f.has(10 * PART, 7)
+    // In the middle of a part of which only the start is there.
+    assert !f.has(6000, 1) && f.wants() == .Some(5000)
+    // All there is.
+    f.size = .Some(5000)
+    assert f.wants().is_none() && f.has(4000, 9999) && f.has(5000, 1)
+}
+
+test "a long file is forgotten where it was read longest ago" {
+    let f: Far = far(1, "http://a/b")
+    let part: Vec<u8> = some(0, PART)
+    let most: u64 = MOST / PART
+    for i in 0..most { f.put(i * PART, part) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert f.take(0, 1, mut out) == 1
+    f.put(most * PART, part)
+    assert f.kept == MOST && f.missing(0) == PART && f.missing(PART) == PART && f.missing(2 * PART) == (most + 1) * PART
+}
+
+test "servers' answers are understood" {
+    assert span("bytes 5-9/10") == .Some((5, .Some(10))) && span("bytes 0-/*") == .Some((0, .None))
+    for a in ["", "bytes */10", "bytes 5", "items 1-2/3"] { assert span(a).is_none() }
+    for s in [200u16, 206, 416] { assert refusal(s).is_none() }
+    assert refusal(404) == .Some("there's nothing at that address") && refusal(503) == .Some("its server has a problem (503)")
+}
+
+test "songs on the web have names" {
+    assert bloodamp.player.name("https://a.b/c/My%20Song.mp3?x=1/2#t") == "My Song.mp3"
+    assert bloodamp.player.name("https://a.b/c/") == "c" && bloodamp.player.name("https://a.b") == "a.b"
+}

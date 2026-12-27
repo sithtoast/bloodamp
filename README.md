@@ -20,7 +20,7 @@ A file is recognized by what's in it, whatever its name. Folders are searched fo
 
 ```sh
 tools/build
-./bloodamp FILE or FOLDER...
+./bloodamp FILE, FOLDER or WEB ADDRESS...
 ```
 
 | Key | Does |
@@ -36,6 +36,8 @@ tools/build
 
 The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
 
+At the top of the browser is a box for a web address, which `u` goes to directly. A copied address can be pasted anywhere in the window with Ctrl+V, or Command+V on a Mac, and it plays. On Linux and macOS a link can also be dropped on the window.
+
 Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer, and the macOS one from Finder.
 
 A video fills the window, which takes on its size. The controls show while the mouse moves. In the terminal, only its sound is played.
@@ -50,6 +52,14 @@ A video fills the window, which takes on its size. The controls show while the m
 There are buttons for these at the top right. The one with two lines of text shows all the audio tracks and subtitles to pick from, and is only there if a film has a choice.
 
 An `.srt` file belongs to a film if it's in the same folder and has the same name, perhaps with a language after it: `Film.srt` or `Film.en.srt` for `Film.mkv`. Others can be dropped on the film. Subtitles start switched on if they're in a file with exactly the film's name, if the film says they translate its foreign parts, or if it says to show them and they're in another language than the sound. After that, what you choose goes for the next films too, until you quit.
+
+## From the web
+
+An address has to be that of the file itself, starting with `https://` or `http://`. The page around it won't do. A film starts as soon as its beginning is there, and can be moved about in if its server allows that. Music is fetched whole first. If the connection breaks, Bloodamp tries again for a while and then pauses, and Space has another go. Nothing is written to disk.
+
+Fetching is done by Blood's own packages, so that's all Blood too. They're young, and their encryption hasn't been checked by outside experts: don't rely on it for anything secret. They only know TLS 1.3 and IPv4, so some older servers can't be reached.
+
+## Other options
 
 `--volume` and `--start` set where it begins, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
 
@@ -84,6 +94,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 ## What it doesn't do yet
 
+- From the web: pages such as YouTube's, streams in pieces (HLS and DASH), radio stations, addresses that need a password, and subtitles
 - ALAC and other formats, saved playlists, or an equalizer
 - The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac).
 - Bare files of the sound that films have (.ac3, .eac3, .dts, .thd)
@@ -120,6 +131,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
+- `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles.
 - H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.
 - `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.

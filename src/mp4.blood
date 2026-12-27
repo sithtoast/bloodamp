@@ -599,6 +599,28 @@ pub fn Reader.gather(mut r: Reader, to: i64) needs { std.sys.Fs } {
     }
 }
 
+/// The parts of the file, by their place and length, that `next` and then `gather` up to `ahead` later will read.
+pub fn Reader.needs(r: Reader, number: u64, ahead: i64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let .Some(i) = r.list(number) else { return out }
+    let k: u64 = r.lists[i].next
+    let to: i64 = 0x7fff_ffff_ffff_ffff
+    if k < r.lists[i].packets.len() {
+        let p: Packet = r.lists[i].packets[k]
+        to = when(r.lists[i], p.time + p.shift.to_i64()) + ahead
+        if !(p.at >= r.from && p.at + p.size.to_u64() <= r.from + r.data.len()) { out.push((p.at, p.size.to_u64())) }
+    }
+    for number in r.also {
+        let .Some(i) = r.list(number) else { continue }
+        for k in r.lists[i].next..r.lists[i].packets.len() {
+            let p: Packet = r.lists[i].packets[k]
+            if when(r.lists[i], p.time + p.shift.to_i64()) > to { break }
+            if p.size > 2 && p.size.to_u64() <= bloodamp.webm.TEXT { out.push((p.at, p.size.to_u64())) }
+        }
+    }
+    out
+}
+
 /// A few bytes from elsewhere in the file, which leave what's in memory alone.
 priv fn Reader.some(r: Reader, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } {
     let d: std.bytes.Bytes = std.bytes.Bytes.new()
