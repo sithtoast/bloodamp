@@ -268,7 +268,13 @@ pub fn Display.pasted(mut d: Display) -> str { std.mem.replace(mut d.text, "") }
 /// The text that was copied last, whoever did. No more of it than an address could have.
 priv fn copied() -> str needs { bloodamp.win.Api } {
     if !(std.os.target() is .Windows) { return "" }
-    if bloodamp.win.Api.open_copied(0) == 0 { return "" }
+    // Only one program can have it open at a time, and most only for a moment.
+    let tries: u64 = 1
+    while bloodamp.win.Api.open_copied(0) == 0 {
+        if tries == 12 { return "" }
+        tries += 1
+        let _ = bloodamp.win.Api.wait(0, [], 10, 0, 0)
+    }
     let text: Vec<u16> = []
     let memory: u64 = bloodamp.win.Api.copied(13)
     let from: u64 = if memory == 0 { 0 } else { bloodamp.win.Api.hold(memory) }
