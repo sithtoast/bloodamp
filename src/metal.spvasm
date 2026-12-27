@@ -1,0 +1,442 @@
+; The shaders in metal.blood for Vulkan. SPIRV there has them as numbers, which `spirv-as --target-env vulkan1.1` of SPIRV-Tools
+; makes from this. They do exactly what Metal's do, which are in metal.blood too.
+;
+; The canvas is in set 0, a film's three planes are in sets 1 to 3, and where its dots come from is binding 1 of set 7. All are
+; read by whole dots, so there are no samplers. The 11 facts are the push constants.
+;
+; Metal halves a plane with templates that call each other. Here, `halved` goes through all the dots that one of them comes from,
+; and takes the rounded middle of each four as soon as it has them, and so on for each four of those.
+OpCapability Shader
+OpCapability ImageQuery
+%std = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %all_of_it "all_of_it" %index %corner
+OpEntryPoint Fragment %dot_of_it "dot_of_it" %where %color
+OpExecutionMode %dot_of_it OriginUpperLeft
+OpDecorate %index BuiltIn VertexIndex
+OpDecorate %corner BuiltIn Position
+OpDecorate %where BuiltIn FragCoord
+OpDecorate %color Location 0
+OpDecorate %canvas DescriptorSet 0
+OpDecorate %canvas Binding 0
+OpDecorate %y DescriptorSet 1
+OpDecorate %y Binding 0
+OpDecorate %u DescriptorSet 2
+OpDecorate %u Binding 0
+OpDecorate %v DescriptorSet 3
+OpDecorate %v Binding 0
+OpDecorate %places DescriptorSet 7
+OpDecorate %places Binding 1
+OpDecorate %eleven ArrayStride 4
+OpDecorate %Facts Block
+OpMemberDecorate %Facts 0 Offset 0
+
+%void = OpTypeVoid
+%bool = OpTypeBool
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%bool2 = OpTypeVector %bool 2
+%int2 = OpTypeVector %int 2
+%int3 = OpTypeVector %int 3
+%int4 = OpTypeVector %int 4
+%float2 = OpTypeVector %float 2
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%Sheet = OpTypeImage %float 2D 0 0 0 1 Unknown
+%n11 = OpConstant %uint 11
+%n4 = OpConstant %uint 4
+%eleven = OpTypeArray %float %n11
+%four = OpTypeArray %int %n4
+%Facts = OpTypeStruct %eleven
+%a_sheet = OpTypePointer UniformConstant %Sheet
+%all_facts = OpTypePointer PushConstant %Facts
+%a_fact = OpTypePointer PushConstant %float
+%int_in = OpTypePointer Input %int
+%float4_in = OpTypePointer Input %float4
+%float4_out = OpTypePointer Output %float4
+%my_int = OpTypePointer Function %int
+%my_int2 = OpTypePointer Function %int2
+%my_four = OpTypePointer Function %four
+%main = OpTypeFunction %void
+%of_dot = OpTypeFunction %int %a_sheet %int2
+%of_halved = OpTypeFunction %int %a_sheet %int2 %int
+%of_place = OpTypeFunction %int %int %int
+%of_fact = OpTypeFunction %int %int
+
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%i3 = OpConstant %int 3
+%i4 = OpConstant %int 4
+%i5 = OpConstant %int 5
+%i6 = OpConstant %int 6
+%i7 = OpConstant %int 7
+%i8 = OpConstant %int 8
+%i9 = OpConstant %int 9
+%i10 = OpConstant %int 10
+%i16 = OpConstant %int 16
+%i128 = OpConstant %int 128
+%i255 = OpConstant %int 255
+%i256 = OpConstant %int 256
+%f0 = OpConstant %float 0
+%f1 = OpConstant %float 1
+%f3 = OpConstant %float 3
+%fn1 = OpConstant %float -1
+%f255 = OpConstant %float 255
+%half = OpConstant %float 0.5
+%zeros = OpConstantComposite %int2 %i0 %i0
+%ones = OpConstantComposite %int2 %i1 %i1
+%eights = OpConstantComposite %int2 %i8 %i8
+%lows = OpConstantComposite %int2 %i255 %i255
+%zeros3 = OpConstantComposite %int3 %i0 %i0 %i0
+%eights3 = OpConstantComposite %int3 %i8 %i8 %i8
+%most3 = OpConstantComposite %int3 %i255 %i255 %i255
+%f255s = OpConstantComposite %float3 %f255 %f255 %f255
+%f255s4 = OpConstantComposite %float4 %f255 %f255 %f255 %f255
+%halves4 = OpConstantComposite %float4 %half %half %half %half
+%black = OpConstantComposite %float4 %f0 %f0 %f0 %f1
+%no_sums = OpConstantNull %four
+
+%index = OpVariable %int_in Input
+%corner = OpVariable %float4_out Output
+%where = OpVariable %float4_in Input
+%color = OpVariable %float4_out Output
+%canvas = OpVariable %a_sheet UniformConstant
+%y = OpVariable %a_sheet UniformConstant
+%u = OpVariable %a_sheet UniformConstant
+%v = OpVariable %a_sheet UniformConstant
+%places = OpVariable %a_sheet UniformConstant
+%facts = OpVariable %all_facts PushConstant
+
+; One triangle that covers everything.
+%all_of_it = OpFunction %void None %main
+%v_0 = OpLabel
+%v_i = OpLoad %int %index
+%v_is1 = OpIEqual %bool %v_i %i1
+%v_is2 = OpIEqual %bool %v_i %i2
+%v_x = OpSelect %float %v_is1 %f3 %fn1
+%v_y = OpSelect %float %v_is2 %f3 %fn1
+%v_at = OpCompositeConstruct %float4 %v_x %v_y %f0 %f1
+OpStore %corner %v_at
+OpReturn
+OpFunctionEnd
+
+; Number i of the facts, as a whole number.
+%fact = OpFunction %int None %of_fact
+%f_i = OpFunctionParameter %int
+%f_0 = OpLabel
+%f_at = OpAccessChain %a_fact %facts %i0 %f_i
+%f_f = OpLoad %float %f_at
+%f_n = OpConvertFToS %int %f_f
+OpReturnValue %f_n
+OpFunctionEnd
+
+; The dot at p of a plane, 0 to 255.
+%dot = OpFunction %int None %of_dot
+%d_t = OpFunctionParameter %a_sheet
+%d_p = OpFunctionParameter %int2
+%d_0 = OpLabel
+%d_s = OpLoad %Sheet %d_t
+%d_4 = OpImageFetch %float4 %d_s %d_p Lod %i0
+%d_r = OpCompositeExtract %float %d_4 0
+%d_m = OpFMul %float %d_r %f255
+%d_a = OpFAdd %float %d_m %half
+%d_n = OpConvertFToS %int %d_a
+OpReturnValue %d_n
+OpFunctionEnd
+
+; The dot at p of a plane that has been halved n times. Each time, a dot is the rounded middle of two by two of the ones before,
+; and past the last row or column there's that one again.
+;
+; It comes from 4 to the nth dots. The bits of m, two for each time, say which of the two by two to go to, the last time first.
+%halved = OpFunction %int None %of_halved
+%h_t = OpFunctionParameter %a_sheet
+%h_p = OpFunctionParameter %int2
+%h_n = OpFunctionParameter %int
+%h_0 = OpLabel
+%h_sums = OpVariable %my_four Function %no_sums
+%h_m = OpVariable %my_int Function %i0
+%h_k = OpVariable %my_int Function
+%h_q = OpVariable %my_int2 Function
+%h_got = OpVariable %my_int Function
+%h_j = OpVariable %my_int Function
+%h_plain = OpIEqual %bool %h_n %i0
+OpSelectionMerge %h_1 None
+OpBranchConditional %h_plain %h_whole %h_1
+%h_whole = OpLabel
+%h_same = OpFunctionCall %int %dot %h_t %h_p
+OpReturnValue %h_same
+%h_1 = OpLabel
+%h_sheet = OpLoad %Sheet %h_t
+%h_size = OpImageQuerySizeLod %int2 %h_sheet %i0
+%h_last = OpISub %int2 %h_size %ones
+%h_2n = OpIMul %int %h_n %i2
+%h_many = OpShiftLeftLogical %int %i1 %h_2n
+OpBranch %m_top
+%m_top = OpLabel
+OpLoopMerge %m_end %m_next None
+OpBranch %m_if
+%m_if = OpLabel
+%m_m = OpLoad %int %h_m
+%m_more = OpSLessThan %bool %m_m %h_many
+OpBranchConditional %m_more %m_do %m_end
+%m_do = OpLabel
+OpStore %h_q %h_p
+OpStore %h_k %h_n
+OpBranch %k_top
+
+; From the halved plane back to the whole one. The last row and column of one that was halved k times is the whole one's,
+; shifted down by k.
+%k_top = OpLabel
+OpLoopMerge %k_end %k_next None
+OpBranch %k_if
+%k_if = OpLabel
+%k_now = OpLoad %int %h_k
+%k_more = OpSGreaterThan %bool %k_now %i0
+OpBranchConditional %k_more %k_do %k_end
+%k_do = OpLabel
+%k_k = OpISub %int %k_now %i1
+%k_2k = OpIMul %int %k_k %i2
+%k_bits = OpShiftRightArithmetic %int %m_m %k_2k
+%k_right = OpBitwiseAnd %int %k_bits %i1
+%k_bits2 = OpShiftRightArithmetic %int %k_bits %i1
+%k_down = OpBitwiseAnd %int %k_bits2 %i1
+%k_step = OpCompositeConstruct %int2 %k_right %k_down
+%k_q = OpLoad %int2 %h_q
+%k_twice = OpIAdd %int2 %k_q %k_q
+%k_to = OpIAdd %int2 %k_twice %k_step
+%k_ks = OpCompositeConstruct %int2 %k_k %k_k
+%k_last = OpShiftRightArithmetic %int2 %h_last %k_ks
+%k_in = OpExtInst %int2 %std SMin %k_to %k_last
+OpStore %h_q %k_in
+OpStore %h_k %k_k
+OpBranch %k_next
+%k_next = OpLabel
+OpBranch %k_top
+%k_end = OpLabel
+%m_q = OpLoad %int2 %h_q
+%m_dot = OpFunctionCall %int %dot %h_t %m_q
+OpStore %h_got %m_dot
+OpStore %h_j %i0
+OpBranch %j_top
+
+; The last of four makes them one, which can be the last of four too.
+%j_top = OpLabel
+OpLoopMerge %j_end %j_next None
+OpBranch %j_if
+%j_if = OpLabel
+%j_j = OpLoad %int %h_j
+%j_got = OpLoad %int %h_got
+%j_under = OpSLessThan %bool %j_j %h_n
+%j_2j = OpIMul %int %j_j %i2
+%j_bits = OpShiftRightArithmetic %int %m_m %j_2j
+%j_which = OpBitwiseAnd %int %j_bits %i3
+%j_fourth = OpIEqual %bool %j_which %i3
+%j_more = OpLogicalAnd %bool %j_under %j_fourth
+OpBranchConditional %j_more %j_do %j_end
+%j_do = OpLabel
+%j_at = OpAccessChain %my_int %h_sums %j_j
+%j_sum = OpLoad %int %j_at
+%j_all = OpIAdd %int %j_sum %j_got
+%j_2more = OpIAdd %int %j_all %i2
+%j_one = OpShiftRightArithmetic %int %j_2more %i2
+OpStore %h_got %j_one
+OpStore %j_at %i0
+%j_up = OpIAdd %int %j_j %i1
+OpStore %h_j %j_up
+OpBranch %j_next
+%j_next = OpLabel
+OpBranch %j_top
+%j_end = OpLabel
+OpSelectionMerge %m_kept None
+OpBranchConditional %j_under %m_keep %m_kept
+%m_keep = OpLabel
+%m_at = OpAccessChain %my_int %h_sums %j_j
+%m_sum = OpLoad %int %m_at
+%m_new = OpIAdd %int %m_sum %j_got
+OpStore %m_at %m_new
+OpBranch %m_kept
+%m_kept = OpLabel
+OpBranch %m_next
+%m_next = OpLabel
+%m_up = OpIAdd %int %m_m %i1
+OpStore %h_m %m_up
+OpBranch %m_top
+%m_end = OpLabel
+%h_all = OpLoad %int %h_got
+OpReturnValue %h_all
+OpFunctionEnd
+
+; The dot at a place in 256ths, of a plane that has been halved n times: first between two rows, then along them. A part of 0
+; leaves the first of two as it is.
+%pick = OpFunction %int None %of_halved
+%p_t = OpFunctionParameter %a_sheet
+%p_at = OpFunctionParameter %int2
+%p_n = OpFunctionParameter %int
+%p_0 = OpLabel
+%p_sheet = OpLoad %Sheet %p_t
+%p_size = OpImageQuerySizeLod %int2 %p_sheet %i0
+%p_wlast = OpISub %int2 %p_size %ones
+%p_ns = OpCompositeConstruct %int2 %p_n %p_n
+%p_last = OpShiftRightArithmetic %int2 %p_wlast %p_ns
+%p_a = OpShiftRightArithmetic %int2 %p_at %eights
+%p_f = OpBitwiseAnd %int2 %p_at %lows
+%p_a1 = OpIAdd %int2 %p_a %ones
+%p_b = OpExtInst %int2 %std SMin %p_a1 %p_last
+%p_ba = OpVectorShuffle %int2 %p_b %p_a 0 3
+%p_ab = OpVectorShuffle %int2 %p_a %p_b 0 3
+%p_l0 = OpFunctionCall %int %halved %p_t %p_a %p_n
+%p_r0 = OpFunctionCall %int %halved %p_t %p_ba %p_n
+%p_l1 = OpFunctionCall %int %halved %p_t %p_ab %p_n
+%p_r1 = OpFunctionCall %int %halved %p_t %p_b %p_n
+%p_fx = OpCompositeExtract %int %p_f 0
+%p_fy = OpCompositeExtract %int %p_f 1
+%p_gy = OpISub %int %i256 %p_fy
+%p_l2 = OpIMul %int %p_l0 %p_gy
+%p_l3 = OpIMul %int %p_l1 %p_fy
+%p_l4 = OpIAdd %int %p_l2 %p_l3
+%p_l5 = OpIAdd %int %p_l4 %i128
+%p_l = OpShiftRightArithmetic %int %p_l5 %i8
+%p_r2 = OpIMul %int %p_r0 %p_gy
+%p_r3 = OpIMul %int %p_r1 %p_fy
+%p_r4 = OpIAdd %int %p_r2 %p_r3
+%p_r5 = OpIAdd %int %p_r4 %i128
+%p_r = OpShiftRightArithmetic %int %p_r5 %i8
+%p_d = OpISub %int %p_r %p_l
+%p_d1 = OpIMul %int %p_d %p_fx
+%p_d2 = OpIAdd %int %p_d1 %i128
+%p_d3 = OpShiftRightArithmetic %int %p_d2 %i8
+%p_got = OpIAdd %int %p_l %p_d3
+OpReturnValue %p_got
+OpFunctionEnd
+
+; Number i in a row of the places: 24 bits, as red, green and blue.
+%place = OpFunction %int None %of_place
+%l_i = OpFunctionParameter %int
+%l_row = OpFunctionParameter %int
+%l_0 = OpLabel
+%l_s = OpLoad %Sheet %places
+%l_p = OpCompositeConstruct %int2 %l_i %l_row
+%l_4 = OpImageFetch %float4 %l_s %l_p Lod %i0
+%l_m = OpFMul %float4 %l_4 %f255s4
+%l_a = OpFAdd %float4 %l_m %halves4
+%l_n = OpConvertFToS %int4 %l_a
+%l_r = OpCompositeExtract %int %l_n 0
+%l_g = OpCompositeExtract %int %l_n 1
+%l_b = OpCompositeExtract %int %l_n 2
+%l_r16 = OpShiftLeftLogical %int %l_r %i16
+%l_g8 = OpShiftLeftLogical %int %l_g %i8
+%l_rg = OpBitwiseOr %int %l_r16 %l_g8
+%l_all = OpBitwiseOr %int %l_rg %l_b
+OpReturnValue %l_all
+OpFunctionEnd
+
+%dot_of_it = OpFunction %void None %main
+%c_0 = OpLabel
+%c_where = OpLoad %float4 %where
+%c_xy = OpVectorShuffle %float2 %c_where %c_where 0 1
+%c_p = OpConvertFToS %int2 %c_xy
+%c_sheet = OpLoad %Sheet %canvas
+%c_size = OpImageQuerySizeLod %int2 %c_sheet %i0
+%c_past2 = OpSGreaterThanEqual %bool2 %c_p %c_size
+%c_past = OpAny %bool %c_past2
+OpSelectionMerge %c_1 None
+OpBranchConditional %c_past %c_off %c_1
+
+; The window can be larger than the canvas for a moment.
+%c_off = OpLabel
+OpStore %color %black
+OpReturn
+%c_1 = OpLabel
+%c_4 = OpImageFetch %float4 %c_sheet %c_p Lod %i0
+%c_m = OpFMul %float4 %c_4 %f255s4
+%c_a = OpFAdd %float4 %c_m %halves4
+%c_n = OpConvertFToS %int4 %c_a
+%c_rgb = OpVectorShuffle %int3 %c_n %c_n 0 1 2
+%c_alpha = OpCompositeExtract %int %c_n 3
+%f_x = OpFunctionCall %int %fact %i0
+%f_y = OpFunctionCall %int %fact %i1
+%f_w = OpFunctionCall %int %fact %i2
+%f_h = OpFunctionCall %int %fact %i3
+%c_from = OpCompositeConstruct %int2 %f_x %f_y
+%c_film = OpCompositeConstruct %int2 %f_w %f_h
+%c_q = OpISub %int2 %c_p %c_from
+%c_solid = OpIEqual %bool %c_alpha %i0
+%c_before2 = OpSLessThan %bool2 %c_q %zeros
+%c_after2 = OpSGreaterThanEqual %bool2 %c_q %c_film
+%c_before = OpAny %bool %c_before2
+%c_after = OpAny %bool %c_after2
+%c_beside = OpLogicalOr %bool %c_before %c_after
+%c_only = OpLogicalOr %bool %c_solid %c_beside
+OpSelectionMerge %c_2 None
+OpBranchConditional %c_only %c_canvas %c_2
+%c_canvas = OpLabel
+%c_rgbf = OpConvertSToF %float3 %c_rgb
+%c_rgb1 = OpFDiv %float3 %c_rgbf %f255s
+%c_out = OpCompositeConstruct %float4 %c_rgb1 %f1
+OpStore %color %c_out
+OpReturn
+
+%c_2 = OpLabel
+%q_x = OpCompositeExtract %int %c_q 0
+%q_y = OpCompositeExtract %int %c_q 1
+%q_bx = OpFunctionCall %int %place %q_x %i0
+%q_by = OpFunctionCall %int %place %q_y %i1
+%q_sx = OpFunctionCall %int %place %q_x %i2
+%q_sy = OpFunctionCall %int %place %q_y %i3
+%q_big = OpCompositeConstruct %int2 %q_bx %q_by
+%q_small = OpCompositeConstruct %int2 %q_sx %q_sy
+
+; How often the planes are halved to be 1, 2, 4, 8 or 16 times smaller.
+%f_shrink = OpFunctionCall %int %fact %i4
+%n_1 = OpSGreaterThan %bool %f_shrink %i1
+%n_2 = OpSGreaterThan %bool %f_shrink %i2
+%n_3 = OpSGreaterThan %bool %f_shrink %i4
+%n_4 = OpSGreaterThan %bool %f_shrink %i8
+%n_a = OpSelect %int %n_1 %i1 %i0
+%n_b = OpSelect %int %n_2 %i2 %n_a
+%n_c = OpSelect %int %n_3 %i3 %n_b
+%n_n = OpSelect %int %n_4 %i4 %n_c
+%g_y = OpFunctionCall %int %pick %y %q_big %n_n
+%g_u = OpFunctionCall %int %pick %u %q_small %n_n
+%g_v = OpFunctionCall %int %pick %v %q_small %n_n
+
+; Its colour.
+%f_black = OpFunctionCall %int %fact %i5
+%f_ky = OpFunctionCall %int %fact %i6
+%f_rv = OpFunctionCall %int %fact %i7
+%f_gu = OpFunctionCall %int %fact %i8
+%f_gv = OpFunctionCall %int %fact %i9
+%f_bu = OpFunctionCall %int %fact %i10
+%g_l0 = OpISub %int %g_y %f_black
+%g_l1 = OpIMul %int %g_l0 %f_ky
+%g_l = OpIAdd %int %g_l1 %i128
+%g_b = OpISub %int %g_u %i128
+%g_r = OpISub %int %g_v %i128
+%g_rv = OpIMul %int %f_rv %g_r
+%g_gu = OpIMul %int %f_gu %g_b
+%g_gv = OpIMul %int %f_gv %g_r
+%g_bu = OpIMul %int %f_bu %g_b
+%g_red = OpIAdd %int %g_l %g_rv
+%g_green1 = OpISub %int %g_l %g_gu
+%g_green = OpISub %int %g_green1 %g_gv
+%g_blue = OpIAdd %int %g_l %g_bu
+%g_256 = OpCompositeConstruct %int3 %g_red %g_green %g_blue
+%g_1 = OpShiftRightArithmetic %int3 %g_256 %eights3
+%g_film = OpExtInst %int3 %std SClamp %g_1 %zeros3 %most3
+
+; As much of it as the canvas lets through, and the canvas.
+%o_top = OpShiftRightArithmetic %int %c_alpha %i7
+%o_part = OpIAdd %int %c_alpha %o_top
+%o_parts = OpCompositeConstruct %int3 %o_part %o_part %o_part
+%o_1 = OpIMul %int3 %g_film %o_parts
+%o_2 = OpShiftRightArithmetic %int3 %o_1 %eights3
+%o_3 = OpIAdd %int3 %c_rgb %o_2
+%o_4 = OpExtInst %int3 %std SMin %o_3 %most3
+%o_5 = OpConvertSToF %float3 %o_4
+%o_6 = OpFDiv %float3 %o_5 %f255s
+%o_all = OpCompositeConstruct %float4 %o_6 %f1
+OpStore %color %o_all
+OpReturn
+OpFunctionEnd

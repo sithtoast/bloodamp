@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- On Windows the graphics chip scales and colours films too, through Vulkan, with the same result as before. A 1080p VP9 film at 60 pictures a second takes half the processor time it did in a window, and less than a third on the whole screen. It takes more memory, for the graphics driver. Without Vulkan, or if the chip can't go on, films are drawn as before.
+- On Windows the window is dark from the start, and no longer white for a moment when it opens.
+
 ## 0.1.1 - 2026-12-26
 
 The first download for macOS, and films that need less of the processor.

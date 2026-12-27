@@ -190,7 +190,7 @@ They were rewritten as Blood in 2026, some of them rearranged. No code was copie
 
 The text of that licence is in [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt). It lets what's under it become part of a program under the GNU General Public License, as Bloodamp is.
 
-Every version has [Angiogram](https://github.com/sithtoast/angiogram) in it, which decodes H.264. The macOS version also has [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal. Both are under this licence:
+Every version has [Angiogram](https://github.com/sithtoast/angiogram) in it, which decodes H.264. The macOS and Windows versions also have [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan. Both are under this licence:
 
 > MIT License
 >

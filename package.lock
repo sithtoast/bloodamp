@@ -13,8 +13,8 @@ Lock {
       name: "ferritin"
       url: "https://github.com/sithtoast/ferritin"
       version: "0.2.0"
-      commit: "29fd6abb5a8c885767298e5d9315f3c990b6e446"
-      hash: "blake3:651f4819c0431300d8be88c6cc541e58ef1873989ad7efb83339d28e167c666e"
+      commit: "f9ae5687f76094ab9fecfbce08695a0c73859495"
+      hash: "blake3:82635d3ab453ec38e1fa904ebb6f0fcb96551fe22e26bf0f5cc5bd1a62f188c6"
       allow_ffi: true
       allow_callbacks: ["ferritin_window_closing"]
     }
