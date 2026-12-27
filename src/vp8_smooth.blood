@@ -60,7 +60,7 @@ priv fn down(mut p: [u8], at: u64, stride: u64, l: Limits, wide: bool) {
 priv fn down_both(mut now: Shot, at: u64, stride: u64, l: Limits, wide: bool) {
     let o: u64 = at - 4 * stride
     let s: [simd<u8, 16>; 8] = [std.simd.u8x16.splat(0); 8]
-    for i in 0..8u64 { s[i] = bloodamp.dots.pair(std.bytes.load_u64_le(now.u, o + i * stride), std.bytes.load_u64_le(now.v, o + i * stride)) }
+    for i in 0..8u64 { s[i] = angiogram.dots.pair(std.bytes.load_u64_le(now.u, o + i * stride), std.bytes.load_u64_le(now.v, o + i * stride)) }
     if !smooth(mut s, l, wide) { return }
     for i in 1..7u64 {
         let t: [u8; 16] = s[i].to_array()
@@ -74,10 +74,10 @@ priv fn down_both(mut now: Shot, at: u64, stride: u64, l: Limits, wide: bool) {
 priv fn across(mut p: [u8], at: u64, stride: u64, l: Limits, wide: bool) {
     let o: u64 = at - 4
     let s: [simd<u8, 16>; 8] = [std.simd.u8x16.splat(0); 8]
-    for i in 0..8u64 { s[i] = bloodamp.dots.pair(std.bytes.load_u64_le(p, o + i * stride), std.bytes.load_u64_le(p, o + (i + 8) * stride)) }
-    s = bloodamp.dots.turn(s)
+    for i in 0..8u64 { s[i] = angiogram.dots.pair(std.bytes.load_u64_le(p, o + i * stride), std.bytes.load_u64_le(p, o + (i + 8) * stride)) }
+    s = angiogram.dots.turn(s)
     if !smooth(mut s, l, wide) { return }
-    s = bloodamp.dots.turn(s)
+    s = angiogram.dots.turn(s)
     for i in 0..8u64 {
         let t: [u8; 16] = s[i].to_array()
         std.bytes.store_u64_le_slice(mut p, o + i * stride, std.bytes.load_u64_le(t, 0))
@@ -90,10 +90,10 @@ priv fn across(mut p: [u8], at: u64, stride: u64, l: Limits, wide: bool) {
 priv fn across_both(mut now: Shot, at: u64, stride: u64, l: Limits, wide: bool) {
     let o: u64 = at - 4
     let s: [simd<u8, 16>; 8] = [std.simd.u8x16.splat(0); 8]
-    for i in 0..8u64 { s[i] = bloodamp.dots.pair(std.bytes.load_u64_le(now.u, o + i * stride), std.bytes.load_u64_le(now.v, o + i * stride)) }
-    s = bloodamp.dots.turn(s)
+    for i in 0..8u64 { s[i] = angiogram.dots.pair(std.bytes.load_u64_le(now.u, o + i * stride), std.bytes.load_u64_le(now.v, o + i * stride)) }
+    s = angiogram.dots.turn(s)
     if !smooth(mut s, l, wide) { return }
-    s = bloodamp.dots.turn(s)
+    s = angiogram.dots.turn(s)
     for i in 0..8u64 {
         let t: [u8; 16] = s[i].to_array()
         std.bytes.store_u64_le_slice(mut now.u, o + i * stride, std.bytes.load_u64_le(t, 0))
@@ -107,16 +107,16 @@ priv fn within(x: simd<i16, 16>, lo: i16, hi: i16) -> simd<i16, 16> { std.simd.i
 /// Whether the two sides are close enough to be one thing with a seam in it.
 @inline(always)
 priv fn is_seam(p1: simd<u8, 16>, p0: simd<u8, 16>, q0: simd<u8, 16>, q1: simd<u8, 16>, edge: u8) -> simd<bool, 16> {
-    let d: simd<u8, 16> = bloodamp.dots.apart(p0, q0)
-    std.simd.u8x16.sat_add(std.simd.u8x16.sat_add(d, d), bloodamp.dots.apart(p1, q1) >> std.simd.u8x16.splat(1)) <= std.simd.u8x16.splat(edge)
+    let d: simd<u8, 16> = angiogram.dots.apart(p0, q0)
+    std.simd.u8x16.sat_add(std.simd.u8x16.sat_add(d, d), angiogram.dots.apart(p1, q1) >> std.simd.u8x16.splat(1)) <= std.simd.u8x16.splat(edge)
 }
 
 /// Smooths sixteen places along a seam, between blocks if `wide` and between parts of one if not.
 /// False if there was nothing to do.
 @inline @overflow(wrap)
 priv fn smooth(mut s: [simd<u8, 16>; 8], l: Limits, wide: bool) -> bool {
-    let near: simd<u8, 16> = std.simd.u8x16.max(bloodamp.dots.apart(s[2], s[3]), bloodamp.dots.apart(s[5], s[4]))
-    let far: simd<u8, 16> = std.simd.u8x16.max(std.simd.u8x16.max(bloodamp.dots.apart(s[0], s[1]), bloodamp.dots.apart(s[1], s[2])), std.simd.u8x16.max(bloodamp.dots.apart(s[7], s[6]), bloodamp.dots.apart(s[6], s[5])))
+    let near: simd<u8, 16> = std.simd.u8x16.max(angiogram.dots.apart(s[2], s[3]), angiogram.dots.apart(s[5], s[4]))
+    let far: simd<u8, 16> = std.simd.u8x16.max(std.simd.u8x16.max(angiogram.dots.apart(s[0], s[1]), angiogram.dots.apart(s[1], s[2])), std.simd.u8x16.max(angiogram.dots.apart(s[7], s[6]), angiogram.dots.apart(s[6], s[5])))
     let on: simd<bool, 16> = (std.simd.u8x16.max(near, far) <= std.simd.u8x16.splat(l.inner)) & is_seam(s[2], s[3], s[4], s[5], l.edge)
     if on.bitmask() == 0 { return false }
     let high: simd<bool, 16> = near > std.simd.u8x16.splat(l.high)
@@ -143,22 +143,22 @@ priv fn smooth(mut s: [simd<u8, 16>; 8], l: Limits, wide: bool) -> bool {
         let a3: simd<i16, 16> = (w * std.simd.i16x16.splat(9) + round) >> seven
         let p2: simd<i16, 16> = std.simd.i16x16.widen_u8(s[1])
         let q2: simd<i16, 16> = std.simd.i16x16.widen_u8(s[6])
-        s[1] = std.simd.u8x16.select(flat, bloodamp.dots.narrow(p2 + a3), s[1])
-        s[2] = std.simd.u8x16.select(flat, bloodamp.dots.narrow(p1 + a2), s[2])
-        s[3] = std.simd.u8x16.select(on, bloodamp.dots.narrow(p0 + a1 + e), s[3])
-        s[4] = std.simd.u8x16.select(on, bloodamp.dots.narrow(q0 - a1 - f), s[4])
-        s[5] = std.simd.u8x16.select(flat, bloodamp.dots.narrow(q1 - a2), s[5])
-        s[6] = std.simd.u8x16.select(flat, bloodamp.dots.narrow(q2 - a3), s[6])
+        s[1] = std.simd.u8x16.select(flat, angiogram.dots.narrow(p2 + a3), s[1])
+        s[2] = std.simd.u8x16.select(flat, angiogram.dots.narrow(p1 + a2), s[2])
+        s[3] = std.simd.u8x16.select(on, angiogram.dots.narrow(p0 + a1 + e), s[3])
+        s[4] = std.simd.u8x16.select(on, angiogram.dots.narrow(q0 - a1 - f), s[4])
+        s[5] = std.simd.u8x16.select(flat, angiogram.dots.narrow(q1 - a2), s[5])
+        s[6] = std.simd.u8x16.select(flat, angiogram.dots.narrow(q2 - a3), s[6])
         return true
     }
     let a: simd<i16, 16> = std.simd.i16x16.select(high, both, within(step, -128, 127))
     let f: simd<i16, 16> = within(a + std.simd.i16x16.splat(4), -128, 127) >> three
     let e: simd<i16, 16> = within(a + three, -128, 127) >> three
     let g: simd<i16, 16> = (f + std.simd.i16x16.splat(1)) >> std.simd.i16x16.splat(1)
-    s[2] = std.simd.u8x16.select(flat, bloodamp.dots.narrow(p1 + g), s[2])
-    s[3] = std.simd.u8x16.select(on, bloodamp.dots.narrow(p0 + e), s[3])
-    s[4] = std.simd.u8x16.select(on, bloodamp.dots.narrow(q0 - f), s[4])
-    s[5] = std.simd.u8x16.select(flat, bloodamp.dots.narrow(q1 - g), s[5])
+    s[2] = std.simd.u8x16.select(flat, angiogram.dots.narrow(p1 + g), s[2])
+    s[3] = std.simd.u8x16.select(on, angiogram.dots.narrow(p0 + e), s[3])
+    s[4] = std.simd.u8x16.select(on, angiogram.dots.narrow(q0 - f), s[4])
+    s[5] = std.simd.u8x16.select(flat, angiogram.dots.narrow(q1 - g), s[5])
     true
 }
 
@@ -172,7 +172,7 @@ priv fn simple(p1: simd<u8, 16>, p0: simd<u8, 16>, q0: simd<u8, 16>, q1: simd<u8
     let a: simd<i16, 16> = within((q - p) * three + within(std.simd.i16x16.widen_u8(p1) - std.simd.i16x16.widen_u8(q1), -128, 127), -128, 127)
     let f: simd<i16, 16> = within(a + std.simd.i16x16.splat(4), -128, 127) >> three
     let e: simd<i16, 16> = within(a + three, -128, 127) >> three
-    (std.simd.u8x16.select(on, bloodamp.dots.narrow(p + e), p0), std.simd.u8x16.select(on, bloodamp.dots.narrow(q - f), q0))
+    (std.simd.u8x16.select(on, angiogram.dots.narrow(p + e), p0), std.simd.u8x16.select(on, angiogram.dots.narrow(q - f), q0))
 }
 
 @overflow(wrap)

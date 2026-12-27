@@ -6,6 +6,8 @@ Package {
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
     deps: [
+        // Decodes H.264, on every system.
+        Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", rev: "12d1c0b9e8225aa3335981dd8f0846ebbc092147" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] },
         // Draws films on macOS.
         Dep { name: "ichor", source: .Git { url: "https://github.com/sithtoast/ichor", rev: "fbced163d06be4566076fd880738a02790111b27" }, allow_ffi: true, allow_callbacks: ["ichor_window_closing"] },
     ]

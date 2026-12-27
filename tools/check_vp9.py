@@ -3,7 +3,7 @@
 Name the folder that has them, as in https://storage.googleapis.com/downloads.webmproject.org/test_data/libvpx/ (WebM
 or IVF), the folder with the sums of their pictures (NAME.md5, each line with the width, height, bits and MD5 of one
 picture as libvpx makes it, in its own size), and, if only some are wanted, parts of names."""
-import glob, hashlib, os, shutil, struct, subprocess, sys, tempfile, time
+import alone, glob, hashlib, os, shutil, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 # Decodes packets that each start with how long they are, and writes each picture after its size.
@@ -66,23 +66,17 @@ def packets(d):
             i = to
     yield from walk(0, len(d))
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 if len(sys.argv) < 3: sys.exit(__doc__)
 files = sorted(f for e in ("*.webm", "*.ivf") for f in glob.glob(os.path.join(sys.argv[1], e)))
 files = [f for f in files if len(sys.argv) == 3 or any(x in f for x in sys.argv[3:])]
 
 with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     # The decoder and a small program around it, as a project of its own.
-    tool, src = os.path.join(tmp, "pictures"), os.path.join(tmp, "src")
-    os.mkdir(src)
-    for part in ("vp8*", "vp9*", "h264*", "h265*", "dots"):
-        for path in glob.glob(os.path.join(ROOT, "src", part + ".blood")): shutil.copy(path, src)
-    with open(os.path.join(src, "main.blood"), "w") as f: f.write(PROGRAM)
-    with open(os.path.join(tmp, "package.blood"), "w") as f: f.write('Package { name: "bloodamp", entry: "bloodamp.main", caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler] }\n')
+    tool = os.path.join(tmp, "pictures")
     if os.environ.get("USE_TOOL"): shutil.copy(os.environ["USE_TOOL"], tool)
     else:
-        built = subprocess.run([os.path.abspath(os.path.join(ROOT, "tools/env")), "blood", "build", "bloodamp.main", "-o", tool], cwd=tmp, capture_output=True, text=True)
-        if not os.path.exists(tool): sys.exit(built.stdout + built.stderr)
+        wrong = alone.build(tmp, tool, PROGRAM, ["vp8*", "vp9*", "h265*"], ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
+        if wrong: sys.exit(wrong)
         if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 
     def check(path):

@@ -226,14 +226,14 @@ priv fn fetch(mut to: [u8], from: [u8], w: u64, h: u64, x: u64, y: u64, m: Vecto
 @overflow(wrap)
 priv fn shift(mut to: [u8], at: u64, stride: u64, from: [u8], start: u64, wide: u64, size: u64, fx: u64, fy: u64, taps: [i16; 48]) {
     if fx == 0 && fy == 0 {
-        for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, std.simd.u8x16.load(from, start + r * wide), size) }
+        for r in 0..size { angiogram.dots.save(mut to, at + r * stride, std.simd.u8x16.load(from, start + r * wide), size) }
         return
     }
-    if fy == 0 { for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, blend(from, start + r * wide - 2, 1, taps, fx), size) }; return }
-    if fx == 0 { for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, blend(from, start + (r - 2) * wide, wide, taps, fy), size) }; return }
+    if fy == 0 { for r in 0..size { angiogram.dots.save(mut to, at + r * stride, blend(from, start + r * wide - 2, 1, taps, fx), size) }; return }
+    if fx == 0 { for r in 0..size { angiogram.dots.save(mut to, at + r * stride, blend(from, start + (r - 2) * wide, wide, taps, fy), size) }; return }
     let half: [u8; 352] = [0; 352]
     for r in 0..size + 5 { std.simd.u8x16.store(blend(from, start + (r - 2) * wide - 2, 1, taps, fx), mut half, r * 16) }
-    for r in 0..size { bloodamp.dots.save(mut to, at + r * stride, blend(half, r * 16, 16, taps, fy), size) }
+    for r in 0..size { angiogram.dots.save(mut to, at + r * stride, blend(half, r * 16, 16, taps, fy), size) }
 }
 
 /// Sixteen sums of six dots that are `step` apart, the first from `at` on.
@@ -243,7 +243,7 @@ priv fn blend(d: [u8], at: u64, step: u64, taps: [i16; 48], f: u64) -> simd<u8, 
     // The two in the middle are the large ones, so the last of them can't wrap round but stays at the top.
     let low: simd<i16, 16> = weigh(d, at, taps[o]) + weigh(d, at + step, taps[o + 1]) + weigh(d, at + 4 * step, taps[o + 4]) + weigh(d, at + 5 * step, taps[o + 5])
         + weigh(d, at + 2 * step, taps[o + 2]) + std.simd.i16x16.splat(64)
-    bloodamp.dots.narrow(std.simd.i16x16.sat_add(low, weigh(d, at + 3 * step, taps[o + 3])) >> std.simd.i16x16.splat(7))
+    angiogram.dots.narrow(std.simd.i16x16.sat_add(low, weigh(d, at + 3 * step, taps[o + 3])) >> std.simd.i16x16.splat(7))
 }
 
 @inline(always) @overflow(wrap)

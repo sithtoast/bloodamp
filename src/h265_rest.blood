@@ -6,7 +6,7 @@ priv const LEVELS: [i32; 6] = [40, 45, 51, 57, 64, 72]
 /// Reads the corrections of a square of `1 << log` dots each way. Answers how they're kept, and where.
 @overflow(wrap)
 priv fn read_rest(mut j: Job, log: u64, plane: u64, way: u8, qp: i32) -> (u8, u32) {
-    let a: bloodamp.h264.Arithmetic = j.odds
+    let a: angiogram.h264.Arithmetic = j.odds
     let half: u64 = if plane == 0 { 0 } else { 1 }
     let inside: bool = way != MOVED
     let size: u64 = 1u64 << log

@@ -239,7 +239,7 @@ pub fn decoder(curve: u32) -> Decoder { Decoder { curve } }
 /// Whether pictures from this packet on need none before it.
 pub fn is_key(p: [u8]) -> bool {
     if p.len() < 16 { return false }
-    let b: bloodamp.h264.Bits = bloodamp.h264.Bits { at: 0, end: p.len() * 8 }
+    let b: angiogram.h264.Bits = angiogram.h264.Bits { at: 0, end: p.len() * 8 }
     if b.take(p, 2) != 2 { return false }
     // The highest profile has one more bit.
     if b.take(p, 2) == 3 { b.at += 1 }
