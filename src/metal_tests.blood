@@ -14,7 +14,7 @@ priv fn grainy(w: u64, h: u64, mut seed: u64) -> bloodamp.vp8.Picture {
 
 test "the graphics chip gives a film the same dots as the processor" {
     if std.os.target() is .MacOs {
-        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ichor.Mac } {
+        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.Mac } {
             let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
@@ -58,7 +58,7 @@ priv fn draw_over(mut c: bloodamp.canvas.Canvas) {
 
 test "what's drawn over a film looks the same on the graphics chip" {
     if std.os.target() is .MacOs {
-        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ichor.Mac } {
+        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.Mac } {
             let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
@@ -85,7 +85,7 @@ test "what's drawn over a film looks the same on the graphics chip" {
 
 test "the graphics chip only takes what changed, and the next picture" {
     if std.os.target() is .MacOs {
-        provide { bloodamp.mac.Api, ichor.Mac } {
+        provide { bloodamp.mac.Api, ferritin.Mac } {
             let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
             defer chip.close()
             let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}

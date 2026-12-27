@@ -10,13 +10,13 @@ Lock {
       allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture"]
     }
     LockedDep {
-      name: "ichor"
-      url: "https://github.com/sithtoast/ichor"
+      name: "ferritin"
+      url: "https://github.com/sithtoast/ferritin"
       version: "0.1.0"
-      commit: "fbced163d06be4566076fd880738a02790111b27"
-      hash: "blake3:02537ae968fc6b87f18e74a4d9f27d5dc83194312c5a0cbd39299f4185f8bff8"
+      commit: "10a861ec7cbb5f34bdd1bb3ee9da904a15b3dd7b"
+      hash: "blake3:8b35a183d2ae2dde28b58c04ef392b5f1b227283e1137dde9afb3c096dce0dbd"
       allow_ffi: true
-      allow_callbacks: ["ichor_window_closing"]
+      allow_callbacks: ["ferritin_window_closing"]
     }
   ]
 }
