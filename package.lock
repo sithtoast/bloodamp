@@ -12,9 +12,10 @@ Lock {
     LockedDep {
       name: "ferritin"
       url: "https://github.com/sithtoast/ferritin"
-      version: "0.2.0"
-      commit: "f9ae5687f76094ab9fecfbce08695a0c73859495"
-      hash: "blake3:82635d3ab453ec38e1fa904ebb6f0fcb96551fe22e26bf0f5cc5bd1a62f188c6"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "b3035deec7a184aeaaccad99673f0b0f09334ee2"
+      hash: "blake3:893bb5a2aa2fa6b29c022efdd9e586df66f97114ccc09d6dec3869786c013010"
       allow_ffi: true
       allow_callbacks: ["ferritin_window_closing"]
     }
