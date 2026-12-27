@@ -158,7 +158,7 @@ pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 pub fn Window.seen(w: Window) -> bool { w.seen }
 /// Whether something other than the passing of time calls for drawing.
 pub fn Window.changed(w: Window, now: u64) -> bool {
-    w.changed || w.stale || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end
+    w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end
 }
 
 /// Says something for a few seconds. With nothing to say, it stops saying what it did.
@@ -471,6 +471,7 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 /// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
 pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     if !w.x.is_open() { return }
+    if w.x.is_stuck(w.c.w, w.c.h) { w.x.leave_chip(); w.stale = true; w.bare = false; w.wrote = .None }
     w.playing = v.playing
     w.set_choices(v)
     w.now = v.now

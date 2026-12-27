@@ -3,7 +3,7 @@ namespace bloodamp.desk
 
 pub linear struct Display {
     priv x: bloodamp.x11.Display, priv g: bloodamp.glass.Display, priv m: bloodamp.cocoa.Display
-    /// The graphics chip, which draws the window on macOS if there's one. Without it `m` does.
+    /// The graphics chip, which draws the window on macOS and Windows if there's one. Without it `m` or `g` does.
     priv chip: Option<bloodamp.metal.Screen> = .None
 }
 
@@ -16,7 +16,11 @@ pub fn open(title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32],
 {
     if std.os.target() is .Windows {
         if made == 0 { fail bloodamp.x11.Error { why: "Windows didn't open a window." } }
-        return Display { x: bloodamp.x11.none(), g: bloodamp.glass.open(made, icon), m: bloodamp.cocoa.none() }
+        let g: bloodamp.glass.Display = bloodamp.glass.open(made, icon)
+        // This can take a moment, and the window is there meanwhile.
+        let chip: Option<bloodamp.metal.Screen> = try { .Some(bloodamp.metal.open(bloodamp.glass.child(made))?) } catch { ferritin.Error { .. } => .None }
+        if chip.is_some() { g.cover(true) }
+        return Display { x: bloodamp.x11.none(), g, m: bloodamp.cocoa.none(), chip }
     }
     if std.os.target() is .MacOs {
         if made == 0 { fail bloodamp.x11.Error { why: "macOS didn't open a window." } }
@@ -67,6 +71,16 @@ pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u6
     if move chip is .Some(c) { c.put(px, stride, x, y, w, h); d.give_chip(c) }
     else if std.os.target() is .Windows { d.g.put(px, stride, x, y, w, h) } else if std.os.target() is .MacOs { d.m.put(px, stride, x, y, w, h) } else { d.x.put(px, stride, x, y, w, h) }
 }
+
+/// Whether the graphics chip can't go on, for a window `w` by `h`: it's larger than the chip can draw, or that went wrong. This
+/// is only so on Windows. macOS has no window for `m` to draw in once the chip has one.
+pub fn Display.is_stuck(d: Display, w: u64, h: u64) -> bool { if std.os.target() is .Windows && d.chip is .Some(c) { !c.draws(w, h + bloodamp.glass.MORE.to_u64()) } else { false } }
+
+/// Goes on without the graphics chip, until the next start. All of the window has to be drawn again then, the film too.
+///
+/// It doesn't come back to it: the few chips that can't draw a large window would go back and forth while someone resizes it,
+/// and one that has failed would most likely do so again.
+pub fn Display.leave_chip(mut d: Display) needs { ferritin.any.Chip } { if move d.take_chip() is .Some(c) { c.close() } }
 
 /// Whether films can be left to `film`.
 pub fn Display.draws_films(d: Display) -> bool { d.chip.is_some() }

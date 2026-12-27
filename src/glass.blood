@@ -2,6 +2,9 @@
 ///
 /// While someone drags or resizes a window, Windows keeps the thread it belongs to busy. So the window has a
 /// thread of its own, which passes on what happens as messages, and the sound never waits for it.
+///
+/// The graphics chip draws in a child window that covers all of the inside. Once Vulkan has drawn in a window, what `put` puts
+/// there may never show again, so without the chip that child is hidden.
 namespace bloodamp.glass
 
 /// Messages between the two threads: `PASSED` and the number of what happened, one way, and these the other.
@@ -13,7 +16,18 @@ priv const POINTER: u32 = 0x8002
 priv const THREAD: i32 = 0
 priv const LEAST: i32 = 8
 priv const HIDDEN: i32 = 16
+/// Its child, whether it has had its first colour, and how many bytes all of these take.
+priv const CHILD: i32 = 24
+priv const COLORED: i32 = 32
+priv const ROOM: i32 = 40
 priv const STYLE: u32 = 0x00cf_0000
+/// What's drawn in the window leaves out its child, if that can be seen.
+priv const CLIPS: u32 = 0x0200_0000
+/// Being a child, and one that's disabled: the pointer, dropped files and the wheel are its parent's then, as if it weren't there.
+priv const COVER: u32 = 0x4800_0000
+/// The child is this much higher than the window, where nobody sees it. If its pictures were just as large as the screen, Intel's
+/// driver would keep the memory of some each time the window gets the whole screen: 5 GB after a hundred times.
+pub const MORE: i32 = 1
 
 pub struct Display {
     priv window: u64 = 0,
@@ -23,6 +37,8 @@ pub struct Display {
     priv before: bloodamp.win.Placement = bloodamp.win.Placement {},
     priv wheel: i64 = 0,
     priv files: Vec<str> = [],
+    /// The child is in view.
+    priv covered: bool = false,
     pub wide: u64 = 0,
     pub high: u64 = 0,
     pub scale: f32 = 1.0,
@@ -49,10 +65,10 @@ pub fn run(to: u32, w: u64, h: u64, least_w: u64, least_h: u64) needs { bloodamp
     for c in bloodamp.win.wide("Bloodamp") { name.push_u16_le(c) }
     let at: u64 = bloodamp.win.Api.memory(0x40, name.len())
     bloodamp.win.Api.copy_in(at, name)
-    let _ = bloodamp.win.Api.register(bloodamp.win.Class { act: bloodamp.win.Api.act().raw(), room: 24, name: at })
+    let _ = bloodamp.win.Api.register(bloodamp.win.Class { act: bloodamp.win.Api.act().raw(), room: ROOM, back: bloodamp.win.Api.brush(back_to_front(bloodamp.window.GROUND)), name: at })
     let title: Vec<u16> = bloodamp.win.wide("Bloodamp")
     let any: i32 = -2147483648
-    let window: u64 = bloodamp.win.Api.create(0, title, title, STYLE, any, any, 400, 300, 0, 0, 0, 0)
+    let window: u64 = bloodamp.win.Api.create(0, title, title, STYLE | CLIPS, any, any, 400, 300, 0, 0, 0, 0)
     if window != 0 {
         let _ = bloodamp.win.Api.set_long(window, LEAST, (least_w | least_h << 32).to_i64())
         let dpi: u32 = bloodamp.win.Api.dpi(window)
@@ -62,6 +78,10 @@ pub fn run(to: u32, w: u64, h: u64, least_w: u64, least_h: u64) needs { bloodamp
         // A dark title bar, where Windows has them.
         let _ = bloodamp.win.Api.dark(window, 20, [1u32], 4)
         bloodamp.win.Api.take_drops(window, 1)
+        // It has the same class, but no thread to tell. It's hidden until there's something to show in it.
+        let inside: bloodamp.win.Rect = bloodamp.win.Rect {}
+        let _ = bloodamp.win.Api.inner(window, mut inside)
+        let _ = bloodamp.win.Api.set_long(window, CHILD, bloodamp.win.Api.create(4, title, title, COVER, 0, 0, inside.right, inside.bottom + MORE, window, 0, 0, 0).to_i64())
         let _ = bloodamp.win.Api.set_long(window, THREAD, to.to_i64())
     }
     let _ = bloodamp.win.Api.post_thread(to, READY, window, 0)
@@ -82,6 +102,12 @@ pub fn wait() -> u64 needs { bloodamp.win.Api } {
     0
 }
 
+/// The child of a window that `run` has made, for the graphics chip to draw in. 0 if there's none.
+pub fn child(window: u64) -> u64 needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return 0 }
+    if window == 0 { 0 } else { bloodamp.win.Api.get_long(window, CHILD).to_u64() }
+}
+
 /// Takes the window away, which ends its thread.
 pub fn end(window: u64) needs { bloodamp.win.Api } {
     if !(std.os.target() is .Windows) { return }
@@ -95,12 +121,19 @@ pub fn act(window: u64, kind: u32, w: u64, l: i64) -> i64 {
     provide { bloodamp.win.Api } {
         let to: u32 = bloodamp.win.Api.get_long(window, THREAD).to_u32()
         match kind {
-            // Its size, a key, a letter, the pointer has left, and dropped files.
-            0x05 | 0x100 | 0x102 | 0x2a3 | 0x233 => { pass(to, kind, w, l); if kind == 0x233 { return 0 } },
+            // Its size. The child has the new one before anyone hears of it, but keeps the old one while this is minimized.
+            0x05 => {
+                let child: u64 = bloodamp.win.Api.get_long(window, CHILD).to_u64()
+                if child != 0 && w != 1 { let _ = bloodamp.win.Api.place(child, 0, 0, 0, (l & 0xffff).to_i32(), (l >> 16 & 0xffff).to_i32() + MORE, 0x116) }
+                pass(to, kind, w, l)
+            },
+            // A key, a letter, the pointer has left, and dropped files.
+            0x100 | 0x102 | 0x2a3 | 0x233 => { pass(to, kind, w, l); if kind == 0x233 { return 0 } },
             // Closing is up to the program.
             0x10 => { pass(to, kind, w, l); return 0 },
             0x0f => { let _ = bloodamp.win.Api.valid(window, 0); pass(to, kind, w, l); return 0 },
-            0x14 => return 1,
+            // Windows would show it white until there's something in it. After that, a colour in between would only flicker.
+            0x14 => if bloodamp.win.Api.set_long(window, COLORED, 1) != 0 { return 1 },
             0x20 => if l & 0xffff == 1 { set_pointer(window); return 1 },
             0x24 => {
                 let least: u64 = bloodamp.win.Api.get_long(window, LEAST).to_u64()
@@ -140,6 +173,9 @@ pub fn act(window: u64, kind: u32, w: u64, l: i64) -> i64 {
     }
 }
 
+/// A colour with its red at the other end, as Windows has them.
+priv fn back_to_front(c: u32) -> u32 { (c & 255) << 16 | (c & 0xff00) | c >> 16 }
+
 priv fn pass(to: u32, kind: u32, w: u64, l: i64) needs { bloodamp.win.Api } {
     if !(std.os.target() is .Windows) { return }
     if to != 0 { let _ = bloodamp.win.Api.post_thread(to, PASSED + kind, w, l) }
@@ -178,6 +214,14 @@ priv fn Display.monitor(d: Display) -> bloodamp.win.Monitor needs { bloodamp.win
     if !(std.os.target() is .Windows) { return m }
     let _ = bloodamp.win.Api.monitor(bloodamp.win.Api.monitor_of(d.window, 2), mut m)
     m
+}
+
+/// Shows the child that the graphics chip draws in, or hides it.
+pub fn Display.cover(mut d: Display, on: bool) needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return }
+    if on == d.covered { return }
+    d.covered = on
+    let _ = bloodamp.win.Api.show(child(d.window), if on { 8 } else { 0 })
 }
 
 /// What has happened since last time.
@@ -322,10 +366,12 @@ pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api } {
     if d.window != 0 { let _ = bloodamp.win.Api.set_title(d.window, bloodamp.win.wide(text)) }
 }
 
-/// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB.
+/// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB. The first one after the graphics chip has drawn has to be
+/// all of it.
 pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api } {
     if !(std.os.target() is .Windows) { return }
     if d.window == 0 || w == 0 || h == 0 { return }
+    d.cover(false)
     let dc: u64 = bloodamp.win.Api.dc(d.window)
     // Rows from the top down are a negative height.
     let info: bloodamp.win.Bitmap = bloodamp.win.Bitmap { w: stride.to_i32(), h: -h.to_i32() }
