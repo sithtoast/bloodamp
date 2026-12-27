@@ -1,18 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-27
+
+Files from the web, films drawn by the graphics chip, and the first download for macOS.
 
 - Plays music and films from the web, by the address of the file: on the command line, typed at the top of the file browser (`u`), pasted into the window, or dropped on it as a link on Linux and macOS. Servers need TLS 1.3 for `https`. The [README](https://github.com/sithtoast/bloodamp#from-the-web) says what else it takes.
-- On Windows the graphics chip scales and colours films too, through Vulkan, with the same result as before. A 1080p VP9 film at 60 pictures a second takes half the processor time it did in a window, and less than a third on the whole screen. It takes more memory, for the graphics driver. Without Vulkan, or if the chip can't go on, films are drawn as before.
-- On Windows the window is dark from the start, and no longer white for a moment when it opens.
-
-## 0.1.1 - 2026-12-26
-
-The first download for macOS, and films that need less of the processor.
-
 - On macOS the graphics chip scales and colours films, with the same result as before. A 1080p film at 60 pictures a second takes less than a third of the processor time it did.
+- On Windows it does too, through Vulkan. A 1080p VP9 film at 60 pictures a second takes half the processor time it did in a window, and less than a third on the whole screen. It takes more memory, for the graphics driver. Without Vulkan, or if the chip can't go on, films are drawn as before.
 - A Mac app, `Bloodamp.app`, to double-click. It opens the window with the file browser, plays files that are opened with it in the Finder or dropped on its icon, and shows a box if it can't start. It needs Apple silicon and macOS 15 or later.
-- On Windows, films take about an eighth less processor time. On Linux, VP9 and AV1 films take less too.
+- Films need less of the processor where the chip doesn't draw them too: about an eighth less on Windows, and less for VP9 and AV1 on Linux.
+- On Windows the window is dark from the start, and no longer white for a moment when it opens.
 
 ## 0.1.0 - 2026-12-24
 

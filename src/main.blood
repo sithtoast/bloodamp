@@ -58,7 +58,7 @@ priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
-        let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.1", std.os.args())? } catch { u => return cli.report(u) }
+        let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.2.0", std.os.args())? } catch { u => return cli.report(u) }
         // Files on the web are fetched in the background.
         let far: bloodamp.far.Store = bloodamp.far.store()
         let (state, work) = far.share().halves()

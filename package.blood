@@ -1,7 +1,7 @@
 /// `bloodamp`: plays music and films, from a terminal or in a window. Everything, decoders included, is Blood.
 Package {
     name: "bloodamp"
-    version: "0.1.1"
+    version: "0.2.0"
     toolchain: "0.0.22"
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
