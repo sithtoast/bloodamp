@@ -1,20 +1,21 @@
-/// Draws the window with the graphics chip on macOS: a film's picture, scaled and coloured, under the canvas.
+/// Draws the window with the graphics chip on macOS: a film's picture, scaled and coloured, under the canvas. It only uses
+/// what Ferritin can do on Windows too, but the shaders for that aren't there yet.
 ///
 /// It does what `bloodamp.paint` does on the processor, with the same whole numbers, so both give the same dots. All of
 /// this is for the player's thread.
 namespace bloodamp.metal
 
 pub linear struct Screen {
-    priv device: ferritin.Device
-    priv how: ferritin.Pipeline
-    priv surface: ferritin.Surface
+    priv device: ferritin.any.Device
+    priv how: ferritin.any.Pipeline
+    priv surface: ferritin.any.Surface
     /// The canvas, the picture's three planes, and where each dot of the film comes from. They're a dot in size until
     /// there's something to put in them.
-    priv canvas: ferritin.Texture
-    priv y: ferritin.Texture
-    priv u: ferritin.Texture
-    priv v: ferritin.Texture
-    priv places: ferritin.Texture
+    priv canvas: ferritin.any.Texture
+    priv y: ferritin.any.Texture
+    priv u: ferritin.any.Texture
+    priv v: ferritin.any.Texture
+    priv places: ferritin.any.Texture
     /// Which picture the planes have, if any, and what `places` is for.
     priv has: Option<[u64; 2]> = .None
     priv placed: Placed = Placed {}
@@ -73,7 +74,7 @@ static int place(Sheet places, int i, int row) {
     return n.r << 16 | n.g << 8 | n.b;
 }
 
-fragment float4 dot_of_it(float4 where [[position]], constant float *facts [[buffer(0)]],
+fragment float4 dot_of_it(float4 where [[position]], constant float *facts [[buffer(4)]],
     Sheet canvas [[texture(0)]], Sheet y [[texture(1)]], Sheet u [[texture(2)]], Sheet v [[texture(3)]], Sheet places [[texture(4)]])
 {
     uint2 p = uint2(where.xy);
@@ -96,30 +97,34 @@ fragment float4 dot_of_it(float4 where [[position]], constant float *facts [[buf
 }
 "
 
+/// The same for Vulkan. There's none yet.
+priv const SPIRV: [u32; 0] = []
+
 /// Gets the chip ready. It fails if there's none that Metal can use.
-pub fn open() -> Screen needs { ferritin.Mac } fails { ferritin.Error } {
-    let device: ferritin.Device = ferritin.open()?
+/// `window` is its `HWND` on Windows. macOS doesn't look at it.
+pub fn open(window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } {
+    let device: ferritin.any.Device = ferritin.any.open()?
     errdefer device.close()
-    let shaders: ferritin.Shaders = device.compile(SHADERS)?
-    let made: Result<ferritin.Pipeline, ferritin.Error> = try { .Ok(device.pipeline(shaders, "all_of_it", "dot_of_it", .Bgra8)?) } catch { e => .Err(e) }
+    let shaders: ferritin.any.Shaders = device.compile(SHADERS, SPIRV)?
+    let made: Result<ferritin.any.Pipeline, ferritin.Error> = try { .Ok(device.pipeline(shaders, "all_of_it", "dot_of_it", .Bgra8)?) } catch { e => .Err(e) }
     shaders.close()
-    let how: ferritin.Pipeline = made?
+    let how: ferritin.any.Pipeline = made?
     errdefer how.close()
-    let surface: ferritin.Surface = device.surface(.Bgra8)?
+    let surface: ferritin.any.Surface = device.surface(window)?
     errdefer surface.close()
-    let canvas: ferritin.Texture = device.texture(1, 1, .Bgra8)?
+    let canvas: ferritin.any.Texture = device.texture(1, 1, .Bgra8)?
     errdefer canvas.close()
-    let y: ferritin.Texture = device.texture(1, 1, .R8)?
+    let y: ferritin.any.Texture = device.texture(1, 1, .R8)?
     errdefer y.close()
-    let u: ferritin.Texture = device.texture(1, 1, .R8)?
+    let u: ferritin.any.Texture = device.texture(1, 1, .R8)?
     errdefer u.close()
-    let v: ferritin.Texture = device.texture(1, 1, .R8)?
+    let v: ferritin.any.Texture = device.texture(1, 1, .R8)?
     errdefer v.close()
-    let places: ferritin.Texture = device.texture(1, 1, .Bgra8)?
+    let places: ferritin.any.Texture = device.texture(1, 1, .Bgra8)?
     Screen { device, how, surface, canvas, y, u, v, places }
 }
 
-pub fn Screen.close(move s: Screen) needs { ferritin.Mac } {
+pub fn Screen.close(move s: Screen) needs { ferritin.any.Chip } {
     let Screen { device, how, surface, canvas, y, u, v, places, .. } = move s
     canvas.close()
     y.close()
@@ -135,15 +140,15 @@ pub fn Screen.close(move s: Screen) needs { ferritin.Mac } {
 pub fn Screen.layer(s: Screen) -> u64 { s.surface.layer() }
 
 /// Makes a texture that size, unless it is already. What was in it is gone then, and it answers true.
-priv fn fit(d: ferritin.Device, mut t: ferritin.Texture, w: u64, h: u64, format: ferritin.TextureFormat) -> bool needs { ferritin.Mac } fails { ferritin.Error } {
+priv fn fit(d: ferritin.any.Device, mut t: ferritin.any.Texture, w: u64, h: u64, format: ferritin.TextureFormat) -> bool needs { ferritin.any.Chip } fails { ferritin.Error } {
     if t.size() == (w.to_u32(), h.to_u32()) { return false }
-    let new: ferritin.Texture = d.texture(w.to_u32(), h.to_u32(), format)?
+    let new: ferritin.any.Texture = d.texture(w.to_u32(), h.to_u32(), format)?
     std.mem.replace(mut t, new).close()
     true
 }
 
 /// Changes a rectangle of the canvas. `px` is all of the window, `stride` dots wide.
-pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { ferritin.Mac } {
+pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { ferritin.any.Chip } {
     if stride == 0 || px.len() < stride || x >= stride { return }
     let high: u64 = px.len() / stride
     let wide: u64 = std.num.min(w, stride - x)
@@ -158,9 +163,10 @@ pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64,
 
 /// Shows picture `p` at `to`, wherever the canvas lets it through. `number` tells it from others. False if it can't, and then
 /// it's for `bloodamp.paint` to do.
-pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.Mac } {
+pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip } {
     let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)
-    if p.w == 0 || p.h == 0 || p.w > MOST || p.h > MOST || to.w == 0 || to.h == 0 || to.w > MOST || to.h > MOST { return false }
+    let most: u64 = s.device.most_pixels().to_u64()
+    if p.w == 0 || p.h == 0 || p.w > most || p.h > most || to.w == 0 || to.h == 0 || to.w > most || to.h > most { return false }
     if p.y.len() < p.w * p.h || p.u.len() < half.0 * half.1 || p.v.len() < half.0 * half.1 { return false }
     try {
         let placed: Placed = Placed { w: p.w, h: p.h, shape: f, to }
@@ -181,11 +187,8 @@ pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: 
     } catch { ferritin.Error { .. } => { s.has = .None; s.placed = Placed {}; false } }
 }
 
-/// The largest picture and window there can be, either way.
-priv const MOST: u64 = 16384
-
 /// Works out where the dots of the film come from.
-priv fn Screen.place(mut s: Screen, n: Placed) needs { ferritin.Mac } fails { ferritin.Error } {
+priv fn Screen.place(mut s: Screen, n: Placed) needs { ferritin.any.Chip } fails { ferritin.Error } {
     let l: bloodamp.paint.Plan = bloodamp.paint.plan(n.w, n.h, n.shape, n.to)
     // A row for each of the four lists. A place takes 24 bits at most, and goes in as if it were a colour.
     let wide: u64 = std.num.max(n.to.w, n.to.h)
@@ -204,9 +207,9 @@ priv fn Screen.place(mut s: Screen, n: Placed) needs { ferritin.Mac } fails { fe
 }
 
 /// Draws all of it on `f`.
-priv fn Screen.draw(s: Screen, mut f: ferritin.Frame) needs { ferritin.Mac } {
+priv fn Screen.draw(s: Screen, mut f: ferritin.any.Frame) needs { ferritin.any.Chip } {
     f.use_pipeline(s.how)
-    f.set_floats(0, s.facts)
+    f.set_floats(s.facts)
     f.set_texture(0, s.canvas)
     f.set_texture(1, s.y)
     f.set_texture(2, s.u)
@@ -215,10 +218,10 @@ priv fn Screen.draw(s: Screen, mut f: ferritin.Frame) needs { ferritin.Mac } {
     f.draw(0, 3)
 }
 
-/// Shows what has changed since last time. `scale` is how many dots stand for one.
-pub fn Screen.send(mut s: Screen, scale: f32) needs { ferritin.Mac, bloodamp.mac.Api } {
+/// Shows what has changed since last time. `scale` is how many dots stand for one. If the display has no picture to
+/// draw on just then, the next call tries again.
+pub fn Screen.send(mut s: Screen, scale: f32) needs { ferritin.any.Chip, bloodamp.mac.Api } {
     if !s.fresh { return }
-    s.fresh = false
     let (w, h) = s.canvas.size()
     if scale != s.scale || [w, h] != s.sized {
         s.scale = scale
@@ -226,21 +229,21 @@ pub fn Screen.send(mut s: Screen, scale: f32) needs { ferritin.Mac, bloodamp.mac
         s.surface.resize(w, h)
         bloodamp.cocoa.set_scale(s.layer(), scale)
     }
-    let frame: Option<ferritin.Frame> = s.surface.begin(BLACK)
+    let frame: Option<ferritin.any.Frame> = try { s.surface.begin(BLACK)? } catch { ferritin.Error { .. } => .None }
     if move frame is .Some(f) {
         s.draw(mut f)
-        try { f.finish()? } catch { ferritin.Error { .. } => () }
+        s.fresh = try { f.finish()?; false } catch { ferritin.Error { .. } => true }
     }
 }
 
 priv const BLACK: ferritin.Color = ferritin.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
 
 /// What `send` would show, as 0xRRGGBB. This is for the tests.
-pub fn Screen.look(mut s: Screen) -> Vec<u32> needs { ferritin.Mac } fails { ferritin.Error } {
+pub fn Screen.look(mut s: Screen) -> Vec<u32> needs { ferritin.any.Chip } fails { ferritin.Error } {
     let (w, h) = s.canvas.size()
-    let t: ferritin.Target = s.device.target(w, h, .Bgra8)?
+    let t: ferritin.any.Target = s.device.target(w, h)?
     defer t.close()
-    let frame: Option<ferritin.Frame> = t.begin(BLACK)
+    let frame: Option<ferritin.any.Frame> = t.begin(BLACK)?
     if move frame is .Some(f) { s.draw(mut f); f.finish()? }
     let b: Vec<u8> = t.read()
     let out: Vec<u32> = Vec.with_capacity(b.len() / 4)

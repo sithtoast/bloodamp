@@ -9,7 +9,7 @@ Package {
         // Decodes H.264, on every system.
         Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", rev: "12d1c0b9e8225aa3335981dd8f0846ebbc092147" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] },
         // Draws films on macOS.
-        Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", rev: "29fd6abb5a8c885767298e5d9315f3c990b6e446" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
+        Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", rev: "f9ae5687f76094ab9fecfbce08695a0c73859495" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
     ]
     // Functions of Windows and macOS themselves, for those versions. The Linux one calls none.
     ffi: Ffi {

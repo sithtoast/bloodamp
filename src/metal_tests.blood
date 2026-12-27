@@ -14,8 +14,8 @@ priv fn grainy(w: u64, h: u64, mut seed: u64) -> bloodamp.vp8.Picture {
 
 test "the graphics chip gives a film the same dots as the processor" {
     if std.os.target() is .MacOs {
-        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.Mac } {
-            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.any.Chip } {
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open(0)?
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
             let seed: u64 = 7
@@ -58,8 +58,8 @@ priv fn draw_over(mut c: bloodamp.canvas.Canvas) {
 
 test "what's drawn over a film looks the same on the graphics chip" {
     if std.os.target() is .MacOs {
-        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.Mac } {
-            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+        provide { std.tasks.PoolTasks, bloodamp.mac.Api, ferritin.any.Chip } {
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open(0)?
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
             let seed: u64 = 3
@@ -85,8 +85,8 @@ test "what's drawn over a film looks the same on the graphics chip" {
 
 test "the graphics chip only takes what changed, and the next picture" {
     if std.os.target() is .MacOs {
-        provide { bloodamp.mac.Api, ferritin.Mac } {
-            let chip: bloodamp.metal.Screen = bloodamp.metal.open()?
+        provide { bloodamp.mac.Api, ferritin.any.Chip } {
+            let chip: bloodamp.metal.Screen = bloodamp.metal.open(0)?
             defer chip.close()
             let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
             c.resize(20, 10)
@@ -104,6 +104,28 @@ test "the graphics chip only takes what changed, and the next picture" {
             // One with too little in it isn't drawn.
             let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 4, h: 4 }
             assert !chip.film(bloodamp.vp8.Picture { w: 4, h: 4, y: [0u8; 16].to_vec() }, [1, 1], f, bloodamp.paint.Box { w: 4, h: 4 })
+        }
+    }
+}
+
+namespace bloodamp.metal
+
+test "what the display had no picture for is shown the next time" {
+    if std.os.target() is .MacOs {
+        provide { bloodamp.mac.Api, ferritin.any.Chip } {
+            let s: Screen = open(0)?
+            defer s.close()
+            s.put([0u32; 64], 8, 0, 0, 8, 8)
+            s.send(1.0)
+            assert !s.fresh
+            // There's never a picture to draw on without a size, and `send` only gives it one if the canvas has another.
+            s.surface.resize(0, 0)
+            s.put([0xffffffu32; 64], 8, 0, 0, 8, 8)
+            s.send(1.0)
+            assert s.fresh
+            s.surface.resize(8, 8)
+            s.send(1.0)
+            assert !s.fresh
         }
     }
 }
