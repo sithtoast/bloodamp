@@ -66,7 +66,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## macOS
 
-`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. Films are drawn with [Ichor](https://github.com/sithtoast/ichor), which calls Metal and is Blood too. `tools/build` fetches that the first time. The green button gives any window a screen of its own, and `f` does so for a film.
+`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. Films are drawn with [Ferritin](https://github.com/sithtoast/ferritin), which calls Metal and is Blood too. `tools/build` fetches that the first time. The green button gives any window a screen of its own, and `f` does so for a film.
 
 `tools/build-mac` tests, and builds `Bloodamp.app` and the download with it, which it puts in `dist`. The app always opens the window, with the browser if it isn't given files. Open With in the Finder offers it for all the files it plays, and it takes files that are dropped on its icon. It doesn't ask to be the app that they open with, but macOS may still pick it for tracker music (MOD, S3M, XM and IT), which few other apps name. Get Info in the Finder changes that.
 

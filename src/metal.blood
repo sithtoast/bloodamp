@@ -5,16 +5,16 @@
 namespace bloodamp.metal
 
 pub linear struct Screen {
-    priv device: ichor.Device
-    priv how: ichor.Pipeline
-    priv surface: ichor.Surface
+    priv device: ferritin.Device
+    priv how: ferritin.Pipeline
+    priv surface: ferritin.Surface
     /// The canvas, the picture's three planes, and where each dot of the film comes from. They're a dot in size until
     /// there's something to put in them.
-    priv canvas: ichor.Texture
-    priv y: ichor.Texture
-    priv u: ichor.Texture
-    priv v: ichor.Texture
-    priv places: ichor.Texture
+    priv canvas: ferritin.Texture
+    priv y: ferritin.Texture
+    priv u: ferritin.Texture
+    priv v: ferritin.Texture
+    priv places: ferritin.Texture
     /// Which picture the planes have, if any, and what `places` is for.
     priv has: Option<[u64; 2]> = .None
     priv placed: Placed = Placed {}
@@ -97,29 +97,29 @@ fragment float4 dot_of_it(float4 where [[position]], constant float *facts [[buf
 "
 
 /// Gets the chip ready. It fails if there's none that Metal can use.
-pub fn open() -> Screen needs { ichor.Mac } fails { ichor.Error } {
-    let device: ichor.Device = ichor.open()?
+pub fn open() -> Screen needs { ferritin.Mac } fails { ferritin.Error } {
+    let device: ferritin.Device = ferritin.open()?
     errdefer device.close()
-    let shaders: ichor.Shaders = device.compile(SHADERS)?
-    let made: Result<ichor.Pipeline, ichor.Error> = try { .Ok(device.pipeline(shaders, "all_of_it", "dot_of_it", .Bgra8)?) } catch { e => .Err(e) }
+    let shaders: ferritin.Shaders = device.compile(SHADERS)?
+    let made: Result<ferritin.Pipeline, ferritin.Error> = try { .Ok(device.pipeline(shaders, "all_of_it", "dot_of_it", .Bgra8)?) } catch { e => .Err(e) }
     shaders.close()
-    let how: ichor.Pipeline = made?
+    let how: ferritin.Pipeline = made?
     errdefer how.close()
-    let surface: ichor.Surface = device.surface(.Bgra8)?
+    let surface: ferritin.Surface = device.surface(.Bgra8)?
     errdefer surface.close()
-    let canvas: ichor.Texture = device.texture(1, 1, .Bgra8)?
+    let canvas: ferritin.Texture = device.texture(1, 1, .Bgra8)?
     errdefer canvas.close()
-    let y: ichor.Texture = device.texture(1, 1, .R8)?
+    let y: ferritin.Texture = device.texture(1, 1, .R8)?
     errdefer y.close()
-    let u: ichor.Texture = device.texture(1, 1, .R8)?
+    let u: ferritin.Texture = device.texture(1, 1, .R8)?
     errdefer u.close()
-    let v: ichor.Texture = device.texture(1, 1, .R8)?
+    let v: ferritin.Texture = device.texture(1, 1, .R8)?
     errdefer v.close()
-    let places: ichor.Texture = device.texture(1, 1, .Bgra8)?
+    let places: ferritin.Texture = device.texture(1, 1, .Bgra8)?
     Screen { device, how, surface, canvas, y, u, v, places }
 }
 
-pub fn Screen.close(move s: Screen) needs { ichor.Mac } {
+pub fn Screen.close(move s: Screen) needs { ferritin.Mac } {
     let Screen { device, how, surface, canvas, y, u, v, places, .. } = move s
     canvas.close()
     y.close()
@@ -135,15 +135,15 @@ pub fn Screen.close(move s: Screen) needs { ichor.Mac } {
 pub fn Screen.layer(s: Screen) -> u64 { s.surface.layer() }
 
 /// Makes a texture that size, unless it is already. What was in it is gone then, and it answers true.
-priv fn fit(d: ichor.Device, mut t: ichor.Texture, w: u64, h: u64, format: ichor.TextureFormat) -> bool needs { ichor.Mac } fails { ichor.Error } {
+priv fn fit(d: ferritin.Device, mut t: ferritin.Texture, w: u64, h: u64, format: ferritin.TextureFormat) -> bool needs { ferritin.Mac } fails { ferritin.Error } {
     if t.size() == (w.to_u32(), h.to_u32()) { return false }
-    let new: ichor.Texture = d.texture(w.to_u32(), h.to_u32(), format)?
+    let new: ferritin.Texture = d.texture(w.to_u32(), h.to_u32(), format)?
     std.mem.replace(mut t, new).close()
     true
 }
 
 /// Changes a rectangle of the canvas. `px` is all of the window, `stride` dots wide.
-pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { ichor.Mac } {
+pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { ferritin.Mac } {
     if stride == 0 || px.len() < stride || x >= stride { return }
     let high: u64 = px.len() / stride
     let wide: u64 = std.num.min(w, stride - x)
@@ -151,14 +151,14 @@ pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64,
     if wide == 0 || tall == 0 { return }
     try {
         if fit(s.device, mut s.canvas, stride, high, .Bgra8)? { s.canvas.write_colors(px)? }
-        else { s.canvas.write_colors_part(ichor.Part { x: x.to_u32(), y: y.to_u32(), w: wide.to_u32(), h: tall.to_u32() }, px[y * stride + x..], stride)? }
+        else { s.canvas.write_colors_part(ferritin.Part { x: x.to_u32(), y: y.to_u32(), w: wide.to_u32(), h: tall.to_u32() }, px[y * stride + x..], stride)? }
         s.fresh = true
-    } catch { ichor.Error { .. } => () }
+    } catch { ferritin.Error { .. } => () }
 }
 
 /// Shows picture `p` at `to`, wherever the canvas lets it through. `number` tells it from others. False if it can't, and then
 /// it's for `bloodamp.paint` to do.
-pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ichor.Mac } {
+pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.Mac } {
     let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)
     if p.w == 0 || p.h == 0 || p.w > MOST || p.h > MOST || to.w == 0 || to.h == 0 || to.w > MOST || to.h > MOST { return false }
     if p.y.len() < p.w * p.h || p.u.len() < half.0 * half.1 || p.v.len() < half.0 * half.1 { return false }
@@ -178,14 +178,14 @@ pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: 
             s.fresh = true
         }
         true
-    } catch { ichor.Error { .. } => { s.has = .None; s.placed = Placed {}; false } }
+    } catch { ferritin.Error { .. } => { s.has = .None; s.placed = Placed {}; false } }
 }
 
 /// The largest picture and window there can be, either way.
 priv const MOST: u64 = 16384
 
 /// Works out where the dots of the film come from.
-priv fn Screen.place(mut s: Screen, n: Placed) needs { ichor.Mac } fails { ichor.Error } {
+priv fn Screen.place(mut s: Screen, n: Placed) needs { ferritin.Mac } fails { ferritin.Error } {
     let l: bloodamp.paint.Plan = bloodamp.paint.plan(n.w, n.h, n.shape, n.to)
     // A row for each of the four lists. A place takes 24 bits at most, and goes in as if it were a colour.
     let wide: u64 = std.num.max(n.to.w, n.to.h)
@@ -204,7 +204,7 @@ priv fn Screen.place(mut s: Screen, n: Placed) needs { ichor.Mac } fails { ichor
 }
 
 /// Draws all of it on `f`.
-priv fn Screen.draw(s: Screen, mut f: ichor.Frame) needs { ichor.Mac } {
+priv fn Screen.draw(s: Screen, mut f: ferritin.Frame) needs { ferritin.Mac } {
     f.use_pipeline(s.how)
     f.set_floats(0, s.facts)
     f.set_texture(0, s.canvas)
@@ -216,7 +216,7 @@ priv fn Screen.draw(s: Screen, mut f: ichor.Frame) needs { ichor.Mac } {
 }
 
 /// Shows what has changed since last time. `scale` is how many dots stand for one.
-pub fn Screen.send(mut s: Screen, scale: f32) needs { ichor.Mac, bloodamp.mac.Api } {
+pub fn Screen.send(mut s: Screen, scale: f32) needs { ferritin.Mac, bloodamp.mac.Api } {
     if !s.fresh { return }
     s.fresh = false
     let (w, h) = s.canvas.size()
@@ -226,21 +226,21 @@ pub fn Screen.send(mut s: Screen, scale: f32) needs { ichor.Mac, bloodamp.mac.Ap
         s.surface.resize(w, h)
         bloodamp.cocoa.set_scale(s.layer(), scale)
     }
-    let frame: Option<ichor.Frame> = s.surface.begin(BLACK)
+    let frame: Option<ferritin.Frame> = s.surface.begin(BLACK)
     if move frame is .Some(f) {
         s.draw(mut f)
-        try { f.finish()? } catch { ichor.Error { .. } => () }
+        try { f.finish()? } catch { ferritin.Error { .. } => () }
     }
 }
 
-priv const BLACK: ichor.Color = ichor.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+priv const BLACK: ferritin.Color = ferritin.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
 
 /// What `send` would show, as 0xRRGGBB. This is for the tests.
-pub fn Screen.look(mut s: Screen) -> Vec<u32> needs { ichor.Mac } fails { ichor.Error } {
+pub fn Screen.look(mut s: Screen) -> Vec<u32> needs { ferritin.Mac } fails { ferritin.Error } {
     let (w, h) = s.canvas.size()
-    let t: ichor.Target = s.device.target(w, h, .Bgra8)?
+    let t: ferritin.Target = s.device.target(w, h, .Bgra8)?
     defer t.close()
-    let frame: Option<ichor.Frame> = t.begin(BLACK)
+    let frame: Option<ferritin.Frame> = t.begin(BLACK)
     if move frame is .Some(f) { s.draw(mut f); f.finish()? }
     let b: Vec<u8> = t.read()
     let out: Vec<u32> = Vec.with_capacity(b.len() / 4)
