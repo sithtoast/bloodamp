@@ -1,0 +1,77 @@
+/// Opens songs and films from the web in the background, and finds other places in them.
+///
+/// Each of those can take a while there, and the player's loop has none to spare. It hands the song over with what to
+/// do, one at a time, and gets it back ready to go on.
+namespace bloodamp.scout
+
+/// What someone chose or added in films, for when those are opened.
+pub struct Choices {
+    /// Whether anyone can see words, and what they would like.
+    pub words: bool = false,
+    pub like: bloodamp.tracks.Like = bloodamp.tracks.Like {},
+    /// The choices in the film that was opened last: its number, sound and words.
+    pub chosen: Option<(u64, u64, Option<u64>)> = .None,
+    /// Files with words that were dropped on a film, and which one that was.
+    pub added: Vec<(u64, str)> = [],
+}
+
+/// Go to `ms` thousandths of a second in song number `n`, which has to be opened if it isn't here yet.
+pub struct Job {
+    pub n: u64,
+    pub path: str,
+    pub ms: u64 = 0,
+    pub song: Option<bloodamp.song.Song> = .None,
+    /// Change to this sound or these words first.
+    pub pick: Option<(bool, u64)> = .None,
+    pub choices: Choices = Choices {},
+}
+
+pub struct Done {
+    pub n: u64,
+    /// The song, or else why it can't be played.
+    pub song: Option<bloodamp.song.Song> = .None,
+    pub why: str = "",
+    /// Why what was picked can't be had, if it can't.
+    pub refused: Option<str> = .None,
+}
+
+/// Does what it's asked until there's no more to come.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Fs } {
+    let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
+    defer w.release()
+    loop {
+        let j: Job = try { jobs.recv()? } catch { _ => return }
+        let _ = done.send(run(j))
+        w.ring()
+    }
+}
+
+priv fn run(move j: Job) -> Done needs { bloodamp.mac.Api, bloodamp.far.Web, std.sys.Fs } {
+    let Job { n, path, ms, song, pick, choices } = move j
+    let out: Done = Done { n }
+    try {
+        let s: bloodamp.song.Song = match move song { .Some(s) => s, .None => {
+            let s: bloodamp.song.Song = bloodamp.song.load(path, choices.like)?
+            choices.apply(n, mut s)
+            s
+        } }
+        if pick is .Some(p) {
+            if p.0 { try { s.choose_voice(p.1)? } catch { bloodamp.pcm.Error { why } => out.refused = .Some(why) } }
+            else { s.choose_words(if p.1 == bloodamp.tracks.OFF { .None } else { .Some(p.1) }) }
+        }
+        if ms > 0 || s.pos() > 0 { s.seek(ms * s.info.format.rate.to_u64() / 1000) }
+        out.song = .Some(s)
+    } catch { bloodamp.pcm.Error { why } => out.why = bloodamp.far.reason(path, why) }
+    out
+}
+
+/// Picks a film's words, and what was chosen in it before if it has been open.
+pub fn Choices.apply(c: Choices, n: u64, mut song: bloodamp.song.Song) needs { std.sys.Fs, bloodamp.mac.Api } {
+    if song.shape().is_none() { return }
+    if c.words { song.set_words(c.like) }
+    for (film, path) in c.added { if film == n { if bloodamp.words.read(path) is .Some(l) { let _ = song.add_words(l) } } }
+    if c.chosen is .Some(k) && k.0 == n {
+        for o in song.choices() { if o.sound && o.n == k.1 && !o.on { song.choose_voice(k.1) ?? () } }
+        song.choose_words(k.2)
+    }
+}

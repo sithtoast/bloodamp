@@ -386,6 +386,13 @@ priv fn Decoder.read_along(mut d: Decoder) needs { std.sys.Fs } {
 
 pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Opus { d } => d.bad, .Silent => 0 } }
 
+/// The parts of the file, by their place and length, that `next` will read.
+pub fn Decoder.needs(d: Decoder) -> Vec<(u64, u64)> {
+    if d.sound.len() / d.info.format.channels.to_u64() > d.used { return [] }
+    if d.voice is .Silent || d.over { return if d.reads && d.voice is .Silent { d.reader.needs(d.pictured) } else { [] } }
+    d.reader.needs(d.track)
+}
+
 /// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end.
 pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
     let channels: u64 = d.info.format.channels.to_u64()

@@ -24,6 +24,17 @@ pub struct Song {
 /// Whether a file that starts with `d` is read as it plays, and `open` needs no more of it.
 pub fn is_streamed(d: [u8]) -> bool { bloodamp.film.is_film(d) }
 
+/// Reads and opens a file. Films read the rest of theirs as they play.
+pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while std.sys.Fs.read_at(fd, data.len(), 4_194_304, mut data)? > 0 { if is_streamed(data) { break } }
+    } catch { _ => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    open_as(path, std.bytes.Bytes.into_vec(move data), like)?
+}
+
 pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } { open_as(path, data, bloodamp.tracks.Like {})? }
 
 /// Works out what `data` is from its contents, not its name. `like` is for films with several sounds.
@@ -117,6 +128,10 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
         .Away => (),
     }
 }
+
+/// Whether it still reads its file as it plays, and which parts of that are next, by their place and length.
+pub fn Song.is_film(s: Song) -> bool { s.dec is .Film { .. } }
+pub fn Song.needs(s: Song) -> Vec<(u64, u64)> { match s.dec { .Film { d } => d.needs(), _ => [] } }
 
 /// The pictures that go with it, if it's a film whose pictures can be shown.
 pub fn Song.shape(s: Song) -> Option<bloodamp.film.Shape> { match s.dec { .Film { d } => d.shape, _ => .None } }

@@ -37,6 +37,7 @@ pub struct Display {
     priv before: bloodamp.win.Placement = bloodamp.win.Placement {},
     priv wheel: i64 = 0,
     priv files: Vec<str> = [],
+    priv text: str = "",
     /// The child is in view.
     priv covered: bool = false,
     pub wide: u64 = 0,
@@ -242,7 +243,8 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
             0x0f => out.push(.Expose),
             0x10 => out.push(.Close),
             0x100 => if special(m.w) is .Some(sym) { out.push(.Key { sym }) },
-            0x102 => if m.w >= 32 && m.w < 127 { out.push(.Key { sym: m.w.to_u32() }) },
+            // Ctrl and V come as a letter of their own.
+            0x102 => if m.w == 0x16 { d.text = copied(); out.push(.Paste) } else if m.w >= 32 && m.w < 127 { out.push(.Key { sym: m.w.to_u32() }) },
             0x200 => {
                 // Only the last of several matters.
                 if !out.is_empty() && out[out.len() - 1] is .Move { .. } { let _ = out.pop() ?? bloodamp.x11.Event.Leave }
@@ -303,6 +305,34 @@ priv fn Display.take_files(mut d: Display, drop: u64) needs { bloodamp.win.Api }
 }
 
 pub fn Display.dropped(mut d: Display) -> Vec<str> { std.mem.replace(mut d.files, []) }
+
+/// The text that was pasted last.
+pub fn Display.pasted(mut d: Display) -> str { std.mem.replace(mut d.text, "") }
+
+/// The text that was copied last, whoever did. No more of it than an address could have.
+priv fn copied() -> str needs { bloodamp.win.Api } {
+    if !(std.os.target() is .Windows) { return "" }
+    // Only one program can have it open at a time, and most only for a moment.
+    let tries: u64 = 1
+    while bloodamp.win.Api.open_copied(0) == 0 {
+        if tries == 12 { return "" }
+        tries += 1
+        let _ = bloodamp.win.Api.wait(0, [], 10, 0, 0)
+    }
+    let text: Vec<u16> = []
+    let memory: u64 = bloodamp.win.Api.copied(13)
+    let from: u64 = if memory == 0 { 0 } else { bloodamp.win.Api.hold(memory) }
+    if from != 0 {
+        text = std.Vec.filled(std.num.min(bloodamp.win.Api.size_of(memory) / 2, 65536), 0u16)
+        let bytes: u64 = text.len() * 2
+        if bytes > 0 { bloodamp.win.Api.copy_text(mut text, from, bytes) }
+        let _ = bloodamp.win.Api.let_go(memory)
+    }
+    let _ = bloodamp.win.Api.close_copied()
+    let n: u64 = 0
+    while n < text.len() && text[n] != 0 { n += 1 }
+    bloodamp.win.narrow(text[0..n])
+}
 
 pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api } {
     if !(std.os.target() is .Windows) { return }

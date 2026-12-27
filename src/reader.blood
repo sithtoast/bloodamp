@@ -20,7 +20,7 @@ pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error
     try {
         let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        let _ = std.sys.Fs.read_at(fd, 0, 16, mut d)?
+        while d.len() < 16 { if std.sys.Fs.read_at(fd, d.len(), 16 - d.len(), mut d)? == 0 { break } }
     } catch { std.sys.IoError { .. } => fail bloodamp.pcm.Error { why: "it can't be read" } }
     if bloodamp.mp4.is_mp4(d) {
         let r: bloodamp.mp4.Reader = bloodamp.mp4.open(path)?
@@ -96,6 +96,13 @@ pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<i64> 
         }
         r.webm = .Some(w) }, .None => () }
     time
+}
+
+/// The parts of the file, by their place and length, that `next` will read.
+pub fn Reader.needs(r: Reader, number: u64) -> Vec<(u64, u64)> {
+    if r.mp4 is .Some(m) { return m.needs(number, AHEAD) }
+    if r.webm is .Some(w) { return [w.needs()] }
+    []
 }
 
 /// Goes to a place in the file that's no later than `to`. Pictures from there on can still need earlier ones.

@@ -29,7 +29,7 @@ test "folders lead up to the root" {
 
 test "dropped files are found by their addresses" {
     let l: str = "# from a test\r\nfile:///a/%C3%BC%20%23%25.mp4\r\nfile://localhost/b\r\nhttps://example.com/c\r\nfile:/d\r\nfile:///bad%zz\r\nfile://host"
-    assert bloodamp.browse.from_uris(l) == ["/a/ü #%.mp4", "/b", "/d"]
+    assert bloodamp.browse.from_uris(l) == ["/a/ü #%.mp4", "/b", "https://example.com/c", "/d"]
 }
 
 test "every folder has the way up, to the drives on Windows" {

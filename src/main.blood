@@ -4,7 +4,7 @@ namespace bloodamp
 
 @derive(cli.Command)
 pub struct Cli {
-    @cli.Command(positional: true, value_name: "FILE", help: "files and folders to play") files: Vec<str>,
+    @cli.Command(positional: true, value_name: "FILE", help: "files, folders and web addresses to play") files: Vec<str>,
     @cli.Command(last_wins: true, default: "100", value_name: "PERCENT", help: "how loud to start, 0 to 100") volume: u32,
     @cli.Command(last_wins: true, default: "0", value_name: "SECONDS", help: "how far into the first song to start") start: u64,
     @cli.Command(help: "play in a window instead of the terminal") window: bool,
@@ -12,18 +12,12 @@ pub struct Cli {
     @cli.Command(last_wins: true, default: "", value_name: "OUT", help: "write one song to a WAV file instead of playing it") wav: str,
 }
 
-priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
-    let data: std.bytes.Bytes = std.bytes.Bytes.new()
-    try {
-        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
-        defer std.sys.Fs.close_quiet(move fd)
-        while std.sys.Fs.read_at(fd, data.len(), 4_194_304, mut data)? > 0 { if bloodamp.song.is_streamed(data) { break } }
-    } catch { _ => fail bloodamp.pcm.Error { why: "it can't be read" } }
-    bloodamp.song.open(path, std.bytes.Bytes.into_vec(move data))?
+priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs, bloodamp.far.Web } fails { bloodamp.pcm.Error } {
+    try { bloodamp.song.load(path, bloodamp.tracks.Like {})? } catch { bloodamp.pcm.Error { why } => fail bloodamp.pcm.Error { why: bloodamp.far.reason(path, why) } }
 }
 
 /// Decodes a song from `start` seconds on into a WAV file of 32-bit floats.
-priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio } fails { bloodamp.pcm.Error } {
+priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio, bloodamp.far.Web } fails { bloodamp.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
     if start > 0 { s.seek(start * s.info.format.rate.to_u64()) }
     let done: bloodamp.save.Done = bloodamp.save.save(mut s, to, bloodamp.save.MOST)?
@@ -45,7 +39,7 @@ pub fn has_ending(name: str, endings: [str]) -> bool {
 }
 
 /// Prints what a file is.
-priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api } fails { bloodamp.pcm.Error } {
+priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api, bloodamp.far.Web } fails { bloodamp.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
     s.set_words(bloodamp.tracks.Like {})
     let i: bloodamp.pcm.Info = s.info.clone()
@@ -65,33 +59,58 @@ priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", "0.1.1", std.os.args())? } catch { u => return cli.report(u) }
-        let windowed: bool = c.window || std.os.target() is .Windows || bloodamp.mac.bundled()
-        let songs: Vec<str> = []
-        let search: bloodamp.browse.Search = bloodamp.browse.search(c.files)
-        while search.step(mut songs) {}
-        // A window can be opened first and filled later.
-        if songs.is_empty() && !(windowed && c.files.is_empty() && !c.info && c.wav.is_empty()) {
-            complain(if c.files.is_empty() { "name some files or folders to play (--help lists the options)" } else { "no music files there" })
-            return 2
+        // Files on the web are fetched in the background.
+        let far: bloodamp.far.Store = bloodamp.far.store()
+        let (state, work) = far.share().halves()
+        let code: u8 = 0
+        scope {
+            let a: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.far.work(state, work) }
+            let b: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.far.work(state, work) }
+            let d: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.far.work(state, work) }
+            let (files, wake) = far.share().halves()
+            let (web, wake_too) = far.share().halves()
+            provide { bloodamp.far.Files(files, wake), bloodamp.far.Live(web, wake_too) } { code = run(c); bloodamp.far.Web.stop() }
+            // Nobody has to wait for a server that doesn't answer.
+            if !far.is_quiet() { std.sys.Process.exit(code) }
+            a.cancel()
+            b.cancel()
+            d.cancel()
         }
-        if !c.wav.is_empty() && songs.len() > 1 { std.sys.Stdio.eprintln("bloodamp: --wav takes one song"); return 2 }
-        if c.info || !c.wav.is_empty() {
-            let failed: u8 = 0
-            for path in songs {
-                try { if c.info { show(path)? } else { save(path, c.wav, c.start)? } } catch {
-                    bloodamp.pcm.Error { why } => { std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why"); failed = 1 },
-                }
+        state.release_mutex()
+        work.release()
+        far.close()
+        code
+    }
+}
+
+/// Does what the command line says.
+priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, bloodamp.far.Web } {
+    let windowed: bool = c.window || std.os.target() is .Windows || bloodamp.mac.bundled()
+    let songs: Vec<str> = []
+    let search: bloodamp.browse.Search = bloodamp.browse.search(c.files)
+    while search.step(mut songs) {}
+    // A window can be opened first and filled later.
+    if songs.is_empty() && !(windowed && c.files.is_empty() && !c.info && c.wav.is_empty()) {
+        complain(if c.files.is_empty() { "name some files or folders to play (--help lists the options)" } else { "no music files there" })
+        return 2
+    }
+    if !c.wav.is_empty() && songs.len() > 1 { std.sys.Stdio.eprintln("bloodamp: --wav takes one song"); return 2 }
+    if c.info || !c.wav.is_empty() {
+        let failed: u8 = 0
+        for path in songs {
+            try { if c.info { show(path)? } else { save(path, c.wav, c.start)? } } catch {
+                bloodamp.pcm.Error { why } => { std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why"); failed = 1 },
             }
-            return failed
         }
-        let loud: u32 = std.num.min(c.volume, 100)
-        try {
-            let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, loud, c.start)? } }
-                else { bloodamp.player.play(move songs, loud, c.start, windowed)? }
-            if failed > 0 { 1 } else { 0 }
-        } catch {
-            bloodamp.pulse.Error { why } => { complain(why); 1 },
-            bloodamp.x11.Error { why } => { complain(why); 1 },
-        }
+        return failed
+    }
+    let loud: u32 = std.num.min(c.volume, 100)
+    try {
+        let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, loud, c.start)? } }
+            else { bloodamp.player.play(move songs, loud, c.start, windowed)? }
+        if failed > 0 { 1 } else { 0 }
+    } catch {
+        bloodamp.pulse.Error { why } => { complain(why); 1 },
+        bloodamp.x11.Error { why } => { complain(why); 1 },
     }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Plays music and films from the web, by the address of the file: on the command line, typed at the top of the file browser (`u`), pasted into the window, or dropped on it as a link on Linux and macOS. Servers need TLS 1.3 for `https`. The [README](https://github.com/sithtoast/bloodamp#from-the-web) says what else it takes.
 - On Windows the graphics chip scales and colours films too, through Vulkan, with the same result as before. A 1080p VP9 film at 60 pictures a second takes half the processor time it did in a window, and less than a third on the whole screen. It takes more memory, for the graphics driver. Without Vulkan, or if the chip can't go on, films are drawn as before.
 - On Windows the window is dark from the start, and no longer white for a moment when it opens.
 

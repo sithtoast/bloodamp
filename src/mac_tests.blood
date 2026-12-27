@@ -66,6 +66,17 @@ test "files that are opened twice in a row all come, and count as one drop" {
             let files: Vec<str> = d.dropped()
             assert files.len() == 2 && files[0] == "/a/One.flac" && bloodamp.mac.composed(files[1]) == "/a/Fête.mkv"
             assert d.events().is_empty() && d.dropped().is_empty()
+            // What's pasted, a link that's dropped, and nothing to paste.
+            bloodamp.mac.pass(line[1], [bloodamp.cocoa.PASTE, bloodamp.mac.text("https://a.b/ü"), 0, 0])
+            assert d.events().len() == 1 && d.pasted() == "https://a.b/ü" && d.pasted().is_empty()
+            let t: u64 = bloodamp.mac.text("https://a.b/c%20d.mp4")
+            let url: u64 = bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSURL"), bloodamp.mac.Api.sel(c"URLWithString:"), t)
+            let list: u64 = bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSArray"), bloodamp.mac.Api.sel(c"arrayWithObject:"), url)
+            bloodamp.mac.pass(line[1], [bloodamp.cocoa.DROP, bloodamp.mac.Api.ask(list, bloodamp.mac.Api.sel(c"retain")), 0, 0])
+            bloodamp.mac.Api.drop(t)
+            assert d.events().len() == 1 && d.dropped() == ["https://a.b/c%20d.mp4"]
+            bloodamp.mac.pass(line[1], [bloodamp.cocoa.PASTE, 0, 0, 0])
+            assert d.events().len() == 1 && d.pasted().is_empty()
             for fd in line { let _ = bloodamp.mac.Api.close(fd) }
         }
     }

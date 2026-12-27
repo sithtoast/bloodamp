@@ -31,6 +31,7 @@ priv const GLANCE: u64 = 2_000_000_000
 priv const KEY_F: u32 = 102
 priv const KEY_O: u32 = 111
 priv const KEY_V: u32 = 118
+priv const KEY_U: u32 = 117
 
 /// A song in the list.
 pub struct Row {
@@ -55,6 +56,8 @@ pub struct View {
     pub choices: Vec<bloodamp.tracks.Choice> = [],
     /// Which of a film's pictures is on, to tell it from the others.
     pub picture: [u64; 2] = [0; 2],
+    /// What it's waiting for, if that takes a while.
+    pub waiting: str = "",
     /// When this is, on the system's clock.
     pub now: u64 = 0,
 }
@@ -67,8 +70,8 @@ pub enum Spot {
     /// The button for a film's sounds and words, what it opens, and what there is to choose there.
     Tracks, Menu
     Choice { n: u64 }
-    /// These are in the browser: its close button, the folder above, all files, the list's handle.
-    Shut, Up, All, Rail
+    /// These are in the browser: its close button, the folder above, all files, the list's handle, where to type an address.
+    Shut, Up, All, Rail, Address
     Place { n: u64 }
     Item { n: u64 }
 }
@@ -125,6 +128,8 @@ pub linear struct Window {
     /// Something that went wrong, and until when to say so.
     priv notice: str = "",
     priv notice_end: u64 = 0,
+    /// What the player is waiting for.
+    priv waiting: str = "",
     /// A film's sounds and words, whether they're in view, and the first line of them that is.
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
@@ -166,6 +171,9 @@ pub fn Window.say(mut w: Window, text: str) { w.notice = text.clone(); w.notice_
 
 /// The same, but not for as long.
 pub fn Window.mention(mut w: Window, text: str) { w.say(text); w.notice_end = w.now + GLANCE }
+
+/// Whether that's what it says the player is waiting for.
+pub fn Window.has_waiting(w: Window, text: str) -> bool { w.waiting == text }
 
 /// What has been picked or dropped since last time.
 pub fn Window.take_wanted(mut w: Window) -> Vec<str> { std.mem.replace(mut w.wanted, []) }
@@ -331,6 +339,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
                 w.stirred = v.now
                 if w.browser.on { w.shelf_key(sym, mut out) }
                 else if sym == KEY_O { w.browse(v.path) }
+                else if sym == KEY_U { w.browse(v.path); w.type_address(true) }
                 else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
                 else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
                 else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
@@ -341,8 +350,9 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Drag { on } => { w.dragged = on; w.changed = true },
             .Drop => {
                 w.wanted = w.x.dropped()
-                if w.wanted.is_empty() { w.say("That isn't a file on this computer") } else { w.stop_browsing() }
+                if w.wanted.is_empty() { w.say("That's neither a file on this computer nor a web address") } else { w.stop_browsing() }
             },
+            .Paste => { w.stirred = v.now; w.paste(w.x.pasted()) },
             .Expose => w.stale = true,
             .Size { w: wide, h: high } => if wide != w.c.w || high != w.c.h {
                 w.c.resize(std.num.clamp(wide, 1, 16000), std.num.clamp(high, 1, 16000))
@@ -476,6 +486,7 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
     w.set_choices(v)
     w.now = v.now
     if v.now >= w.notice_end { w.notice = "" }
+    if w.waiting != v.waiting { w.waiting = v.waiting.clone(); w.changed = true }
     w.lit = w.shows_controls(v.now)
     w.x.pointer(w.lit || w.browser.on)
     let l: Layout = w.layout()
@@ -510,13 +521,13 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
     // If the display draws the film, the canvas only has what's on it. Most pictures change nothing there.
-    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && w.notice.is_empty() && p.w > 0
+    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
     let same: bool = plain && !w.changed && !w.stale && w.wrote is .Some(s) && s == v.words
     if same && w.x.film(p, v.picture, f, at) { return }
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
-    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && w.notice.is_empty()
+    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && w.notice.is_empty() && w.waiting.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
     if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
     let under: bool = w.lay_film(v, p, f, at)

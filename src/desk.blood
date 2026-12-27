@@ -58,6 +58,8 @@ pub fn Display.wide(d: Display) -> u64 { if std.os.target() is .Windows { d.g.wi
 pub fn Display.high(d: Display) -> u64 { if std.os.target() is .Windows { d.g.high } else if std.os.target() is .MacOs { d.m.high } else { d.x.high } }
 
 pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.events() } else if std.os.target() is .MacOs { d.m.events() } else { d.x.events() } }
+/// The text that was pasted last.
+pub fn Display.pasted(mut d: Display) -> str { if std.os.target() is .Windows { d.g.pasted() } else if std.os.target() is .MacOs { d.m.pasted() } else { d.x.pasted() } }
 /// The files that were dropped last.
 pub fn Display.dropped(mut d: Display) -> Vec<str> { if std.os.target() is .Windows { d.g.dropped() } else if std.os.target() is .MacOs { d.m.dropped() } else { bloodamp.browse.from_uris(d.x.dropped()) } }
 pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.pointer(on) } else if std.os.target() is .MacOs { d.m.pointer(on) } else { d.x.pointer(on) } }
