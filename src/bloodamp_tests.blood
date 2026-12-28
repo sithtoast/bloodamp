@@ -17,39 +17,13 @@ test "file names are matched whatever their capitals" {
     assert !has_ending("song.ogg", [".wav", ".flac", ".mp3"])
 }
 
-test "titles can't steer the terminal" { assert bloodamp.tags.clean("a\x1b[2Jb\nc ") == "a[2Jbc" }
-
-test "bits past the end read as zeros" {
-    let at: u64 = 4
-    assert bloodamp.bits.read(b"\x0f\xf0", mut at, 8) == 0xff
-    assert bloodamp.bits.read(b"\x0f\xf0", mut at, 32) == 0
-    at = 0
-    assert bloodamp.bits.read_signed(b"\x80", mut at, 4) == -8
-}
-
-test "a small WAV file decodes, and can be moved about in" {
-    let file: [u8; 52] = b"RIFF\x2c\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00\x40\x00\x80\x00\xc0"
-    let w: bloodamp.wav.Decoder = bloodamp.wav.open(file)?
-    let out: Vec<f32> = []
-    assert w.next(file, mut out) == 4 && w.next(file, mut out) == 0
-    assert out[0] == 0.0 && out[1] == 0.5 && out[2] == -1.0 && out[3] == -0.5
-    w.seek(3)
-    out.clear()
-    assert w.next(file, mut out) == 1 && out[0] == -0.5
-}
+test "titles can't steer the terminal" { assert korotkoff.tags.clean("a\x1b[2Jb\nc ") == "a[2Jbc" }
 
 test "what isn't music is refused" {
     provide { std.sys.Host } {
-        let refused: bool = try { let _ = bloodamp.song.open("x", b"just some words, not a song at all")?; false } catch { bloodamp.pcm.Error { .. } => true }
+        let refused: bool = try { let _ = bloodamp.song.open("x", b"just some words, not a song at all")?; false } catch { korotkoff.pcm.Error { .. } => true }
         assert refused
     }
-}
-
-test "bits of a Vorbis packet come lowest first" {
-    let at: u64 = 0
-    assert bloodamp.vorbis.read(b"\xa5\x01\x00\x00\x00\x00\x00\x00\x00", mut at, 4) == 5
-    assert bloodamp.vorbis.read(b"\xa5\x01\x00\x00\x00\x00\x00\x00\x00", mut at, 5) == 26
-    assert at == 9
 }
 
 /// A MOD file with one pattern, which plays one looped square wave.
@@ -99,7 +73,7 @@ test "a song is saved whole, or not at all" {
         assert bloodamp.save.save(mut s, "a.wav", size)?.frames == s.info.frames
         let file: Vec<u8> = std.sys.Fs.read("a.wav")?
         assert file.len() == size + 44
-        let w: bloodamp.wav.Decoder = bloodamp.wav.open(file)?
+        let w: korotkoff.wav.Decoder = korotkoff.wav.open(file)?
         assert w.info.frames == s.info.frames && w.info.format == s.info.format
         s.seek(0)
         let (all, back): (Vec<f32>, Vec<f32>) = ([], [])
@@ -108,7 +82,7 @@ test "a song is saved whole, or not at all" {
         assert all == back
         // One byte too few to hold it. What was there before stays, and nothing else is left behind.
         s.seek(0)
-        let refused: bool = try { let _ = bloodamp.save.save(mut s, "a.wav", size - 1)?; false } catch { bloodamp.pcm.Error { .. } => true }
+        let refused: bool = try { let _ = bloodamp.save.save(mut s, "a.wav", size - 1)?; false } catch { korotkoff.pcm.Error { .. } => true }
         assert refused && std.sys.Fs.read("a.wav")? == file && std.sys.Fs.list(".")?.len() == 1
     }
 }

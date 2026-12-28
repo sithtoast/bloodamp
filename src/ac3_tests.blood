@@ -34,18 +34,6 @@ priv fn tones() -> Vec<u8> {
     d
 }
 
-/// The packets in it, 128 bytes each.
-priv fn packets() -> Vec<Vec<u8>> {
-    let d: Vec<u8> = tones()
-    let all: Vec<Vec<u8>> = []
-    loop (at: u64 = 0) {
-        if at + 128 > d.len() { break }
-        if d[at] == 0x0b && d[at + 1] == 0x77 { all.push(d[at..at + 128].to_vec()); continue(at + 128) }
-        continue(at + 1)
-    }
-    all
-}
-
 priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.00002 }
 
 test "AC-3 in a film sounds as libavcodec makes it" {
@@ -67,42 +55,4 @@ test "AC-3 in a film sounds as libavcodec makes it" {
         assert rest.len() == out.len() - 10000
         for i in 0..rest.len() { assert near(rest[i], out[10000 + i]) }
     }
-}
-
-test "a damaged packet of AC-3 is silent, and the next one isn't" {
-    let all: Vec<Vec<u8>> = packets()
-    assert all.len() == 7
-    let whole: Vec<f32> = []
-    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
-    for p in all { let _ = d.feed(p, mut whole) }
-    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
-    all[3][60] = all[3][60] ^ 16
-    let out: Vec<f32> = []
-    for p in all { assert d.feed(p, mut out) == bloodamp.ac3.FRAMES }
-    assert d.bad == 1
-    // The sound before fades out over the first block.
-    for i in 9728..12288u64 { assert out[i] == 0.0 }
-    // One packet on, it's just as if nothing had been wrong.
-    assert near(out[10000 * 2], whole[10000 * 2]) && near(out[10001 * 2], whole[10001 * 2]) && whole[10000 * 2].abs() + whole[10001 * 2].abs() > 0.01
-    // Half a packet is damaged too, but takes as long as a whole one.
-    assert d.feed(all[0][..70], mut out) == bloodamp.ac3.FRAMES && d.bad == 2
-}
-
-test "a stream of AC-3 whose checksums are all wrong still plays" {
-    let all: Vec<Vec<u8>> = packets()
-    let (good, wrong): (Vec<f32>, Vec<f32>) = ([], [])
-    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
-    for p in all { let _ = d.feed(p, mut good) }
-    let d: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(all[0])?
-    for p in mut all { p[126] = p[126] ^ 1; let _ = d.feed(p, mut wrong) }
-    assert d.bad == 0 && good == wrong
-}
-
-test "what comes after E-AC-3 isn't taken for either" {
-    let p: Vec<u8> = packets()[0].clone()
-    assert bloodamp.ac3.is_ac3(p) && !bloodamp.ac3.is_ac3(p[..100])
-    p[5] = 17 << 3
-    assert !bloodamp.ac3.is_ac3(p)
-    let failed: bool = try { let _ = bloodamp.ac3.decoder(p)?; false } catch { bloodamp.pcm.Error { .. } => true }
-    assert failed
 }

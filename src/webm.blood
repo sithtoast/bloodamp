@@ -157,7 +157,7 @@ priv fn real(d: [u8], p: Part) -> f64 {
     if x > 0.0 && x < 1.0e18 { x } else { 0.0 }
 }
 
-priv fn text(d: [u8], p: Part) -> str { bloodamp.tags.clean(std.text.from_utf8_lossy(d[p.from..std.num.min(p.to, p.from + 4096)])) }
+priv fn text(d: [u8], p: Part) -> str { korotkoff.tags.clean(std.text.from_utf8_lossy(d[p.from..std.num.min(p.to, p.from + 4096)])) }
 
 /// Makes sure that `n` bytes from `at` on are in memory. False if the file ends before that.
 priv fn Reader.have(mut r: Reader, at: u64, n: u64) -> bool needs { std.sys.Fs } {
@@ -187,14 +187,14 @@ priv fn Reader.contents(mut r: Reader, p: Part) -> Vec<u8> needs { std.sys.Fs } 
 }
 
 /// Opens a file and learns what's in it.
-pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let r: Reader = Reader { path: path.clone() }
     try {
         let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         r.size = std.sys.Fs.size(fd)?
-    } catch { std.sys.IoError { .. } => fail bloodamp.pcm.Error { why: "it can't be read" } }
-    let broken: bloodamp.pcm.Error = bloodamp.pcm.Error { why: "it's a damaged WebM file" }
+    } catch { std.sys.IoError { .. } => fail korotkoff.pcm.Error { why: "it can't be read" } }
+    let broken: korotkoff.pcm.Error = korotkoff.pcm.Error { why: "it's a damaged WebM file" }
     let .Some(head) = r.part(0) else { fail broken }
     if head.id != EBML { fail broken }
     let d: Vec<u8> = r.contents(head)

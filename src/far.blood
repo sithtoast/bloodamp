@@ -501,7 +501,7 @@ priv fn request(url: str, from: u64) -> http.ClientRequest fails { Trouble } {
 priv fn blame(k: http.RequestError) -> Trouble {
     match k {
         .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure => Trouble { why: "its address makes no sense", last: true },
-        .Dns { host, .. } => Trouble { why: "there's no server called ${bloodamp.tags.clean(host)}, or no way to the internet" },
+        .Dns { host, .. } => Trouble { why: "there's no server called ${korotkoff.tags.clean(host)}, or no way to the internet" },
         .Tls { kind, detail } => match kind {
             .BadCert | .UnknownCa | .HostnameMismatch | .Expired => Trouble { why: "its server can't prove that it's the right one", last: true },
             .Handshake if detail.contains("Alert") => Trouble { why: "its server only knows older encryption than TLS 1.3", last: true },

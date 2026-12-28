@@ -55,8 +55,8 @@ priv fn xm_envelope(h: [u8], points: u64, count: u8, flags: u8, hold: u8, from: 
     e
 }
 
-pub fn load_xm(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
-    if u16_at(d, 58) < 0x0104 { fail bloodamp.pcm.Error { why: "it's an XM file from before FastTracker 2.04, which isn't supported" } }
+pub fn load_xm(d: [u8]) -> Module fails { korotkoff.pcm.Error } {
+    if u16_at(d, 58) < 0x0104 { fail korotkoff.pcm.Error { why: "it's an XM file from before FastTracker 2.04, which isn't supported" } }
     let size: u64 = std.bytes.load_u32_le(d, 60).to_u64()
     let length: u64 = std.num.min(u16_at(d, 64), 256)
     if size < 20 || 60 + size > d.len() || d.len() < 80 + length { fail cut_off() }
@@ -68,7 +68,7 @@ pub fn load_xm(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
     if own || d[38..58].eq(b"Fasttracker II clone") { m.ft2 = true; m.level = 0.265 }
     let patterns: u64 = u16_at(d, 70)
     let instruments: u64 = u16_at(d, 72)
-    if m.channels == 0 || m.channels > 128 || patterns > 256 || instruments > 256 { fail bloodamp.pcm.Error { why: "its XM header is damaged" } }
+    if m.channels == 0 || m.channels > 128 || patterns > 256 || instruments > 256 { fail korotkoff.pcm.Error { why: "its XM header is damaged" } }
     if u16_at(d, 76) > 0 { m.speed = std.num.min(u16_at(d, 76), 31) }
     if u16_at(d, 78) >= 32 { m.tempo = std.num.min(u16_at(d, 78), 1000) }
     let at: u64 = 60 + size

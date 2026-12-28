@@ -130,19 +130,19 @@ test "a film's index has to be there" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         // This one has it at the end.
         std.sys.Fs.write("/a.mp4", tiny_mp4()[0..1200].to_vec())?
-        let why: str = try { let _ = bloodamp.film.open("/a.mp4")?; "" } catch { bloodamp.pcm.Error { why } => why }
+        let why: str = try { let _ = bloodamp.film.open("/a.mp4")?; "" } catch { korotkoff.pcm.Error { why } => why }
         assert why == "it's an MP4 file without its index, so it was probably never finished"
     }
 }
 
 test "kinds of AAC are told apart" {
-    let plain: bloodamp.aac.Decoder = bloodamp.aac.decoder([0x12u8, 0x10])?
-    assert plain.info.format == bloodamp.pcm.Format { rate: 44100, channels: 2 } && !plain.dull
+    let plain: korotkoff.aac.Decoder = korotkoff.aac.decoder([0x12u8, 0x10])?
+    assert plain.info.format == korotkoff.pcm.Format { rate: 44100, channels: 2 } && !plain.dull
     // 22050 Hz inside of 44100 Hz.
-    let half: bloodamp.aac.Decoder = bloodamp.aac.decoder([0x2bu8, 0x92, 0x08, 0x00])?
+    let half: korotkoff.aac.Decoder = korotkoff.aac.decoder([0x2bu8, 0x92, 0x08, 0x00])?
     assert half.dull && half.info.format.rate == 22050
-    let why: str = try { let _ = bloodamp.aac.decoder([0x0au8, 0x10])?; "" } catch { bloodamp.pcm.Error { why } => why }
-    assert why == "its sound is AAC Main, which Bloodamp can't play yet"
+    let why: str = try { let _ = korotkoff.aac.decoder([0x0au8, 0x10])?; "" } catch { korotkoff.pcm.Error { why } => why }
+    assert why == "its sound is AAC Main, which can't be played yet"
     // Rubbish makes silence, not a crash.
     let out: Vec<f32> = []
     assert plain.feed([0x21u8, 0xff, 0x13, 0x99, 0x7e], mut out) == 1024 && plain.bad == 1

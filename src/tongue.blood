@@ -45,7 +45,7 @@ pub fn is_known(code: str) -> bool { find(parts(code).0).is_some() }
 /// A language's name, or its letters if there's none for them. Nothing for those that say it's not known, or
 /// that there isn't one.
 pub fn name(code: str) -> str {
-    let (letters, rest) = parts(bloodamp.tags.clean(code))
+    let (letters, rest) = parts(korotkoff.tags.clean(code))
     if letters.len() < 2 { return "" }
     match std.text.ascii_lower_str(letters) { "und" | "mis" | "mul" | "zxx" | "qaa" => return "", _ => () }
     let long: str = find(letters) ?? letters

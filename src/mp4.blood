@@ -117,13 +117,13 @@ priv fn Reader.contents(mut r: Reader, from: u64, to: u64) -> Vec<u8> needs { st
 }
 
 /// Opens a file and learns what's in it.
-pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let r: Reader = Reader { path: path.clone() }
     try {
         let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         r.size = std.sys.Fs.size(fd)?
-    } catch { std.sys.IoError { .. } => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    } catch { std.sys.IoError { .. } => fail korotkoff.pcm.Error { why: "it can't be read" } }
     let at: u64 = 0
     let known: bool = false
     while at + 8 <= r.size {
@@ -144,7 +144,7 @@ pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error
         if id == MOOF && known { let d: Vec<u8> = r.contents(from, to); r.learn_piece(d, at) }
         at = to
     }
-    if !known || r.tracks.is_empty() { fail bloodamp.pcm.Error { why: if known { "it has no pictures or sound in it" } else { "it's an MP4 file without its index, so it was probably never finished" } } }
+    if !known || r.tracks.is_empty() { fail korotkoff.pcm.Error { why: if known { "it has no pictures or sound in it" } else { "it's an MP4 file without its index, so it was probably never finished" } } }
     r.piece = PIECE
     for i in 0..r.lists.len() {
         // A music shop's own way to say what's to be left out, if the usual one isn't used.
@@ -239,7 +239,7 @@ priv fn Reader.learn_track(mut r: Reader, d: [u8]) {
             },
             UDTA => loop (at: u64 = 0) {
                 let .Some(q) = child(e, mut at) else { break }
-                if q.id == 0x6e616d65 { t.name = bloodamp.tags.clean(std.text.from_utf8_lossy(e[q.from..std.num.min(q.to, q.from + 4096)])) }
+                if q.id == 0x6e616d65 { t.name = korotkoff.tags.clean(std.text.from_utf8_lossy(e[q.from..std.num.min(q.to, q.from + 4096)])) }
                 continue(at)
             },
             0x6d646961 => loop (at: u64 = 0) {
@@ -379,11 +379,11 @@ priv fn learn_codec(d: [u8], mut t: bloodamp.webm.Track) {
     let e: [u8] = d[p.from..p.to]
     t.codec = match p.id {
         0x61766331 | 0x61766333 => "V_MPEG4/ISO/AVC", 0x68766331 | 0x68657631 => "V_MPEGH/ISO/HEVC", 0x61763031 => "V_AV1", 0x76703038 => "V_VP8",
-        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 | 0x6d730055 => "A_MPEG/L3",
+        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 | 0x6d730055 => "A_MPEG/L3", 0x2e6d7032 | 0x6d730050 => "A_MPEG/L2",
         0x74783367 => "S_TX3G", 0x77767474 => "S_WVTT",
         0x64747363 | 0x64747368 | 0x6474736c | 0x64747365 => "A_DTS", 0x6d6c7061 => "A_TRUEHD",
         0x616c6163 => "ALAC", 0x6d703476 => "MPEG-4 video", 0x656e6376 | 0x656e6361 => "locked",
-        _ => bloodamp.tags.clean(std.text.from_utf8_lossy(d[p.from - 4..p.from])),
+        _ => korotkoff.tags.clean(std.text.from_utf8_lossy(d[p.from - 4..p.from])),
     }
     if t.codec == "locked" { t.codec = if t.kind == 1 { "locked pictures" } else { "locked sound" }; t.packed = true }
     if t.kind == bloodamp.webm.WORDS { t.forced = t.codec == "S_TX3G" && word(e, 8) >> 31 == 1; return }
@@ -472,7 +472,7 @@ priv fn Reader.learn_tags(mut r: Reader, d: [u8], deep: u64) {
                 let .Some(q) = child(e, mut at) else { break }
                 let f: [u8] = e[q.from..std.num.min(q.to, q.from + 4096)]
                 if q.id == 0x6e616d65 && f.len() > 4 { name = std.text.from_utf8_lossy(f[4..]) }
-                if q.id == DATA && f.len() > 8 { what = bloodamp.tags.clean(std.text.from_utf8_lossy(f[8..])) }
+                if q.id == DATA && f.len() > 8 { what = korotkoff.tags.clean(std.text.from_utf8_lossy(f[8..])) }
                 continue(at)
             }
             if p.id == 0xa96e_616d { r.title = what } else if p.id == 0xa941_5254 { r.artist = what }

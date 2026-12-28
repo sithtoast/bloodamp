@@ -81,7 +81,7 @@ pub struct State {
 }
 
 pub struct Decoder {
-    pub info: bloodamp.pcm.Info,
+    pub info: korotkoff.pcm.Info,
     priv m: Module,
     priv s: State,
     priv table: Vec<f32>,
@@ -112,8 +112,8 @@ priv fn duration(m: Module) -> u64 {
     frames
 }
 
-pub fn open(move m: Module) -> Decoder fails { bloodamp.pcm.Error } {
-    if m.patterns.is_empty() || m.samples.is_empty() { fail bloodamp.pcm.Error { why: "it has no music in it" } }
+pub fn open(move m: Module) -> Decoder fails { korotkoff.pcm.Error } {
+    if m.patterns.is_empty() || m.samples.is_empty() { fail korotkoff.pcm.Error { why: "it has no music in it" } }
     let frames: u64 = duration(m)
     if m.amiga && frames > 600 * RATE.to_u64() {
         // The first ProTrackers had no tempo, only speed. Such a song seems to go on forever.
@@ -121,9 +121,9 @@ pub fn open(move m: Module) -> Decoder fails { bloodamp.pcm.Error } {
         let other: u64 = duration(m)
         if other < frames { frames = other } else { m.refreshes = false }
     }
-    if frames == 0 { fail bloodamp.pcm.Error { why: "it has no music in it" } }
-    let info: bloodamp.pcm.Info = bloodamp.pcm.Info {
-        kind: m.label.clone(), format: bloodamp.pcm.Format { rate: RATE, channels: 2 }, frames: std.num.min(frames, LONGEST), title: m.title.clone(),
+    if frames == 0 { fail korotkoff.pcm.Error { why: "it has no music in it" } }
+    let info: korotkoff.pcm.Info = korotkoff.pcm.Info {
+        kind: m.label.clone(), format: korotkoff.pcm.Format { rate: RATE, channels: 2 }, frames: std.num.min(frames, LONGEST), title: m.title.clone(),
         note: "${m.channels} channels",
     }
     let start: State = fresh(m)

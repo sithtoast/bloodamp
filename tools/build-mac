@@ -119,7 +119,7 @@ cat >"$new/Info.plist" <<XML
     <key>NSNetworkVolumesUsageDescription</key><string>Bloodamp plays the music and films you have on that disk, and looks for subtitles beside films.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
-$(kind Music wav flac mp3 ogg oga opus m4a)
+$(kind Music wav flac mp2 mp3 ogg oga opus m4a)
 $(kind "Tracker music" mod s3m xm it)
 $(kind Film webm mkv mp4 m4v mov)
     </array>

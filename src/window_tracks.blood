@@ -81,7 +81,7 @@ pub fn Window.draw_menu(mut w: Window, l: Layout) {
         let over: bool = w.over == Spot.Choice { n: n } && !c.bad
         if over { w.c.round(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 6.0 * u, LIFT) }
         if c.on { w.c.round(k.x + 14.0 * u, y + (LINE * 0.5 - 4.0) * u, 8.0 * u, 8.0 * u, 4.0 * u, BLOOD) }
-        let name: str = w.text.fit(bloodamp.tags.clean(c.name), 13.0 * u, k.w - 46.0 * u)
+        let name: str = w.text.fit(korotkoff.tags.clean(c.name), 13.0 * u, k.w - 46.0 * u)
         let _ = w.text.write(mut w.c, name, k.x + 30.0 * u, base, 13.0 * u, if c.bad { FAINT } else if c.on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
     if k.fit == all.len() { return }

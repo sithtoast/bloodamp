@@ -4,9 +4,9 @@ A player for music in the terminal, and for music and video in a window, written
 
 It plays:
 
-- WAV, FLAC, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
+- WAV, FLAC, MP2, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9 or AV1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9 or AV1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
 - M4A: AAC sound on its own
 
@@ -119,7 +119,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
 - S3M files for AdLib cards. In a song that mixes both, only the sampled instruments are heard.
 - MOD files with 15 samples, or without a known mark, and XM files from before FastTracker 2.04
-- MP3 files that change sample rate partway: only the parts at the first rate are played
+- MP2 and MP3 files that change sample rate partway: only the parts at the first rate are played
 - Tracker music sounds close to other players, not the same: they all differ in small ways. Songs that rely on a tracker's odder habits can be off.
 - In the window: kerning, and scripts written from right to left. Letters that no font at hand has show as boxes.
 - Music files are read into memory whole, so a very large WAV takes as much memory as its size
@@ -127,9 +127,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 ## Layout
 
 - `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on all systems. On Linux they use `pulse.blood` and `x11.blood`, on Windows `wave.blood` and `glass.blood`, and on macOS `queue.blood` and `cocoa.blood`. `win.blood` and `mac.blood` list the functions of Windows and macOS that are called.
-- `src/wav.blood`, `flac.blood`, `mp3.blood`, `mp3_frame.blood`: the decoders. `song.blood` picks one, and `save.blood` writes what comes out to a file.
-- `src/ogg.blood`, `vorbis.blood`, `vorbis_setup.blood`, `vorbis_block.blood`: Ogg files and Vorbis
-- `src/opus.blood`: Opus packets, and `opus_file.blood` Ogg files with them. `opus_code.blood` reads the numbers. `opus_voice.blood` is the half for speech, with `opus_fill.blood` for what's missing and for getting to 48 kHz. `opus_music.blood` is the half for music, with `opus_share.blood` for how bits are shared out, `opus_bands.blood` for the shapes of bands and `opus_guess.blood` for what's missing. `opus_tables.blood` has the numbers.
+- Sound comes from [Korotkoff](https://github.com/sithtoast/korotkoff), and DTS, TrueHD and MLP from [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). Both are packages that began as the decoders here. `src/song.blood` picks the decoder for a file, and `save.blood` writes what comes out to a file.
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
@@ -137,16 +135,11 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles.
 - H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.
 - `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.
-- `src/aac.blood`, `aac_tables.blood`: AAC sound
-- `src/ac3.blood`, `ac3_tables.blood`: AC-3 sound. `eac3.blood` and `eac3_tables.blood` add what E-AC-3 has more.
-- `src/dts.blood`: DTS sound. `dts_turn.blood` turns its frequency bands into sound, `dts_lossless.blood` reads what makes it Master Audio, and `dts_tables.blood` has the numbers.
-- `src/truehd.blood`: TrueHD and MLP sound
 - `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it.
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. What they share with H.264 is in Angiogram.
 - `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
 - `src/av1.blood`: AV1 pictures. `av1_head.blood` reads what comes before each, `av1_odds.blood` how likely everything is, `av1_read.blood` the blocks, with `av1_near.blood` for how those around them move and `av1_numbers.blood` for what's corrected. `av1_make.blood` makes them, with `av1_still.blood` for squares that go by their surroundings, `av1_move.blood` for those that move and `av1_turn.blood` for corrections. `av1_smooth.blood` smooths the seams, `av1_clean.blood` clears rings and restores what was lost, and `av1_show.blood` adds film grain and brings them down to 8 bits. `av1_tables.blood` has the numbers.
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. On macOS and Windows `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
-- `src/tags.blood`: titles and artists
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.
 

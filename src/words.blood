@@ -357,7 +357,7 @@ pub fn beside(path: str) -> Vec<List> needs { std.sys.Fs, bloodamp.mac.Api } {
                 let t: str = bloodamp.tongue.name(part)
                 if std.text.ascii_lower_str(part) == "forced" { l.forced = true } else if l.tongue.is_empty() && !t.is_empty() && bloodamp.tongue.is_known(part) { l.tongue = t } else { rest = "$rest $part" }
             }
-            l.name = bloodamp.tags.clean(rest)
+            l.name = korotkoff.tags.clean(rest)
         }
         out.push(l)
     }

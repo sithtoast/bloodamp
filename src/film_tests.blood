@@ -94,7 +94,7 @@ test "sound in a film says what isn't supported" {
         // The codec's name, with another number.
         for i in 0..d.len() - 5 { if d[i..i + 5].eq(b"V_VP8") { d[i + 4] = '9' } }
         std.sys.Fs.write("/a.webm", d)?
-        let why: str = try { let _ = bloodamp.film.open("/a.webm")?; "" } catch { bloodamp.pcm.Error { why } => why }
+        let why: str = try { let _ = bloodamp.film.open("/a.webm")?; "" } catch { korotkoff.pcm.Error { why } => why }
         assert why == "it holds VP9, which Bloodamp can't play yet"
     }
 }

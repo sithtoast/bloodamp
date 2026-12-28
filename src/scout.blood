@@ -56,12 +56,12 @@ priv fn run(move j: Job) -> Done needs { bloodamp.mac.Api, bloodamp.far.Web, std
             s
         } }
         if pick is .Some(p) {
-            if p.0 { try { s.choose_voice(p.1)? } catch { bloodamp.pcm.Error { why } => out.refused = .Some(why) } }
+            if p.0 { try { s.choose_voice(p.1)? } catch { korotkoff.pcm.Error { why } => out.refused = .Some(why) } }
             else { s.choose_words(if p.1 == bloodamp.tracks.OFF { .None } else { .Some(p.1) }) }
         }
         if ms > 0 || s.pos() > 0 { s.seek(ms * s.info.format.rate.to_u64() / 1000) }
         out.song = .Some(s)
-    } catch { bloodamp.pcm.Error { why } => out.why = bloodamp.far.reason(path, why) }
+    } catch { korotkoff.pcm.Error { why } => out.why = bloodamp.far.reason(path, why) }
     out
 }
 

@@ -77,7 +77,7 @@ pub fn Window.type_address(mut w: Window, only: bool) {
 /// Text that was pasted. It's added to the address if one is being typed, and else played if it's one.
 pub fn Window.paste(mut w: Window, text: str) {
     if w.browser.on && w.browser.typing {
-        for l in text.lines() { if !l.trim().is_empty() { w.add_typed(bloodamp.tags.clean(l.trim())); return } }
+        for l in text.lines() { if !l.trim().is_empty() { w.add_typed(korotkoff.tags.clean(l.trim())); return } }
         return
     }
     let .Some(to) = bloodamp.far.address(text) else { w.say("What was copied isn't a web address"); return }
@@ -387,7 +387,7 @@ pub fn Window.draw_browser(mut w: Window) {
             w.c.polygon([(x - 0.5 * u, mid - 7.0 * u), (x + 5.0 * u, mid - 4.0 * u), (x + 5.0 * u, mid - 1.0 * u), (x - 0.5 * u, mid - 4.0 * u)], color)
         }
         let from: f32 = s.left + 26.0 * u
-        let name: str = w.text.fit(bloodamp.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
+        let name: str = w.text.fit(korotkoff.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
         let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
     if w.browser.items.is_empty() { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
@@ -433,7 +433,7 @@ pub fn Window.draw_browser(mut w: Window) {
         w.c.round(x - 1.25 * u, s.path - 1.0 * u, 2.5 * u, 7.0 * u, 0.0, color)
     }
     let from: f32 = s.left + (if top { 0.0 } else { 26.0 * u })
-    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { bloodamp.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from)
+    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from)
     let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { DIM })
 
     let folders: u64 = w.browser.items.len() - w.browser.files
