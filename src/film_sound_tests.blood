@@ -275,6 +275,35 @@ test "MP2 plays from a film, whatever that calls it, and from a file" {
     }
 }
 
+test "MP2 that starts in the middle of a frame plays from the next one" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let data: Vec<u8> = unhex(MP2_ONE)
+        let whole: bloodamp.song.Song = bloodamp.song.open("a.mp2", data.clone())?
+        let all: Vec<f32> = []
+        while whole.next(mut all) > 0 {}
+        // The first frame is cut, and only silence comes before the second in the other.
+        let gap: Vec<u8> = std.Vec.filled(1000, 0u8)
+        for x in data[96..] { gap.push(x) }
+        for d in [data[50..].to_vec(), gap] {
+            let s: bloodamp.song.Song = bloodamp.song.open("a.mp2", d.clone())?
+            assert s.info.kind == "MP2" && s.info.frames == 4 * 1152 && s.bad() == 0
+            let out: Vec<f32> = []
+            while s.next(mut out) > 0 {}
+            assert out.len() == 4 * 1152
+            // The filters need a frame to settle.
+            for i in 1152..4 * 1152u64 { assert (out[i] - all[i + 1152]).abs() < 0.00001 }
+        }
+        // One frame between two that are cut isn't enough to be sure, and films of other kinds have MP2 in pieces.
+        let avi: Vec<u8> = b"RIFF".to_vec()
+        let mpeg: Vec<u8> = b"\x00\x00\x01\xba".to_vec()
+        for x in data { avi.push(x); mpeg.push(x) }
+        for d in [data[150..380].to_vec(), avi, mpeg] {
+            let refused: bool = try { let _ = bloodamp.song.open("a.mp2", d.clone())?; false } catch { korotkoff.pcm.Error { why } => why == "it isn't a kind of file Bloodamp knows" }
+            assert refused
+        }
+    }
+}
+
 test "MP3 in a film sounds as libavcodec makes it" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         let (out, what, bad) = play(sound_film("A_MPEG/L3", [], MP3_SIZES, unhex(MP3), 1152))?

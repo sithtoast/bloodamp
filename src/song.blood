@@ -36,6 +36,12 @@ pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } 
     open_as(path, std.bytes.Bytes.into_vec(move data), like)?
 }
 
+/// Whether `d` starts as an AVI or MPEG film does. Neither can be played, and MP2 found in the pieces of one would have gaps.
+priv fn is_unknown_film(d: [u8]) -> bool { d.len() >= 4 && (d[0..4].eq(b"RIFF") || d[0..4].eq(b"\x00\x00\x01\xba")) }
+
+/// What to say when a decoder gives `why`, which is empty if the file isn't of its kind at all.
+priv fn reason(why: str) -> str { if why.is_empty() { "it isn't a kind of file Bloodamp knows" } else { why.clone() } }
+
 pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } { open_as(path, data, bloodamp.tracks.Like {})? }
 
 /// Works out what `data` is from its contents, not its name. `like` is for films with several sounds.
@@ -75,7 +81,11 @@ pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Son
         else if korotkoff.mp2.is_mp2(data) { .Mp2 { d: korotkoff.mp2.open(data)? } }
         else {
             try { .Mp3 { d: korotkoff.mp3.open(data)? } } catch {
-                korotkoff.pcm.Error { why } => fail korotkoff.pcm.Error { why: if why.is_empty() { "it isn't a kind of file Bloodamp knows" } else { why } },
+                korotkoff.pcm.Error { why } => {
+                    if !why.is_empty() || is_unknown_film(data) { fail korotkoff.pcm.Error { why: reason(why) } }
+                    // MP2 that was cut out of something longer starts in the middle of a frame.
+                    try { .Mp2 { d: korotkoff.mp2.open(data)? } } catch { korotkoff.pcm.Error { why } => fail korotkoff.pcm.Error { why: reason(why) } }
+                }
             }
         }
     Song { path: path.clone(), info: dec.info(), data, dec }
