@@ -372,6 +372,13 @@ priv fn track(d: [u8]) -> Track {
         }
         continue(at)
     }
+    if t.codec == "V_MPEG4/ISO/SP" { t.codec = "V_MPEG4/ISO/ASP" }
+    if t.codec == "V_MS/VFW/FOURCC" && t.setup.len() >= 40 {
+        // As old Windows files have it: 40 bytes about the pictures, with four letters for the kind, and then what that needs.
+        let name: str = korotkoff.tags.clean(std.text.from_utf8_lossy(t.setup[16..20]))
+        t.codec = match name { "WVC1" | "wvc1" => "V_VC1", "XVID" | "xvid" | "DIVX" | "divx" | "DX50" | "dx50" | "FMP4" | "MP4V" | "mp4v" => "V_MPEG4/ISO/ASP", _ => name }
+        t.setup = t.setup[40..].to_vec()
+    }
     t
 }
 

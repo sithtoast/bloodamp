@@ -6,7 +6,7 @@ It plays:
 
 - WAV, FLAC, MP2, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9 or AV1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9, AV1, MPEG-4 (Xvid, DivX) or VC-1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
 - M4A: AAC sound on its own
 
@@ -108,9 +108,11 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Opus with more than 8 channels, or with channels that stand for directions rather than loudspeakers (ambisonics)
 - H.264 with more than 8 bits a colour, with colour at more than half size (4:2:2 and 4:4:4), or in the slice arrangements that hardly anything but video calls used
 - H.265 with colour at more than half size, and Dolby Vision that has no HDR10 or HLG beneath it (profile 5), whose colours come out wrong
+- AVI and WMV files, whatever is in them, and pictures in DivX 3 or WMV3 (VC-1 of the simple and main profile)
+- Interlaced H.264 without combs at the edges of what moves. Interlaced MPEG-4 and VC-1 become whole pictures, one for each of the two moments in them.
 - A picture as bright as an HDR screen could show it
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
-- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
+- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
 - Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
 - Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
 - Decoding on the graphics card
@@ -134,6 +136,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles.
 - H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.
+- MPEG-4 and VC-1 pictures come from Angiogram as well. `src/older.blood` puts them in the order they're shown, works out when that is, and makes whole pictures of interlaced ones.
 - `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.
 - `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it.
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. What they share with H.264 is in Angiogram.
@@ -145,7 +148,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, once `tools/build` or `blood pkg fetch` has fetched what they need, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`, which `tools/build-mac` runs too. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, once `tools/build` or `blood pkg fetch` has fetched what they need, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`, which `tools/build-mac` runs too. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_mpeg4_vc1.py` compares MPEG-4 and VC-1 films with FFmpeg, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
 
 ## Credits
 
@@ -155,7 +158,7 @@ The VP8 decoder follows RFC 6386, and its tables come from the reference decoder
 
 The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken, and under which licence. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
 
-The H.264 and H.265 decoders follow Recommendations ITU-T H.264 and H.265, and their tables come from there. Patents may still cover both in some countries, which matters mostly to those who sell or hand out players.
+The H.264 and H.265 decoders follow Recommendations ITU-T H.264 and H.265, and their tables come from there. MPEG-4 follows ISO/IEC 14496-2, and VC-1 SMPTE ST 421:2013. Patents may still cover H.264, H.265 and VC-1 in some countries, which matters mostly to those who sell or hand out players.
 
 ## Licence
 

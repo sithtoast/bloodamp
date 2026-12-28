@@ -1,0 +1,223 @@
+/// MPEG-4 (as Xvid and DivX make it) and VC-1 pictures, whole and in the order they're shown.
+///
+/// Angiogram decodes them, but gives each as soon as it's made. This puts them in order and works out when each is
+/// shown, as many files only say when it's decoded. Interlaced pictures hold two moments, and become two pictures.
+namespace bloodamp.older
+
+@derive(Copy, Eq)
+pub enum Kind { Mpeg4, Vc1 }
+
+/// A picture as Angiogram has them (`Nv12`): all brightness, and then both colours of a dot next to each other.
+priv struct Shot { d: std.bytes.Bytes, w: u64, h: u64, at: u64, woven: bool = false, top_first: bool = true }
+
+pub struct Decoder {
+    priv kind: Kind = .Mpeg4,
+    /// What the file says before the first picture.
+    priv heads: Vec<u8> = [],
+    priv mpeg4: angiogram.mpeg4.Decoder = angiogram.mpeg4.decoder(),
+    priv vc1: angiogram.vc1.Decoder = angiogram.vc1.decoder(),
+    /// Whether each MPEG-4 picture that was handed over but isn't decoded yet is one between others. Packets can hold two, and the next then none.
+    priv coming: Vec<bool> = [],
+    /// How many bits those have for their time, and how many by what the file says before the first.
+    priv clock: u64 = 1,
+    priv first_clock: u64 = 1,
+    /// The last picture that others are made from. It's shown after those between it and the one before.
+    priv held: Option<Shot> = .None,
+    /// The times that the file has for the last packet and for the one with the picture above.
+    priv last: u64 = 0,
+    priv turn: u64 = 0,
+    /// The file has times in the order of decoding.
+    priv late: bool = false,
+    /// Two moments need the picture before and the one after them to be made whole.
+    priv before: Option<Shot> = .None,
+    priv now: Option<Shot> = .None,
+    priv ready: Vec<Shot> = [],
+}
+
+/// `heads` is what the file says before the first picture.
+pub fn decoder(kind: Kind, heads: [u8]) -> Decoder {
+    let d: Decoder = Decoder { kind, heads: heads.to_vec() }
+    if kind == .Mpeg4 { d.note(heads); d.coming.clear(); d.first_clock = d.clock }
+    d
+}
+
+/// One for no film yet.
+pub fn idle() -> Decoder { Decoder {} }
+
+pub fn kind_of(codec: str) -> Option<Kind> { match codec { "V_MPEG4/ISO/ASP" => .Some(.Mpeg4), "V_VC1" => .Some(.Vc1), _ => .None } }
+
+/// What the pictures look like: their size, and the shape of a dot. `.None` for kinds that can't be decoded.
+pub fn look(kind: Kind, heads: [u8]) -> Option<(u64, u64, u32, u32)> {
+    match kind {
+        .Mpeg4 => { let d: angiogram.mpeg4.Decoder = angiogram.mpeg4.decoder(); d.header(heads); let .Some(l) = d.look() else { return .None }; .Some((l.w, l.h, l.wide, l.high)) },
+        .Vc1 => { let d: angiogram.vc1.Decoder = angiogram.vc1.decoder(); d.header(heads); let .Some(l) = d.look() else { return .None }; .Some((l.w, l.h, l.wide, l.high)) },
+    }
+}
+
+/// What's in front of the first picture in a packet.
+pub fn before_pictures(kind: Kind, p: [u8]) -> Vec<u8> {
+    let at: u64 = next_mark(p, 0)
+    while at + 4 <= p.len() {
+        if p[at + 3] == (match kind { .Mpeg4 => 0xb6u8, .Vc1 => 13 }) { return p[..at].to_vec() }
+        at = next_mark(p, at + 4)
+    }
+    []
+}
+
+/// Whether nothing before a packet is needed to decode it.
+pub fn is_key(kind: Kind, p: [u8], heads: [u8]) -> bool { match kind { .Mpeg4 => angiogram.mpeg4.is_key(p), .Vc1 => angiogram.vc1.is_key(p, heads) } }
+
+pub fn Decoder.starts(d: Decoder, p: [u8]) -> bool { is_key(d.kind, p, d.heads) }
+
+/// Forgets the pictures so far, to go on somewhere else.
+pub fn Decoder.reset(mut d: Decoder) {
+    d.mpeg4.reset()
+    d.vc1.reset()
+    d.coming.clear()
+    d.held = .None
+    d.before = .None
+    d.now = .None
+    d.ready.clear()
+    d.last = 0
+    d.turn = 0
+    d.late = false
+}
+
+/// Where the next mark (0, 0, 1) begins from `at` on, or the end.
+priv fn next_mark(p: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i + 3 <= p.len() { if p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1 { return i }; i += 1 }
+    p.len()
+}
+
+/// Notes the pictures in a packet of MPEG-4. An empty one only says that the last is still shown, and doesn't count.
+priv fn Decoder.note(mut d: Decoder, p: [u8]) {
+    let at: u64 = next_mark(p, 0)
+    while at + 5 <= p.len() {
+        let end: u64 = next_mark(p, at + 4)
+        let kind: u8 = p[at + 3]
+        // Reading goes past the end by some bytes. All that matters here is near the start.
+        let s: Vec<u8> = p[at + 4..std.num.min(end, at + 68)].to_vec()
+        for _ in 0..16u64 { s.push(0) }
+        if kind >= 0x20 && kind <= 0x2f { if clock(s) is .Some(n) { d.clock = n } }
+        if kind == 0xb6 && is_filled(s, d.clock) { d.coming.push(p[at + 4] >> 6 == 2) }
+        at = end
+    }
+}
+
+/// How many bits a picture has for its time within a second, as the header of an MPEG-4 film says.
+priv fn clock(s: [u8]) -> Option<u64> {
+    let b: angiogram.h264.Bits = angiogram.h264.Bits { at: 9, end: 0 }
+    if b.bit(s) { b.at += 7 }
+    if b.take(s, 4) == 15 { b.at += 16 }
+    if b.bit(s) { b.at += 3; if b.bit(s) { b.at += 79 } }
+    b.at += 3
+    let ticks: u32 = b.take(s, 16)
+    if ticks == 0 { return .None }
+    let n: u64 = 0
+    while (ticks - 1) >> n.to_u32() != 0 { n += 1 }
+    .Some(n)
+}
+
+priv fn is_filled(s: [u8], clock: u64) -> bool {
+    let b: angiogram.h264.Bits = angiogram.h264.Bits { at: 2, end: 0 }
+    while b.bit(s) { if b.at > 200 { return false } }
+    b.at += 1 + clock + 1
+    b.bit(s)
+}
+
+/// Decodes a packet, whose time in the file is `time`. With `skip`, pictures between others may be left out.
+pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64, skip: bool) {
+    let between: bool = false
+    let made: Option<Shot> = .None
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    match d.kind {
+        .Mpeg4 => {
+            if d.mpeg4.look().is_none() || angiogram.mpeg4.is_key(p) { d.mpeg4.header(d.heads); d.clock = d.first_clock }
+            let none: bool = d.coming.is_empty()
+            d.note(p)
+            if d.coming.is_empty() { let _ = d.mpeg4.decode(p, 0); return }
+            between = d.coming.remove(0) ?? false
+            if !(skip && between && none && d.coming.is_empty()) && d.mpeg4.decode(p, 0) {
+                let woven: bool = if d.mpeg4.look() is .Some(l) { l.interlaced } else { false }
+                if d.mpeg4.picture_nv12(mut b) is .Some(s) { made = .Some(Shot { d: b, w: s.w, h: s.h, at: time, woven, top_first: s.top_first }) }
+            }
+        },
+        .Vc1 => {
+            if d.vc1.look().is_none() || angiogram.vc1.is_key(p, d.heads) { d.vc1.header(d.heads) }
+            let k: angiogram.vc1.Kind = d.vc1.kind_of(p)
+            if !k.picture { d.vc1.header(p); return }
+            between = k.between
+            if !(skip && between) && d.vc1.decode(p, 0) {
+                if d.vc1.picture_nv12(mut b) is .Some(s) { made = .Some(Shot { d: b, w: s.w, h: s.h, at: time, woven: d.vc1.interlaced, top_first: s.top_first }) }
+            }
+        },
+    }
+    if between {
+        // It can only be shown before the one it came after. If the file says otherwise, its times are in the order of decoding, and each picture between others is on when the packet before it came.
+        d.late = time >= d.turn
+        let at: u64 = if d.late { d.last } else { time }
+        d.last = time
+        if made is .Some(s) { s.at = at; d.show(s) }
+        return
+    }
+    d.let_go()
+    d.held = made
+    d.last = time
+    d.turn = time
+    d.late = false
+}
+
+/// Shows the picture that was held back.
+priv fn Decoder.let_go(mut d: Decoder) { if std.mem.replace(mut d.held, .None) is .Some(s) { if d.late { s.at = d.last }; d.show(s) } }
+
+/// There's nothing more to come.
+pub fn Decoder.end(mut d: Decoder) {
+    d.let_go()
+    if std.mem.replace(mut d.now, .None) is .Some(n) { d.part(n, n) }
+    d.before = .None
+}
+
+/// Takes in the next picture, in the order they're shown.
+priv fn Decoder.show(mut d: Decoder, move s: Shot) {
+    if std.mem.replace(mut d.now, .None) is .Some(n) { d.part(n, s); d.before = .Some(n) }
+    // Too narrow ones can't be taken apart, and nobody films such.
+    if s.woven && s.w >= 32 && s.h >= 4 { d.now = .Some(s) } else { d.before = .None; d.ready.push(s) }
+}
+
+/// Makes a picture of each of the two moments in one.
+priv fn Decoder.part(mut d: Decoder, n: Shot, after: Shot) {
+    let gap: u64 = if after.at > n.at { after.at - n.at } else { 0 }
+    let half: u64 = if gap > 20_000 && gap <= 100_100_000 { gap / 2 } else { 16_683_333 }
+    let size: u64 = n.d.len()
+    for first in [true, false] {
+        let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(size)
+        let earlier: [u8] = if d.before is .Some(b) { if b.d.len() == size { b.d } else { n.d } } else { n.d }
+        let later: [u8] = if after.d.len() == size { after.d } else { n.d }
+        angiogram.deinterlace.picture(earlier, n.d, later, n.w, n.h, n.top_first, first, mut out.slice_mut(0, size))
+        d.ready.push(Shot { d: out, w: n.w, h: n.h, at: if first { n.at } else { n.at + half } })
+    }
+}
+
+/// The next picture that's done, if there's one, and when it's shown.
+pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> {
+    if d.ready.is_empty() { return .None }
+    let s: Shot = d.ready.remove(0) ?? return .None
+    let n: u64 = s.w * s.h
+    let c: u64 = (s.w + 1) / 2 * ((s.h + 1) / 2)
+    if s.d.len() < n + c * 2 { return .None }
+    p.w = s.w
+    p.h = s.h
+    p.y.clear()
+    p.y.push_bytes(s.d.view_range(0, n))
+    if p.u.len() != c { p.u = std.Vec.filled(c, 0u8) }
+    if p.v.len() != c { p.v = std.Vec.filled(c, 0u8) }
+    apart(s.d.view_range(n, n + c * 2), mut p.u, mut p.v)
+    .Some(s.at)
+}
+
+@overflow(wrap)
+priv fn apart(d: [u8], mut u: [u8], mut v: [u8]) {
+    let n: u64 = std.num.min(std.num.min(u.len(), v.len()), d.len() / 2)
+    for i in 0..n { u[i] = d[i * 2]; v[i] = d[i * 2 + 1] }
+}

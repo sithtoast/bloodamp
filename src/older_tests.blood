@@ -1,0 +1,196 @@
+namespace bloodamp
+
+priv fn bytes_of(rows: [str]) -> Vec<u8> {
+    let d: Vec<u8> = []
+    for r in rows { let _ = d.push_hex_decoded(r) ?? 0 }
+    d
+}
+
+/// Five pictures in VC-1, 48 by 32 and 25 a second, in Matroska as films from discs often are: with Windows' header, without
+/// marks in front of the pictures, and with times in the order of decoding. What's in them is made up at random.
+priv fn tiny_vc1() -> Vec<u8> {
+    bytes_of([
+        "1a45dfa30100000000000012428201000000000000086d6174726f736b611853806701000000000001771549a96601000000000000202ad7b1010000",
+        "00000000030f42404489010000000000000840690000000000001654ae6b01000000000000a2ae0100000000000099d701000000000000010173c501",
+        "00000000000001018301000000000000010186010000000000000f565f4d532f5646572f464f5552434363a2010000000000003b3b00000030000000",
+        "2000000001001800575643310012000000000000000000000000000000000000000000010fdbff01700fa8800000010e541080e00100000000000014",
+        "b0010000000000000130ba0100000000000001201f43b6750100000000000091e7010000000000000100a3010000000000001881000080dad5e77a46",
+        "ae7ffbf57d5f7cb8ae505682d96238a3010000000000000a810028000afb813bf760a30100000000000015810050008d4325fe79dabdec8a22175624",
+        "016231c0a3010000000000000b81007800b5daa707844d97a301000000000000188100a0008400c29d6101f2a8df3bb96eddd7656c3724223d",
+    ])
+}
+
+/// Seven pictures in MPEG-4, 48 by 32 and 25 a second, in MP4. FFmpeg made it.
+priv fn tiny_mpeg4() -> Vec<u8> {
+    bytes_of([
+        "0000001c6674797069736f6d0000020069736f6d69736f326d70343100000008667265650000025f6d646174000001b3001007000001b610614d85f0",
+        "566359ada1aa045b6db7924cc5ed248e3a1f094a14a8594962365496a25059d52a4939d424467fd80aa6fa599806f2b7cec6b5b8a3d6c34a4d950736",
+        "1f31cd045036a40c016045e151687c382de0703942059005a223e2e89b0abfcaa0aee078a6faec916e95d468ed5c6c423e90bff99df4505a20779505",
+        "ce96d5f3b33a879015261b3382108dabe308781dab9cb10597fd945217ff5a6a77eb2f3223b6ed45249db6924722d2e08bb7ade6e6676402e59e51f5",
+        "1096a2e2c69e795ce51d7f3aa9af79bf29d9d03439627982d94d55aa92ae8df4eb8f5a8af588cd1cf073c2d2b029354453db2ed9316c197404153f66",
+        "7780f23ffda85251c2b1b8cf875b3fc1e2852814960321525bde1616076a436e778b9119c1e0ebf3b8d21e0dd996588e5977b28a4f7341140da90300",
+        "5814fc8a0b43e1c16a80e072840b7560b51697053edeb7edcf6764064658d5c6d4486ead38b7513cfa5cc7a76711654511dde0e06d0af3bd47282a21",
+        "1e3a675abb1a0f14d2b2c0f3b333f66d515120456158dd03df0000b51942d2a02d8330cdfdaa02d8330cdec4d0e8a468460645018a18060a18d716b6",
+        "383f02804c182615731aebb634e52e02a048277f000001b651f0a3df0000b53b000001b690e144bf00005a8f000001b6916144bf00005a8f000001b6",
+        "5360a21678eaf2f12c4b5625abb7f7f9bf51ebfbf9e535acc2654a95454a300c67f8a36af711a125df0000b53b000001b692614485376fd4febfd0b8",
+        "ba7eab8aa29feefe7a6f72d1da57260544cf33939b201088091f00005a8f000001b692e144a77f00005a8f000003746d6f6f760000006c6d76686400",
+        "0000000000000000000000000003e8000001180001000001000000000000000000000000010000000000000000000000000000000100000000000000",
+        "000000000000004000000000000000000000000000000000000000000000000000000000000002000002c37472616b0000005c746b68640000000300",
+        "000000000000000000000100000000000001180000000000000000000000000000000000010000000000000000000000000000000100000000000000",
+        "0000000000000040000000003000000020000000000024656474730000001c656c737400000000000000010000011800000200000100000000023b6d",
+        "646961000000206d6468640000000000000000000000000000320000000e0055c400000000002d68646c720000000000000000766964650000000000",
+        "00000000000000566964656f48616e646c657200000001e66d696e6600000014766d68640000000100000000000000000000002464696e660000001c",
+        "6472656600000000000000010000000c75726c2000000001000001a67374626c000000da737473640000000000000001000000ca6d70347600000000",
+        "00000001000000000000000000000000000000000030002000480000004800000000000000010a4c617663206d706567340000000000000000000000",
+        "000000000000000000000018ffff000000506573647300000000038080803f0001000480808031201100000000030d40000042da058080801f000001",
+        "b0f1000001b5a913000001000000012008d48d0800cd01840414103f0680808001020000001070617370000000010000000100000014627472740000",
+        "000000030d40000042da0000001873747473000000000000000100000007000002000000001473747373000000000000000100000001000000386374",
+        "74730000000000000005000000010000020000000001000006000000000200000000000000010000060000000002000000000000001c737473630000",
+        "000000000001000000010000000700000001000000307374737a000000000000000000000007000001c80000000c0000000c0000000c000000310000",
+        "002d0000000d000000147374636f00000000000000010000002c0000003d75647461000000356d657461000000000000002168646c72000000000000",
+        "00006d6469726170706c00000000000000000000000008696c7374",
+    ])
+}
+
+/// Five pictures in VC-1 with two halves each, made up at random too. The first has the headers in front.
+priv const HALVES: [str; 5] = [
+    "0000010fdbfe01700f78800000010e40c8800000010dc56742c46f7648bcb96ebc4b1eaaa88b35c56a0000010c410ef70ae9b69c61a039cbdc051820",
+    "0000010ddff04f00d16338800000010c0c132a53e0",
+    "0000010dd99ae1c66d643d7c97130127a0825556662257a7e7857558d20000010c8cd69eaf8a148a6f7880",
+    "0000010de540f547b271d41687388050e592eee8357f800000010cba8038c46aff28",
+    "0000010de90aeb28a41d00370beece800000010ce07117aeeb1fd71ab127",
+]
+
+priv fn more_of(mut sum: u64, d: [u8]) { for x in d { sum = (sum ^ x.to_u64()).wrapping_mul(0x100_0000_01b3) } }
+
+/// One number for the pictures that are ready, and their times in milliseconds.
+priv fn take_older(mut d: bloodamp.older.Decoder, mut sum: u64, mut times: Vec<u64>) {
+    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+    while d.picture(mut p) is .Some(t) {
+        assert p.w == 48 && p.h == 32 && p.y.len() == 48 * 32 && p.u.len() == 24 * 16 && p.v.len() == 24 * 16
+        more_of(mut sum, p.y)
+        more_of(mut sum, p.u)
+        more_of(mut sum, p.v)
+        times.push(t / 1_000_000)
+    }
+}
+priv const NOTHING: u64 = 0xcbf2_9ce4_8422_2325
+/// What FFmpeg's pictures come to.
+priv const VC1_SUM: u64 = 0x66dd_d3cf_981d_e155
+priv const MPEG4_SUM: u64 = 0xf1e0_364c_360c_af01
+
+/// All packets of a film's pictures, with their times.
+priv fn packets_of(path: str) -> (bloodamp.webm.Track, Vec<(Vec<u8>, u64)>) needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+    let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+    bloodamp.film.learn(mut r)
+    let t: bloodamp.webm.Track = r.tracks[0].clone()
+    let out: Vec<(Vec<u8>, u64)> = []
+    let d: Vec<u8> = []
+    while r.next(t.number, mut d) is .Some(at) { out.push((d.clone(), at.to_u64())) }
+    (t, out)
+}
+
+test "VC-1 as Windows files have it comes in the order it's shown" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mkv", tiny_vc1())?
+        let (t, packets) = packets_of("/a.mkv")?
+        assert t.codec == "V_VC1" && packets.len() == 5
+        let s: bloodamp.film.Shape = bloodamp.film.shape(t) ?? bloodamp.film.Shape {}
+        assert s.w == 48 && s.h == 32
+        let d: bloodamp.older.Decoder = bloodamp.older.decoder(.Vc1, t.setup)
+        // Once with the file's times, which are those of decoding, and once with those of showing.
+        for right in [false, true] {
+            let (sum, times): (u64, Vec<u64>) = (NOTHING, [])
+            for i in 0..5u64 {
+                let at: u64 = if right { [0u64, 160, 40, 80, 120][i] * 1_000_000 } else { packets[i].1 }
+                assert d.starts(packets[i].0) == (i == 0)
+                d.decode(packets[i].0, at, false)
+                take_older(mut d, mut sum, mut times)
+            }
+            d.end()
+            take_older(mut d, mut sum, mut times)
+            assert times == [0, 40, 80, 120, 160] && sum == VC1_SUM
+            d.reset()
+        }
+    }
+}
+
+test "MPEG-4 in MP4 comes out as FFmpeg makes it" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mp4", tiny_mpeg4())?
+        let (t, packets) = packets_of("/a.mp4")?
+        assert t.codec == "V_MPEG4/ISO/ASP" && packets.len() == 7 && bloodamp.film.shape(t).is_some()
+        let d: bloodamp.older.Decoder = bloodamp.older.decoder(.Mpeg4, t.setup)
+        let (sum, times): (u64, Vec<u64>) = (NOTHING, [])
+        for p in packets { d.decode(p.0, p.1, false); take_older(mut d, mut sum, mut times) }
+        d.end()
+        take_older(mut d, mut sum, mut times)
+        assert times == [0, 40, 80, 120, 160, 200, 240] && sum == MPEG4_SUM
+
+        // As DivX put it into AVI: a picture and the first one before it in the same packet, and an empty packet at the end of those.
+        d.reset()
+        sum = NOTHING
+        times.clear()
+        let empty: [u8] = [0, 0, 1, 0xb6, 0x50, 0x4f]
+        let n: u64 = 0
+        for group in [[0u64, 0, 0], [1, 2, 3], [4, 5, 6]] {
+            let first: Vec<u8> = packets[group[0]].0.clone()
+            if group[1] > 0 { first.push_bytes(packets[group[1]].0) }
+            d.decode(first, n * 40_000_000, false)
+            n += 1
+            if group[1] == 0 { continue }
+            for p in [packets[group[2]].0.clone(), empty.to_vec()] { d.decode(p, n * 40_000_000, false); n += 1; take_older(mut d, mut sum, mut times) }
+        }
+        d.end()
+        take_older(mut d, mut sum, mut times)
+        assert times == [0, 40, 80, 120, 160, 200, 240] && sum == MPEG4_SUM
+
+        // Those between others can be left out, and the rest stay where they were.
+        d.reset()
+        times.clear()
+        for i in 0..7u64 { d.decode(packets[i].0, i * 40_000_000, true) }
+        d.end()
+        take_older(mut d, mut sum, mut times)
+        assert times == [0, 120, 240]
+    }
+}
+
+test "pictures with two moments become two pictures" {
+    let d: bloodamp.older.Decoder = bloodamp.older.decoder(.Vc1, [])
+    let (sum, times): (u64, Vec<u64>) = (NOTHING, [])
+    for i in 0..5u64 { d.decode(bytes_of([HALVES[i]]), i * 40_000_000, false) }
+    d.end()
+    take_older(mut d, mut sum, mut times)
+    assert times == [0, 20, 40, 60, 80, 100, 120, 140, 160, 176]
+}
+
+test "damaged MPEG-4 and VC-1 end nothing" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        std.sys.Fs.write("/a.mkv", tiny_vc1())?
+        std.sys.Fs.write("/a.mp4", tiny_mpeg4())?
+        let r: u64 = 1
+        for path in ["/a.mkv", "/a.mp4"] {
+            let (t, packets) = packets_of(path)?
+            let d: bloodamp.older.Decoder = bloodamp.older.decoder(bloodamp.older.kind_of(t.codec) ?? .Vc1, t.setup)
+            let (sum, times): (u64, Vec<u64>) = (NOTHING, [])
+            for round in 0..200u64 {
+                for p in packets {
+                    let bad: Vec<u8> = p.0.clone()
+                    for _ in 0..round % 4 { r = (r * 1103515245 + 12345) % 2147483648; let i: u64 = r / 256 % bad.len(); bad[i] = (r / 65536 % 256).to_u8() }
+                    if round % 5 == 4 { bad.truncate(r / 256 % bad.len()) }
+                    d.decode(bad, p.1, round % 7 == 3)
+                    let q: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+                    while d.picture(mut q).is_some() {}
+                }
+            }
+            // And after a new start all is well again.
+            d.reset()
+            for p in packets { d.decode(p.0, p.1, false) }
+            d.end()
+            let q: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+            let n: u64 = 0
+            while d.picture(mut q).is_some() { n += 1 }
+            assert n == packets.len()
+        }
+    }
+}
