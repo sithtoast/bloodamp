@@ -16,7 +16,7 @@ pub struct Done {
     pub took: u64 = 0,
 }
 
-priv fn header(f: bloodamp.pcm.Format, size: u64) -> std.bytes.Bytes {
+priv fn header(f: korotkoff.pcm.Format, size: u64) -> std.bytes.Bytes {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(44)
     out.push_str("RIFF")
     out.push_u32_le((size + 36).to_u32())
@@ -34,7 +34,7 @@ priv fn header(f: bloodamp.pcm.Format, size: u64) -> std.bytes.Bytes {
 }
 
 /// Writes the rest of `s` to `to`, which only changes once all of it is there. Refuses more than `most` bytes of sound.
-pub fn save(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn save(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let (pid, nonce) = std.sys.Fs.temp_seed(to)
     let part: str = "$to.$pid-$nonce.part"
     try {
@@ -42,13 +42,13 @@ pub fn save(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.s
         std.sys.Fs.rename(part, to)?
         done
     } catch {
-        bloodamp.pcm.Error { why } => { std.sys.Fs.remove(part) ?? (); fail bloodamp.pcm.Error { why } },
-        std.sys.IoError { .. } => { std.sys.Fs.remove(part) ?? (); fail bloodamp.pcm.Error { why: "it can't be written to $to" } },
+        korotkoff.pcm.Error { why } => { std.sys.Fs.remove(part) ?? (); fail korotkoff.pcm.Error { why } },
+        std.sys.IoError { .. } => { std.sys.Fs.remove(part) ?? (); fail korotkoff.pcm.Error { why: "it can't be written to $to" } },
     }
 }
 
-priv fn write(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.sys.Fs } fails { bloodamp.pcm.Error, std.sys.IoError } {
-    let f: bloodamp.pcm.Format = s.info.format
+priv fn write(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std.sys.Fs } fails { korotkoff.pcm.Error, std.sys.IoError } {
+    let f: korotkoff.pcm.Format = s.info.format
     let fd: std.os.Fd = std.sys.Fs.open(to, .CreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
     // The sizes aren't known until the end.
@@ -62,7 +62,7 @@ priv fn write(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std
         let n: u64 = s.next(mut pcm)
         done.took += std.perf.now_ns() - t
         size += pcm.len() * 4
-        if size > most { fail bloodamp.pcm.Error { why: "it has more sound than the 4 GB that a WAV file can hold" } }
+        if size > most { fail korotkoff.pcm.Error { why: "it has more sound than the 4 GB that a WAV file can hold" } }
         for x in pcm { out.push_u32_le(x.to_bits()) }
         pcm.clear()
         done.frames += n

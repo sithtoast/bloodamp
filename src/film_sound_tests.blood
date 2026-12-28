@@ -51,7 +51,7 @@ priv fn sound_film(codec: str, setup: [u8], sizes: [u64], data: [u8], frames: u6
 }
 
 /// All the sound in a film, what it says it is, and how many of its packets were damaged.
-priv fn play(film: Vec<u8>) -> (Vec<f32>, str, u64) needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+priv fn play(film: Vec<u8>) -> (Vec<f32>, str, u64) needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     std.sys.Fs.write("/a.mkv", film) ?? ()
     let d: bloodamp.film.Decoder = bloodamp.film.open("/a.mkv")?
     let out: Vec<f32> = []

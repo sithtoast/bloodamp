@@ -243,10 +243,10 @@ pub fn text(d: [u8]) -> str {
 pub fn u16_at(d: [u8], at: u64) -> u64 { std.bytes.load_u16_le(d, at).to_u64() }
 pub fn u32_at(d: [u8], at: u64) -> u64 { std.bytes.load_u32_le(d, at).to_u64() }
 
-pub fn cut_off() -> bloodamp.pcm.Error { bloodamp.pcm.Error { why: "it's cut off too early to play" } }
+pub fn cut_off() -> korotkoff.pcm.Error { korotkoff.pcm.Error { why: "it's cut off too early to play" } }
 
 /// Reads tracker music, or answers nothing if this isn't any.
-pub fn load(d: [u8]) -> Option<Module> fails { bloodamp.pcm.Error } {
+pub fn load(d: [u8]) -> Option<Module> fails { korotkoff.pcm.Error } {
     if d.len() >= 80 && d[0..17].eq(b"Extended Module: ") { return .Some(load_xm(d)?) }
     if d.len() >= 192 && d[0..4].eq(b"IMPM") { return .Some(load_it(d)?) }
     if d.len() >= 96 && d[44..48].eq(b"SCRM") { return .Some(load_s3m(d)?) }

@@ -12,12 +12,12 @@ pub struct Cli {
     @cli.Command(last_wins: true, default: "", value_name: "OUT", help: "write one song to a WAV file instead of playing it") wav: str,
 }
 
-priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs, bloodamp.far.Web } fails { bloodamp.pcm.Error } {
-    try { bloodamp.song.load(path, bloodamp.tracks.Like {})? } catch { bloodamp.pcm.Error { why } => fail bloodamp.pcm.Error { why: bloodamp.far.reason(path, why) } }
+priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs, bloodamp.far.Web } fails { korotkoff.pcm.Error } {
+    try { bloodamp.song.load(path, bloodamp.tracks.Like {})? } catch { korotkoff.pcm.Error { why } => fail korotkoff.pcm.Error { why: bloodamp.far.reason(path, why) } }
 }
 
 /// Decodes a song from `start` seconds on into a WAV file of 32-bit floats.
-priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio, bloodamp.far.Web } fails { bloodamp.pcm.Error } {
+priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio, bloodamp.far.Web } fails { korotkoff.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
     if start > 0 { s.seek(start * s.info.format.rate.to_u64()) }
     let done: bloodamp.save.Done = bloodamp.save.save(mut s, to, bloodamp.save.MOST)?
@@ -39,15 +39,15 @@ pub fn has_ending(name: str, endings: [str]) -> bool {
 }
 
 /// Prints what a file is.
-priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api, bloodamp.far.Web } fails { bloodamp.pcm.Error } {
+priv fn show(path: str) needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api, bloodamp.far.Web } fails { korotkoff.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
     s.set_words(bloodamp.tracks.Like {})
-    let i: bloodamp.pcm.Info = s.info.clone()
+    let i: korotkoff.pcm.Info = s.info.clone()
     let long: str = if i.frames > 0 { bloodamp.screen.clock((i.seconds() + 0.5).to_u64()) } else { "?" }
     std.sys.Stdio.write_out("$long  ${bloodamp.player.label(i, path)}  (${bloodamp.player.describe(i)})\n") ?? ()
     for c in s.choices() {
         if !c.sound && c.n == bloodamp.tracks.OFF { continue }
-        std.sys.Stdio.write_out("      ${if c.sound { "Sound" } else { "Subtitles" }}: ${bloodamp.tags.clean(c.name)}\n") ?? ()
+        std.sys.Stdio.write_out("      ${if c.sound { "Sound" } else { "Subtitles" }}: ${korotkoff.tags.clean(c.name)}\n") ?? ()
     }
 }
 
@@ -99,7 +99,7 @@ priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Ap
         let failed: u8 = 0
         for path in songs {
             try { if c.info { show(path)? } else { save(path, c.wav, c.start)? } } catch {
-                bloodamp.pcm.Error { why } => { std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why"); failed = 1 },
+                korotkoff.pcm.Error { why } => { std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why"); failed = 1 },
             }
         }
         return failed

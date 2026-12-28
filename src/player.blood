@@ -61,7 +61,7 @@ priv struct Player {
     next: Option<Loader> = .None,
     parts: Vec<Part> = [],
     /// What each song said, for the one being heard.
-    infos: Vec<Option<bloodamp.pcm.Info>>,
+    infos: Vec<Option<korotkoff.pcm.Info>>,
     named: Option<u64> = .None,
     volume: u32,
     paused: bool = false,
@@ -71,7 +71,7 @@ priv struct Player {
     /// Decoded sound, and how many of its samples the server has.
     block: Vec<f32> = [],
     used: u64 = 0,
-    format: bloodamp.pcm.Format = bloodamp.pcm.Format { rate: 0, channels: 0 },
+    format: korotkoff.pcm.Format = korotkoff.pcm.Format { rate: 0, channels: 0 },
     /// How many files couldn't be played.
     failed: u64 = 0,
     /// There's a window, which stays when the list is over: nothing plays until it's asked to.
@@ -186,7 +186,7 @@ priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: 
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
-    let infos: Vec<Option<bloodamp.pcm.Info>> = []
+    let infos: Vec<Option<korotkoff.pcm.Info>> = []
     let shapes: Vec<Option<bloodamp.film.Shape>> = []
     for _ in files { infos.push(.None); shapes.push(.None) }
     let out: bloodamp.sound.Server = bloodamp.sound.connect()?
@@ -299,11 +299,11 @@ priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -
     let .Some(l) = taken else { return false }
     let d: bloodamp.scout.Done = bloodamp.scout.Done { n }
     try {
-        if l.failed { fail bloodamp.pcm.Error { why: "it can't be read" } }
+        if l.failed { fail korotkoff.pcm.Error { why: "it can't be read" } }
         let song: bloodamp.song.Song = bloodamp.song.open_as(path, std.bytes.Bytes.into_vec(l.data), p.like)?
         p.choices().apply(n, mut song)
         d.song = .Some(song)
-    } catch { bloodamp.pcm.Error { why } => d.why = why }
+    } catch { korotkoff.pcm.Error { why } => d.why = why }
     p.take(d, mut screen)
 }
 
@@ -573,7 +573,7 @@ priv fn Player.finish(mut p: Player) {
 /// Opens a stream that suits the song being decoded, which is about to give its frame `pos`.
 priv fn Player.stream(mut p: Player, mut out: bloodamp.sound.Server, pos: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Net, std.sys.Clock } fails { bloodamp.pulse.Error } {
     let .Some(s) = p.song else { return }
-    let f: bloodamp.pcm.Format = s.info.format
+    let f: korotkoff.pcm.Format = s.info.format
     let title: str = label(s.info, p.files[p.number])
     out.end()
     out.open(f.rate, f.channels, BUFFER_MS, loudness(p.volume), title)?
@@ -677,7 +677,7 @@ priv fn Player.choose(mut p: Player, mut out: bloodamp.sound.Server, mut screen:
     for c in s.choices() { if c.sound == sound && c.n == n && !c.bad { name = c.name.clone() } }
     let done: bool = !name.is_empty()
     if done && sound {
-        try { s.choose_voice(n)?; p.like.voice = s.tongue() } catch { bloodamp.pcm.Error { why } => { done = false; p.remark = "$name can't be played${if why.is_empty() { "" } else { ": $why" }}" } }
+        try { s.choose_voice(n)?; p.like.voice = s.tongue() } catch { korotkoff.pcm.Error { why } => { done = false; p.remark = "$name can't be played${if why.is_empty() { "" } else { ": $why" }}" } }
     }
     else if done {
         s.choose_words(if n == bloodamp.tracks.OFF { .None } else { .Some(n) })
@@ -769,7 +769,7 @@ priv fn Player.find_more(mut p: Player, mut out: bloodamp.sound.Server, mut scre
 }
 
 /// What song `n` said about itself, if it has been opened.
-priv fn Player.info(p: Player, n: u64) -> Option<bloodamp.pcm.Info> { if n < p.infos.len() { p.infos[n].clone() } else { .None } }
+priv fn Player.info(p: Player, n: u64) -> Option<korotkoff.pcm.Info> { if n < p.infos.len() { p.infos[n].clone() } else { .None } }
 
 /// The song being heard and how far into it we are, in frames.
 priv fn Player.heard(p: Player, out: bloodamp.sound.Server) -> (u64, u64) needs { std.sys.Clock } {
@@ -997,19 +997,19 @@ pub fn name(path: str) -> str {
         let at: u64 = 0
         for i in 0..rest.len() { if rest.byte(i) == '/' { at = i + 1 } }
         let raw: Vec<u8> = std.enc.percent_decode_bytes(std.bytes.of_str(rest[at..])) ?? []
-        return bloodamp.tags.clean(std.text.from_utf8_slice(raw) ?? rest)
+        return korotkoff.tags.clean(std.text.from_utf8_slice(raw) ?? rest)
     }
     let at: u64 = 0
     for i in 0..path.len() { if (path.byte(i) == '/' || std.os.target() is .Windows && path.byte(i) == '\\') && i + 1 < path.len() { at = i + 1 } }
-    bloodamp.tags.clean(path[at..])
+    korotkoff.tags.clean(path[at..])
 }
 
-pub fn label(i: bloodamp.pcm.Info, path: str) -> str {
+pub fn label(i: korotkoff.pcm.Info, path: str) -> str {
     if i.title.is_empty() { return name(path) }
     if i.artist.is_empty() { i.title.clone() } else { "${i.artist} – ${i.title}" }
 }
 
-pub fn describe(i: bloodamp.pcm.Info) -> str {
+pub fn describe(i: korotkoff.pcm.Info) -> str {
     let part: u32 = i.format.rate % 1000
     let digits: str = if part == 0 { "" } else if part % 100 == 0 { ".${part / 100}" } else if part % 10 == 0 { if part < 100 { ".0${part / 10}" } else { ".${part / 10}" } }
         else if part < 10 { ".00$part" } else if part < 100 { ".0$part" } else { ".$part" }

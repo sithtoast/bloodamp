@@ -133,7 +133,7 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs } {
             if r.tracks[i].codec == "V_AV1" { m.av1 = bloodamp.av1.decoder(std.num.min(r.tracks[i].curve, 255).to_u32(), std.num.min(r.tracks[i].matrix, 255).to_u32()); m.kind = .Av1; m.size = .Some(0) }
             m.reader = .Some(r)
         }
-    } catch { bloodamp.pcm.Error { .. } => () }
+    } catch { korotkoff.pcm.Error { .. } => () }
 }
 
 /// Reads the next packet into `m.later`.

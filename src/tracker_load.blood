@@ -76,7 +76,7 @@ pub fn part(d: [u8], at: u64, len: u64) -> [u8] {
     d[a..a + std.num.min(len, d.len() - a)]
 }
 
-pub fn load_mod(d: [u8], marked: u64) -> Module fails { bloodamp.pcm.Error } {
+pub fn load_mod(d: [u8], marked: u64) -> Module fails { korotkoff.pcm.Error } {
     let length: u64 = std.num.clamp(d[950].to_u64(), 1, 128)
     let sound: u64 = 1084
     for i in 0..31u64 { sound += std.bytes.load_u16_be(d, 42 + i * 30).to_u64() * 2 }
@@ -184,7 +184,7 @@ pub fn letter_effect(fx: u8, arg: u8, it: bool) -> (u8, u8) {
     }
 }
 
-pub fn load_s3m(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
+pub fn load_s3m(d: [u8]) -> Module fails { korotkoff.pcm.Error } {
     let orders: u64 = u16_at(d, 32)
     let samples: u64 = u16_at(d, 34)
     let patterns: u64 = u16_at(d, 36)
@@ -242,7 +242,7 @@ pub fn load_s3m(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
         }
         m.samples.push(s)
     }
-    if digital == 0 && synth > 0 { fail bloodamp.pcm.Error { why: "it's S3M music for an AdLib card, which isn't supported" } }
+    if digital == 0 && synth > 0 { fail korotkoff.pcm.Error { why: "it's S3M music for an AdLib card, which isn't supported" } }
     for i in 0..patterns {
         let at: u64 = u16_at(d, lists + (samples + i) * 2) * 16
         let p: Pattern = Pattern { rows: 64, cells: std.Vec.filled(64 * m.channels, Cell {}) }

@@ -56,11 +56,11 @@ priv fn unpack_it(d: [u8], mut at: u64, frames: u64, wide: bool, twice: bool) ->
         let to: u64 = std.num.min(out.len() + (if wide { 0x4000u64 } else { 0x8000u64 }), frames)
         while out.len() < to {
             if width > full || bit > block.len() * 8 { break }
-            let v: u64 = bloodamp.vorbis.read(block, mut bit, width)
+            let v: u64 = korotkoff.vorbis.read(block, mut bit, width)
             if width < 7 {
                 // The top bit alone means the width changes.
                 if v == 1u64 << (width - 1) {
-                    let w: u64 = bloodamp.vorbis.read(block, mut bit, some) + 1
+                    let w: u64 = korotkoff.vorbis.read(block, mut bit, some) + 1
                     width = if w < width { w } else { w + 1 }
                     continue
                 }
@@ -228,7 +228,7 @@ priv fn it_pattern(d: [u8], at: u64) -> Pattern {
     p
 }
 
-pub fn load_it(d: [u8]) -> Module fails { bloodamp.pcm.Error } {
+pub fn load_it(d: [u8]) -> Module fails { korotkoff.pcm.Error } {
     let orders: u64 = u16_at(d, 32)
     let instruments: u64 = u16_at(d, 34)
     let samples: u64 = u16_at(d, 36)

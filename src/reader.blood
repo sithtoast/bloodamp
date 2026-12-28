@@ -15,13 +15,13 @@ pub struct Reader {
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.webm.is_webm(d) || bloodamp.mp4.is_mp4(d) }
 
-pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn open(path: str) -> Reader needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let d: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         while d.len() < 16 { if std.sys.Fs.read_at(fd, d.len(), 16 - d.len(), mut d)? == 0 { break } }
-    } catch { std.sys.IoError { .. } => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    } catch { std.sys.IoError { .. } => fail korotkoff.pcm.Error { why: "it can't be read" } }
     if bloodamp.mp4.is_mp4(d) {
         let r: bloodamp.mp4.Reader = bloodamp.mp4.open(path)?
         let tracks: Vec<bloodamp.webm.Track> = std.mem.replace(mut r.tracks, [])

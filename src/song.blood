@@ -2,11 +2,11 @@
 namespace bloodamp.song
 
 pub enum Decoder {
-    Wav { d: bloodamp.wav.Decoder }
-    Flac { d: bloodamp.flac.Decoder }
-    Mp3 { d: bloodamp.mp3.Decoder }
-    Vorbis { d: bloodamp.vorbis.Decoder }
-    Opus { d: bloodamp.opus.File }
+    Wav { d: korotkoff.wav.Decoder }
+    Flac { d: korotkoff.flac.Decoder }
+    Mp3 { d: korotkoff.mp3.Decoder }
+    Vorbis { d: korotkoff.vorbis.Decoder }
+    Opus { d: korotkoff.opus.File }
     Tracker { d: bloodamp.tracker.Decoder }
     Film { d: bloodamp.film.Decoder }
     /// Only while another function holds the real one.
@@ -16,7 +16,7 @@ pub enum Decoder {
 
 pub struct Song {
     pub path: str,
-    pub info: bloodamp.pcm.Info,
+    pub info: korotkoff.pcm.Info,
     priv data: Vec<u8>,
     priv dec: Decoder,
 }
@@ -25,46 +25,46 @@ pub struct Song {
 pub fn is_streamed(d: [u8]) -> bool { bloodamp.film.is_film(d) }
 
 /// Reads and opens a file. Films read the rest of theirs as they play.
-pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let data: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         while std.sys.Fs.read_at(fd, data.len(), 4_194_304, mut data)? > 0 { if is_streamed(data) { break } }
-    } catch { _ => fail bloodamp.pcm.Error { why: "it can't be read" } }
+    } catch { _ => fail korotkoff.pcm.Error { why: "it can't be read" } }
     open_as(path, std.bytes.Bytes.into_vec(move data), like)?
 }
 
-pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } { open_as(path, data, bloodamp.tracks.Like {})? }
+pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } { open_as(path, data, bloodamp.tracks.Like {})? }
 
 /// Works out what `data` is from its contents, not its name. `like` is for films with several sounds.
-pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     if is_streamed(data) {
         let d: bloodamp.film.Decoder = bloodamp.film.open_as(path, like)?
         return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Film { d } }
     }
-    let skip: u64 = bloodamp.tags.id3v2_len(data)
-    let dec: Decoder = if bloodamp.wav.is_wav(data) { .Wav { d: bloodamp.wav.open(data)? } }
-        else if bloodamp.flac.is_flac(data) { .Flac { d: bloodamp.flac.open(data)? } }
-        else if skip > 0 && bloodamp.flac.is_flac(data[skip..]) {
+    let skip: u64 = korotkoff.tags.id3v2_len(data)
+    let dec: Decoder = if korotkoff.wav.is_wav(data) { .Wav { d: korotkoff.wav.open(data)? } }
+        else if korotkoff.flac.is_flac(data) { .Flac { d: korotkoff.flac.open(data)? } }
+        else if skip > 0 && korotkoff.flac.is_flac(data[skip..]) {
             // Some taggers put an ID3 tag before a FLAC file.
             let rest: Vec<u8> = data[skip..].to_vec()
-            let d: bloodamp.flac.Decoder = bloodamp.flac.open(rest)?
+            let d: korotkoff.flac.Decoder = korotkoff.flac.open(rest)?
             return Song { path: path.clone(), info: d.info.clone(), data: rest, dec: .Flac { d } }
         }
-        else if bloodamp.ogg.is_ogg(data) {
-            let body: bloodamp.ogg.Body = bloodamp.ogg.read(data)?
-            if !body.packets.is_empty() && bloodamp.ogg.is_flac(body.data) {
+        else if korotkoff.ogg.is_ogg(data) {
+            let body: korotkoff.ogg.Body = korotkoff.ogg.read(data)?
+            if !body.packets.is_empty() && korotkoff.ogg.is_flac(body.data) {
                 // After its first nine bytes, FLAC in Ogg is FLAC as it would be on its own.
                 let rest: Vec<u8> = body.data[9..].to_vec()
-                let d: bloodamp.flac.Decoder = bloodamp.flac.open(rest)?
+                let d: korotkoff.flac.Decoder = korotkoff.flac.open(rest)?
                 return Song { path: path.clone(), info: d.info.clone(), data: rest, dec: .Flac { d } }
             }
-            if !body.packets.is_empty() && bloodamp.opus.is_head(body.data[..body.packets[0].len.to_u64()]) {
-                let d: bloodamp.opus.File = bloodamp.opus.open(body)?
+            if !body.packets.is_empty() && korotkoff.opus.is_head(body.data[..body.packets[0].len.to_u64()]) {
+                let d: korotkoff.opus.File = korotkoff.opus.open(body)?
                 return Song { path: path.clone(), info: d.info.clone(), data: body.data.clone(), dec: .Opus { d } }
             }
-            let d: bloodamp.vorbis.Decoder = bloodamp.vorbis.open(body)?
+            let d: korotkoff.vorbis.Decoder = korotkoff.vorbis.open(body)?
             return Song { path: path.clone(), info: d.info.clone(), data: body.data.clone(), dec: .Vorbis { d } }
         }
         else if bloodamp.tracker.load(data)? is .Some(m) {
@@ -72,15 +72,15 @@ pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Son
             return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Tracker { d } }
         }
         else {
-            try { .Mp3 { d: bloodamp.mp3.open(data)? } } catch {
-                bloodamp.pcm.Error { why } => fail bloodamp.pcm.Error { why: if why.is_empty() { "it isn't a kind of file Bloodamp knows" } else { why } },
+            try { .Mp3 { d: korotkoff.mp3.open(data)? } } catch {
+                korotkoff.pcm.Error { why } => fail korotkoff.pcm.Error { why: if why.is_empty() { "it isn't a kind of file Bloodamp knows" } else { why } },
             }
         }
     Song { path: path.clone(), info: dec.info(), data, dec }
 }
 
 /// What the file says about itself.
-pub fn Decoder.info(d: Decoder) -> bloodamp.pcm.Info {
+pub fn Decoder.info(d: Decoder) -> korotkoff.pcm.Info {
     match d {
         .Wav { d } => d.info.clone(),
         .Flac { d } => d.info.clone(),
@@ -89,7 +89,7 @@ pub fn Decoder.info(d: Decoder) -> bloodamp.pcm.Info {
         .Opus { d } => d.info.clone(),
         .Tracker { d } => d.info.clone(),
         .Film { d } => d.info.clone(),
-        .Away => bloodamp.pcm.Info { format: bloodamp.pcm.Format { rate: 1, channels: 1 } },
+        .Away => korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 1, channels: 1 } },
     }
 }
 
@@ -145,17 +145,17 @@ pub fn Song.set_words(mut s: Song, like: bloodamp.tracks.Like) needs { std.sys.F
 pub fn Song.choices(s: Song) -> Vec<bloodamp.tracks.Choice> { match s.dec { .Film { d } => d.choices(), _ => [] } }
 
 /// Changes to another sound of the same film. It has to be told where to go on from after that.
-pub fn Song.choose_voice(mut s: Song, track: u64) needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn Song.choose_voice(mut s: Song, track: u64) needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let why: Option<str> = .None
     match move std.mem.replace(mut s.dec, .Away) {
         .Film { d } => {
-            try { d.choose_voice(track)? } catch { bloodamp.pcm.Error { why: w } => why = .Some(w) }
+            try { d.choose_voice(track)? } catch { korotkoff.pcm.Error { why: w } => why = .Some(w) }
             s.info = d.info.clone()
             s.dec = .Film { d }
         },
         o => s.dec = o,
     }
-    if why is .Some(w) { fail bloodamp.pcm.Error { why: w } }
+    if why is .Some(w) { fail korotkoff.pcm.Error { why: w } }
 }
 
 /// Shows the words in list `n`, or none.

@@ -19,7 +19,7 @@ pub struct Shape {
 }
 
 pub struct Decoder {
-    pub info: bloodamp.pcm.Info,
+    pub info: korotkoff.pcm.Info,
     /// The track to show and what it looks like, if there's one that can be shown.
     pub shape: Option<Shape> = .None,
     priv reader: bloodamp.reader.Reader,
@@ -53,7 +53,7 @@ pub struct Decoder {
 }
 
 /// What makes the sound.
-priv enum Voice { Vorbis { d: bloodamp.vorbis.Decoder }, Aac { d: bloodamp.aac.Decoder }, Ac3 { d: bloodamp.ac3.Decoder }, Mp3 { d: bloodamp.mp3.Packets }, Flac { d: bloodamp.flac.Decoder }, Dts { d: bloodamp.dts.Decoder }, TrueHd { d: bloodamp.truehd.Decoder }, Opus { d: bloodamp.opus.Decoder }, Silent }
+priv enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.Decoder }, Ac3 { d: korotkoff.ac3.Decoder }, Mp3 { d: korotkoff.mp3.Packets }, Flac { d: korotkoff.flac.Decoder }, Dts { d: korotkoff_lgpl.dts.Decoder }, TrueHd { d: korotkoff_lgpl.truehd.Decoder }, Opus { d: korotkoff.opus.Decoder }, Silent }
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
@@ -156,8 +156,8 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
 }
 
 /// The three packets that Vorbis starts with, out of one piece.
-priv fn voice(d: [u8]) -> bloodamp.vorbis.Decoder fails { bloodamp.pcm.Error } {
-    let broken: bloodamp.pcm.Error = bloodamp.pcm.Error { why: "its sound is damaged" }
+priv fn voice(d: [u8]) -> korotkoff.vorbis.Decoder fails { korotkoff.pcm.Error } {
+    let broken: korotkoff.pcm.Error = korotkoff.pcm.Error { why: "its sound is damaged" }
     if d.len() < 3 || d[0] != 2 { fail broken }
     let at: u64 = 1
     let sizes: [u64; 2] = [0; 2]
@@ -173,8 +173,8 @@ priv fn voice(d: [u8]) -> bloodamp.vorbis.Decoder fails { bloodamp.pcm.Error } {
     let a: u64 = at + sizes[0]
     let b: u64 = a + sizes[1]
     if b > d.len() { fail broken }
-    let v: bloodamp.vorbis.Decoder = bloodamp.vorbis.single(d[at..a], d[a..b], d[b..])?
-    let _ = bloodamp.pcm.check(v.info.format)?
+    let v: korotkoff.vorbis.Decoder = korotkoff.vorbis.single(d[at..a], d[a..b], d[b..])?
+    let _ = korotkoff.pcm.check(v.info.format)?
     v
 }
 
@@ -188,48 +188,48 @@ priv fn first(mut r: bloodamp.reader.Reader, number: u64, whole: fn([u8]) -> boo
 }
 
 /// Sound that can be played, and what it is.
-priv struct Heard { voice: Voice, format: bloodamp.pcm.Format, name: str }
+priv struct Heard { voice: Voice, format: korotkoff.pcm.Format, name: str }
 
 /// Finds out how to play the sound of a track.
-priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
-    if t.packed { fail bloodamp.pcm.Error { why: "" } }
-    if t.codec == "A_VORBIS" { let v: bloodamp.vorbis.Decoder = voice(t.setup)?; return Heard { format: v.info.format, voice: .Vorbis { d: v }, name: "Vorbis" } }
+priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+    if t.packed { fail korotkoff.pcm.Error { why: "" } }
+    if t.codec == "A_VORBIS" { let v: korotkoff.vorbis.Decoder = voice(t.setup)?; return Heard { format: v.info.format, voice: .Vorbis { d: v }, name: "Vorbis" } }
     if t.codec.starts_with("A_AAC") {
-        let v: bloodamp.aac.Decoder = bloodamp.aac.decoder(t.setup)?
+        let v: korotkoff.aac.Decoder = korotkoff.aac.decoder(t.setup)?
         return Heard { format: v.info.format, name: if v.dull { "HE-AAC without its high tones" } else { "AAC" }, voice: .Aac { d: v } }
     }
     if t.codec.starts_with("A_AC3") || t.codec == "A_EAC3" {
-        let v: bloodamp.ac3.Decoder = bloodamp.ac3.decoder(first(mut r, t.number, bloodamp.ac3.is_ac3))?
+        let v: korotkoff.ac3.Decoder = korotkoff.ac3.decoder(first(mut r, t.number, korotkoff.ac3.is_ac3))?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .Ac3 { d: v } }
     }
     if t.codec.starts_with("A_DTS") {
-        let v: bloodamp.dts.Decoder = bloodamp.dts.decoder(first(mut r, t.number, bloodamp.dts.is_dts))?
+        let v: korotkoff_lgpl.dts.Decoder = korotkoff_lgpl.dts.decoder(first(mut r, t.number, korotkoff_lgpl.dts.is_dts))?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .Dts { d: v } }
     }
     if t.codec == "A_TRUEHD" || t.codec == "A_MLP" {
-        let v: bloodamp.truehd.Decoder = bloodamp.truehd.decoder(first(mut r, t.number, bloodamp.truehd.is_truehd))?
+        let v: korotkoff_lgpl.truehd.Decoder = korotkoff_lgpl.truehd.decoder(first(mut r, t.number, korotkoff_lgpl.truehd.is_truehd))?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .TrueHd { d: v } }
     }
     if t.codec == "A_MPEG/L3" {
-        let v: bloodamp.mp3.Packets = bloodamp.mp3.packets(first(mut r, t.number, bloodamp.mp3.is_frame))?
+        let v: korotkoff.mp3.Packets = korotkoff.mp3.packets(first(mut r, t.number, korotkoff.mp3.is_frame))?
         return Heard { format: v.info.format, name: "MP3", voice: .Mp3 { d: v } }
     }
     if t.codec == "A_FLAC" {
-        if !bloodamp.flac.is_flac(t.setup) { fail bloodamp.pcm.Error { why: "its sound is damaged" } }
-        let v: bloodamp.flac.Decoder = bloodamp.flac.open(t.setup)?
+        if !korotkoff.flac.is_flac(t.setup) { fail korotkoff.pcm.Error { why: "its sound is damaged" } }
+        let v: korotkoff.flac.Decoder = korotkoff.flac.open(t.setup)?
         return Heard { format: v.info.format, name: "FLAC", voice: .Flac { d: v } }
     }
     if t.codec == "A_OPUS" {
-        let v: bloodamp.opus.Decoder = if bloodamp.opus.is_head(t.setup) { bloodamp.opus.decoder(t.setup)? } else { bloodamp.opus.plain_decoder(std.num.min(t.channels, 255).to_u32())? }
+        let v: korotkoff.opus.Decoder = if korotkoff.opus.is_head(t.setup) { korotkoff.opus.decoder(t.setup)? } else { korotkoff.opus.plain_decoder(std.num.min(t.channels, 255).to_u32())? }
         return Heard { format: v.info.format, name: "Opus", voice: .Opus { d: v } }
     }
-    fail bloodamp.pcm.Error { why: "" }
+    fail korotkoff.pcm.Error { why: "" }
 }
 
-pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Error } { open_as(path, bloodamp.tracks.Like {})? }
+pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { korotkoff.pcm.Error } { open_as(path, bloodamp.tracks.Like {})? }
 
 /// The same, with the sound that someone would like if there's a choice.
-pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
     learn(mut r)
     let shown: Option<Shape> = .None
@@ -247,16 +247,16 @@ pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys
     for i in bloodamp.tracks.voices(r.tracks, like) {
         let t: bloodamp.webm.Track = r.tracks[i].clone()
         heard = try { .Some(hear(mut r, t)?) } catch {
-            bloodamp.pcm.Error { why } => { if sound.is_empty() { sound = if why == "its sound is damaged" { "damaged sound" } else { named(t.codec) } }; .None },
+            korotkoff.pcm.Error { why } => { if sound.is_empty() { sound = if why == "its sound is damaged" { "damaged sound" } else { named(t.codec) } }; .None },
         }
         if heard.is_some() { track = t.number; break }
         mute.push(t.number)
     }
     if shown.is_none() && heard.is_none() {
         let both: str = if picture.is_empty() { sound } else if sound.is_empty() { picture } else { "$picture and $sound" }
-        fail bloodamp.pcm.Error { why: if both.is_empty() { "it has no pictures or sound in it" } else { "it holds $both, which Bloodamp can't play yet" } }
+        fail korotkoff.pcm.Error { why: if both.is_empty() { "it has no pictures or sound in it" } else { "it holds $both, which Bloodamp can't play yet" } }
     }
-    let info: bloodamp.pcm.Info = bloodamp.pcm.Info { kind: r.kind.clone(), format: bloodamp.pcm.Format { rate: 48000, channels: 2 } }
+    let info: korotkoff.pcm.Info = korotkoff.pcm.Info { kind: r.kind.clone(), format: korotkoff.pcm.Format { rate: 48000, channels: 2 } }
     if r.length > 0 { info.kbps = std.f64.min(r.size.to_f64() * 8.0e6 / r.length.to_f64() + 0.5, 4.0e9).to_u32() }
     let first: str = if shown is .Some(s) { "$picture, ${s.w}×${s.h}" } else if picture.is_empty() { "" } else { "$picture pictures that can't be shown yet" }
     let title: str = r.title.clone()
@@ -302,7 +302,7 @@ priv fn Decoder.take_voice(mut d: Decoder, track: u64, move h: Heard) {
 
 /// Changes to the sound of another track. It has to be told where to go on from after that. If that one can't be
 /// played, nothing changes.
-pub fn Decoder.choose_voice(mut d: Decoder, track: u64) needs { std.sys.Fs } fails { bloodamp.pcm.Error } {
+pub fn Decoder.choose_voice(mut d: Decoder, track: u64) needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     for i in 0..d.reader.tracks.len() {
         if d.reader.tracks[i].number != track || d.reader.tracks[i].kind != 2 { continue }
         let t: bloodamp.webm.Track = d.reader.tracks[i].clone()
@@ -310,7 +310,7 @@ pub fn Decoder.choose_voice(mut d: Decoder, track: u64) needs { std.sys.Fs } fai
         let from: bloodamp.reader.Place = d.reader.place(d.track)
         d.reader.seek(track, 0)
         let h: Heard = try { hear(mut d.reader, t)? } catch {
-            bloodamp.pcm.Error { why } => { d.reader.go_back(d.track, from); d.mute.push(track); fail bloodamp.pcm.Error { why } },
+            korotkoff.pcm.Error { why } => { d.reader.go_back(d.track, from); d.mute.push(track); fail korotkoff.pcm.Error { why } },
         }
         let (title, artist): (str, str) = (d.info.title.clone(), d.info.artist.clone())
         d.take_voice(track, h)

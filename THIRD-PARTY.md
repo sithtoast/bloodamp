@@ -70,7 +70,7 @@ The tables in `src/vp9_tables.blood`, and the small ones in `vp9_head.blood` and
 
 Google licenses its patents on VP8 and VP9 to everyone who makes, uses or hands out a decoder, on the terms of the [WebM Bitstream Specification License](https://www.webmproject.org/license/bitstream/).
 
-`src/opus_tables.blood` has the tables of numbers from the reference decoder in [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716). `opus_voice.blood`, `opus_fill.blood`, `opus_share.blood`, `opus_bands.blood`, `opus_music.blood` and `opus_guess.blood` are written in Blood after its code, so they come under its licence too:
+Sound is decoded by [Korotkoff](https://github.com/sithtoast/korotkoff), which every version has in it. Its `opus_tables.blood` has the tables of numbers from the reference decoder in [RFC 6716](https://www.rfc-editor.org/rfc/rfc6716). `opus_voice.blood`, `opus_fill.blood`, `opus_share.blood`, `opus_bands.blood`, `opus_music.blood` and `opus_guess.blood` are written in Blood after its code, so they come under its licence too:
 
 > Copyright 1994-2011 IETF Trust, Xiph.Org, Skype Limited, Octasic,
 >                     Jean-Marc Valin, Timothy B. Terriberry,
@@ -158,20 +158,20 @@ Most of those numbers are also in [libaom](https://aomedia.googlesource.com/aom/
 
 The Alliance's members license their patents on AV1 to everyone who makes, uses or hands out a decoder, on the terms in [PATENTS-AV1.txt](PATENTS-AV1.txt). Those ask for that text to come with every copy, source or program.
 
-`src/aac_tables.blood` has the code and band tables from `aac_rom.c` of [vo-aacenc](https://sourceforge.net/projects/opencore-amr/files/vo-aacenc/), rearranged for decoding:
+Korotkoff's `aac_tables.blood` has the code and band tables from `aac_rom.c` of [vo-aacenc](https://sourceforge.net/projects/opencore-amr/files/vo-aacenc/), rearranged for decoding:
 
 > Copyright 2003-2010, VisualOn, Inc.
 >
 > Licensed under the Apache License, Version 2.0. Its text is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
 
-These numbers are copied from libavcodec, a part of [FFmpeg](https://ffmpeg.org):
+DTS, TrueHD and MLP are decoded by [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl), which every version has in it too. These numbers in it are copied from libavcodec, a part of [FFmpeg](https://ffmpeg.org):
 
-- in `src/dts_tables.blood`: `GUESSES`, `HIGHS`, `LOW_EXACT`, `JOINT`, and the step tables and filters where the standard's rounding differs, from `dcadata.c`
-- in `src/dts_turn.blood`: the constant tables of the transforms, from `dcadct.c`
-- in `src/dts_lossless.blood`: `LIFTS`, from `dcadata.c`
-- in `src/truehd.blood`: `NOISE`, from `mlpdec.c`
+- in `dts_tables.blood`: `GUESSES`, `HIGHS`, `LOW_EXACT`, `JOINT`, and the step tables and filters where the standard's rounding differs, from `dcadata.c`
+- in `dts_turn.blood`: the constant tables of the transforms, from `dcadct.c`
+- in `dts_lossless.blood`: `LIFTS`, from `dcadata.c`
+- in `truehd.blood`: `NOISE`, from `mlpdec.c`
 
-They were rewritten as Blood in 2026, some of them rearranged. No code was copied, but `src/truehd.blood` is written after what FFmpeg's decoder in `mlpdec.c` does. Those three files come under this licence:
+They were rewritten as Blood in 2026, some of them rearranged. No code was copied, but `truehd.blood` is written after what FFmpeg's decoder in `mlpdec.c` does. Those three files come under this licence:
 
 > Copyright (C) 2004 Gildas Bazin (`dcadata.c`)\
 > Copyright (c) 2006 Benjamin Larsson (`dcadata.c`)\
@@ -188,9 +188,9 @@ They were rewritten as Blood in 2026, some of them rearranged. No code was copie
 > MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
 > Lesser General Public License for more details.
 
-The text of that licence is in [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt). It lets what's under it become part of a program under the GNU General Public License, as Bloodamp is.
+The rest of Korotkoff LGPL is Copyright (C) 2026 William Holt, and under the same licence. Its text is in [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt). It lets what's under it become part of a program under the GNU General Public License, as Bloodamp is.
 
-Every version has [Angiogram](https://github.com/sithtoast/angiogram) in it, which decodes H.264. The macOS and Windows versions also have [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan. Both are under this licence:
+Every version has [Angiogram](https://github.com/sithtoast/angiogram) in it, which decodes H.264, and Korotkoff. The macOS and Windows versions also have [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan. All three are under this licence:
 
 > MIT License
 >
