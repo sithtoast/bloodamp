@@ -7,9 +7,6 @@ namespace bloodamp.older
 @derive(Copy, Eq)
 pub enum Kind { Mpeg4, Vc1 }
 
-/// A picture as Angiogram has them (`Nv12`): all brightness, and then both colours of a dot next to each other.
-priv struct Shot { d: std.bytes.Bytes, w: u64, h: u64, at: u64, woven: bool = false, top_first: bool = true }
-
 pub struct Decoder {
     priv kind: Kind = .Mpeg4,
     /// What the file says before the first picture.
@@ -22,16 +19,13 @@ pub struct Decoder {
     priv clock: u64 = 1,
     priv first_clock: u64 = 1,
     /// The last picture that others are made from. It's shown after those between it and the one before.
-    priv held: Option<Shot> = .None,
+    priv held: Option<bloodamp.whole.Shot> = .None,
     /// The times that the file has for the last packet and for the one with the picture above.
     priv last: u64 = 0,
     priv turn: u64 = 0,
     /// The file has times in the order of decoding.
     priv late: bool = false,
-    /// Two moments need the picture before and the one after them to be made whole.
-    priv before: Option<Shot> = .None,
-    priv now: Option<Shot> = .None,
-    priv ready: Vec<Shot> = [],
+    priv weaver: bloodamp.whole.Weaver = bloodamp.whole.weaver(),
 }
 
 /// `heads` is what the file says before the first picture.
@@ -75,9 +69,7 @@ pub fn Decoder.reset(mut d: Decoder) {
     d.vc1.reset()
     d.coming.clear()
     d.held = .None
-    d.before = .None
-    d.now = .None
-    d.ready.clear()
+    d.weaver.reset()
     d.last = 0
     d.turn = 0
     d.late = false
@@ -129,7 +121,7 @@ priv fn is_filled(s: [u8], clock: u64) -> bool {
 /// Decodes a packet, whose time in the file is `time`. With `skip`, pictures between others may be left out.
 pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64, skip: bool) {
     let between: bool = false
-    let made: Option<Shot> = .None
+    let made: Option<bloodamp.whole.Shot> = .None
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     match d.kind {
         .Mpeg4 => {
@@ -140,7 +132,7 @@ pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64, skip: bool) {
             between = d.coming.remove(0) ?? false
             if !(skip && between && none && d.coming.is_empty()) && d.mpeg4.decode(p, 0) {
                 let woven: bool = if d.mpeg4.look() is .Some(l) { l.interlaced } else { false }
-                if d.mpeg4.picture_nv12(mut b) is .Some(s) { made = .Some(Shot { d: b, w: s.w, h: s.h, at: time, woven, top_first: s.top_first }) }
+                if d.mpeg4.picture_nv12(mut b) is .Some(s) { made = .Some(bloodamp.whole.Shot { p: planes(b, s.w, s.h), at: time, woven, top_first: s.top_first }) }
             }
         },
         .Vc1 => {
@@ -149,7 +141,7 @@ pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64, skip: bool) {
             if !k.picture { d.vc1.header(p); return }
             between = k.between
             if !(skip && between) && d.vc1.decode(p, 0) {
-                if d.vc1.picture_nv12(mut b) is .Some(s) { made = .Some(Shot { d: b, w: s.w, h: s.h, at: time, woven: d.vc1.interlaced, top_first: s.top_first }) }
+                if d.vc1.picture_nv12(mut b) is .Some(s) { made = .Some(bloodamp.whole.Shot { p: planes(b, s.w, s.h), at: time, woven: d.vc1.interlaced, top_first: s.top_first }) }
             }
         },
     }
@@ -158,7 +150,7 @@ pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64, skip: bool) {
         d.late = time >= d.turn
         let at: u64 = if d.late { d.last } else { time }
         d.last = time
-        if made is .Some(s) { s.at = at; d.show(s) }
+        if made is .Some(s) { s.at = at; d.weaver.show(s) }
         return
     }
     d.let_go()
@@ -169,51 +161,27 @@ pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64, skip: bool) {
 }
 
 /// Shows the picture that was held back.
-priv fn Decoder.let_go(mut d: Decoder) { if std.mem.replace(mut d.held, .None) is .Some(s) { if d.late { s.at = d.last }; d.show(s) } }
+priv fn Decoder.let_go(mut d: Decoder) { if std.mem.replace(mut d.held, .None) is .Some(s) { if d.late { s.at = d.last }; d.weaver.show(s) } }
 
 /// There's nothing more to come.
 pub fn Decoder.end(mut d: Decoder) {
     d.let_go()
-    if std.mem.replace(mut d.now, .None) is .Some(n) { d.part(n, n) }
-    d.before = .None
-}
-
-/// Takes in the next picture, in the order they're shown.
-priv fn Decoder.show(mut d: Decoder, move s: Shot) {
-    if std.mem.replace(mut d.now, .None) is .Some(n) { d.part(n, s); d.before = .Some(n) }
-    // Too narrow ones can't be taken apart, and nobody films such.
-    if s.woven && s.w >= 32 && s.h >= 4 { d.now = .Some(s) } else { d.before = .None; d.ready.push(s) }
-}
-
-/// Makes a picture of each of the two moments in one.
-priv fn Decoder.part(mut d: Decoder, n: Shot, after: Shot) {
-    let gap: u64 = if after.at > n.at { after.at - n.at } else { 0 }
-    let half: u64 = if gap > 20_000 && gap <= 100_100_000 { gap / 2 } else { 16_683_333 }
-    let size: u64 = n.d.len()
-    for first in [true, false] {
-        let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(size)
-        let earlier: [u8] = if d.before is .Some(b) { if b.d.len() == size { b.d } else { n.d } } else { n.d }
-        let later: [u8] = if after.d.len() == size { after.d } else { n.d }
-        angiogram.deinterlace.picture(earlier, n.d, later, n.w, n.h, n.top_first, first, mut out.slice_mut(0, size))
-        d.ready.push(Shot { d: out, w: n.w, h: n.h, at: if first { n.at } else { n.at + half } })
-    }
+    d.weaver.end()
 }
 
 /// The next picture that's done, if there's one, and when it's shown.
-pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> {
-    if d.ready.is_empty() { return .None }
-    let s: Shot = d.ready.remove(0) ?? return .None
-    let n: u64 = s.w * s.h
-    let c: u64 = (s.w + 1) / 2 * ((s.h + 1) / 2)
-    if s.d.len() < n + c * 2 { return .None }
-    p.w = s.w
-    p.h = s.h
+pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> { d.weaver.picture(mut p) }
+
+/// Angiogram gives these pictures as `Nv12`: all brightness, and then both colours of a dot next to each other.
+priv fn planes(b: std.bytes.Bytes, w: u64, h: u64) -> bloodamp.vp8.Picture {
+    let n: u64 = w * h
+    let c: u64 = (w + 1) / 2 * ((h + 1) / 2)
+    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w, h, y: std.Vec.filled(n, 0u8), u: std.Vec.filled(c, 0u8), v: std.Vec.filled(c, 0u8) }
+    if b.len() < n + c * 2 { return p }
     p.y.clear()
-    p.y.push_bytes(s.d.view_range(0, n))
-    if p.u.len() != c { p.u = std.Vec.filled(c, 0u8) }
-    if p.v.len() != c { p.v = std.Vec.filled(c, 0u8) }
-    apart(s.d.view_range(n, n + c * 2), mut p.u, mut p.v)
-    .Some(s.at)
+    p.y.push_bytes(b.view_range(0, n))
+    apart(b.view_range(n, n + c * 2), mut p.u, mut p.v)
+    p
 }
 
 @overflow(wrap)

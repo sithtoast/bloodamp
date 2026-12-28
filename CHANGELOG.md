@@ -3,6 +3,7 @@
 ## Not released yet
 
 - Plays films with MPEG-4 (Xvid, DivX) and VC-1 pictures, in Matroska, MP4 and QuickTime files. Interlaced ones become whole pictures, twice as many a second.
+- Interlaced H.264 films, as from TV, become whole pictures too, without combs at the edges of what moves.
 - Plays MP2, in films and as files of its own (`.mp2`).
 - The sound decoders are packages of their own now, [Korotkoff](https://github.com/sithtoast/korotkoff) and [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). They sound just as before.
 
