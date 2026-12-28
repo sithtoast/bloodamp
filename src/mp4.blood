@@ -382,7 +382,7 @@ priv fn learn_codec(d: [u8], mut t: bloodamp.webm.Track) {
         0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 | 0x6d730055 => "A_MPEG/L3", 0x2e6d7032 | 0x6d730050 => "A_MPEG/L2",
         0x74783367 => "S_TX3G", 0x77767474 => "S_WVTT",
         0x64747363 | 0x64747368 | 0x6474736c | 0x64747365 => "A_DTS", 0x6d6c7061 => "A_TRUEHD",
-        0x616c6163 => "ALAC", 0x6d703476 => "MPEG-4 video", 0x656e6376 | 0x656e6361 => "locked",
+        0x616c6163 => "ALAC", 0x6d703476 => "V_MPEG4/ISO/ASP", 0x76632d31 => "V_VC1", 0x656e6376 | 0x656e6361 => "locked",
         _ => korotkoff.tags.clean(std.text.from_utf8_lossy(d[p.from - 4..p.from])),
     }
     if t.codec == "locked" { t.codec = if t.kind == 1 { "locked pictures" } else { "locked sound" }; t.packed = true }
@@ -407,6 +407,8 @@ priv fn learn_setup(d: [u8], mut t: bloodamp.webm.Track, deep: u64) {
         let e: [u8] = d[p.from..p.to]
         match p.id {
             0x61766343 | 0x68766343 | 0x61763143 => t.setup = e.to_vec(),
+            // Seven bytes about it, and then what comes before the pictures as it is.
+            0x64766331 => if e.len() > 7 { t.setup = e[7..].to_vec() },
             ESDS => learn_sound(e, mut t),
             // Four bytes of its own, and then what a FLAC file starts with but for its name.
             0x64664c61 => if e.len() > 4 { t.setup = b"fLaC".to_vec(); t.setup.push_bytes(e[4..]) },
@@ -430,7 +432,7 @@ priv fn learn_setup(d: [u8], mut t: bloodamp.webm.Track, deep: u64) {
     }
 }
 
-/// What the sound is, in the way that MPEG-4 describes everything: things in things, each with its size.
+/// What the sound or the pictures are, in the way that MPEG-4 describes everything: things in things, each with its size.
 priv fn learn_sound(d: [u8], mut t: bloodamp.webm.Track) {
     let at: u64 = 4
     while at < d.len() {
@@ -446,7 +448,7 @@ priv fn learn_sound(d: [u8], mut t: bloodamp.webm.Track) {
             if flags & 32 != 0 { at += 2 }
         } else if what == 4 {
             if at + 13 > d.len() { return }
-            match d[at] { 0x40 | 0x66 | 0x67 | 0x68 => (), 0x69 | 0x6b => t.codec = "A_MPEG/L3", 0xa5 => t.codec = "A_AC3", 0xa6 => t.codec = "A_EAC3", 0xa9 => t.codec = "A_DTS", 0xad => t.codec = "A_OPUS", 0xdd => t.codec = "A_VORBIS", _ => t.codec = "unknown sound" }
+            match d[at] { 0x20 if t.kind == 1 => (), _ if t.kind == 1 => t.codec = "unknown pictures", 0x40 | 0x66 | 0x67 | 0x68 => (), 0x69 | 0x6b => t.codec = "A_MPEG/L3", 0xa5 => t.codec = "A_AC3", 0xa6 => t.codec = "A_EAC3", 0xa9 => t.codec = "A_DTS", 0xad => t.codec = "A_OPUS", 0xdd => t.codec = "A_VORBIS", _ => t.codec = "unknown sound" }
             at += 13
         } else if what == 5 {
             t.setup = d[at..std.num.min(at + n, d.len())].to_vec()
