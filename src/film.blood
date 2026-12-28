@@ -53,7 +53,7 @@ pub struct Decoder {
 }
 
 /// What makes the sound.
-priv enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.Decoder }, Ac3 { d: korotkoff.ac3.Decoder }, Mp3 { d: korotkoff.mp3.Packets }, Flac { d: korotkoff.flac.Decoder }, Dts { d: korotkoff_lgpl.dts.Decoder }, TrueHd { d: korotkoff_lgpl.truehd.Decoder }, Opus { d: korotkoff.opus.Decoder }, Silent }
+priv enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.Decoder }, Ac3 { d: korotkoff.ac3.Decoder }, Mp2 { d: korotkoff.mp2.Packets }, Mp3 { d: korotkoff.mp3.Packets }, Flac { d: korotkoff.flac.Decoder }, Dts { d: korotkoff_lgpl.dts.Decoder }, TrueHd { d: korotkoff_lgpl.truehd.Decoder }, Opus { d: korotkoff.opus.Decoder }, Silent }
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
@@ -187,6 +187,8 @@ priv fn first(mut r: bloodamp.reader.Reader, number: u64, whole: fn([u8]) -> boo
     p
 }
 
+priv fn is_mpeg(p: [u8]) -> bool { korotkoff.mp2.is_frame(p) || korotkoff.mp3.is_frame(p) }
+
 /// Sound that can be played, and what it is.
 priv struct Heard { voice: Voice, format: korotkoff.pcm.Format, name: str }
 
@@ -210,8 +212,14 @@ priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard nee
         let v: korotkoff_lgpl.truehd.Decoder = korotkoff_lgpl.truehd.decoder(first(mut r, t.number, korotkoff_lgpl.truehd.is_truehd))?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .TrueHd { d: v } }
     }
-    if t.codec == "A_MPEG/L3" {
-        let v: korotkoff.mp3.Packets = korotkoff.mp3.packets(first(mut r, t.number, korotkoff.mp3.is_frame))?
+    if t.codec == "A_MPEG/L3" || t.codec == "A_MPEG/L2" {
+        // MP4 has one name for both, so the sound itself has to say which it is.
+        let p: Vec<u8> = first(mut r, t.number, is_mpeg)
+        if korotkoff.mp2.is_frame(p) {
+            let v: korotkoff.mp2.Packets = korotkoff.mp2.packets(p)?
+            return Heard { format: v.info.format, name: "MP2", voice: .Mp2 { d: v } }
+        }
+        let v: korotkoff.mp3.Packets = korotkoff.mp3.packets(p)?
         return Heard { format: v.info.format, name: "MP3", voice: .Mp3 { d: v } }
     }
     if t.codec == "A_FLAC" {
@@ -384,7 +392,7 @@ priv fn Decoder.read_along(mut d: Decoder) needs { std.sys.Fs } {
     }
 }
 
-pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Opus { d } => d.bad, .Silent => 0 } }
+pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp2 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Opus { d } => d.bad, .Silent => 0 } }
 
 /// The parts of the file, by their place and length, that `next` will read.
 pub fn Decoder.needs(d: Decoder) -> Vec<(u64, u64)> {
@@ -443,6 +451,7 @@ priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
         .Vorbis { d } => { let n: u64 = d.feed(p, mut out); v = .Vorbis { d }; n },
         .Aac { d } => { let n: u64 = d.feed(p, mut out); v = .Aac { d }; n },
         .Ac3 { d } => { let n: u64 = d.feed(p, mut out); v = .Ac3 { d }; n },
+        .Mp2 { d } => { let n: u64 = d.feed(p, mut out); v = .Mp2 { d }; n },
         .Mp3 { d } => { let n: u64 = d.feed(p, mut out); v = .Mp3 { d }; n },
         .Flac { d } => { let n: u64 = d.feed(p, mut out); v = .Flac { d }; n },
         .Dts { d } => { let n: u64 = d.feed(p, mut out); v = .Dts { d }; n },
@@ -457,6 +466,7 @@ priv fn Voice.cut(mut v: Voice) {
         .Vorbis { d } => { d.cut(); v = .Vorbis { d } },
         .Aac { d } => { d.cut(); v = .Aac { d } },
         .Ac3 { d } => { d.cut(); v = .Ac3 { d } },
+        .Mp2 { d } => { d.cut(); v = .Mp2 { d } },
         .Mp3 { d } => { d.cut(); v = .Mp3 { d } },
         .Flac { d } => v = .Flac { d },
         .Dts { d } => { d.cut(); v = .Dts { d } },

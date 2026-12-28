@@ -1,7 +1,7 @@
 namespace bloodamp
 
 /// Small pieces of the kinds of sound that films have, made for these tests. libavcodec wrote the DTS, TrueHD and FLAC, and
-/// LAME the MP3, all from `wave`. The E-AC-3 is the AC-3 of ac3_tests.blood, written the way E-AC-3 does.
+/// LAME the MP3, all from `wave`. libavcodec also wrote the MP2, which is a tone and a sweep. The E-AC-3 is the AC-3 of ac3_tests.blood, written the way E-AC-3 does.
 priv fn unhex(rows: [str]) -> Vec<u8> {
     let d: Vec<u8> = []
     for row in rows { let _ = d.push_hex_decoded(row) ?? 0 }
@@ -239,6 +239,39 @@ test "FLAC in a film gives back just what went in" {
         for i in 0..576u64 { assert out[i * 2] * 32768.0 == wave(i, false).to_f32() && out[i * 2 + 1] * 32768.0 == wave(i, true).to_f32() }
         let (out, _, bad) = play(sound_film("A_FLAC", setup, FLAC_SIZES, hurt(unhex(FLAC), FLAC_SIZES[0] + 100), 192))?
         assert bad == 1 && out[250 * 2] == 0.0 && out[500 * 2] * 32768.0 == wave(500, false).to_f32()
+    }
+}
+
+/// Five frames of 96 bytes.
+priv const MP2_ONE: [str; 8] = [
+        "fffd14c443682220fc54a5c99af46ad7758757775b16c7cf9aeeedead8f9f35da98db49ac8ae392dabb3e7cd5bb5c570b9296c6eb62d8e3aab2956c5",
+        "b16531a572d8b674f8da56311cf4361b9d119a9b2a205235fa3377e30e298f91021e0900fffd14c45368222aa85cb3b73d638843cd543880211ea824",
+        "ecbb368a0a5ed908b0d3d2b6095d6a2296792ca6a38b8aee5ac9c04b1f2575d4060c74c4380ca34afa0ae26334bb0d02a7e11b352e8f942e8f2e59ae",
+        "e227ae4a6e30f9fd2558c000fffd14c45368222aa85cb4b75d4837aa065b2ba1a30c9843c22bb5dcdd803079b20719889a706fd868f2313298d74135",
+        "7b5201fcf106a95228bf21ec99cd0ecc94ad6006ee3f410e9c49d30c6fc2c27ab5b4743ed5c28033b32d086747d34000fffd14c45368222aa85cb3b7",
+        "4d78e11bf058eae335312ea0569611ea8a28bf39c21b3c8c04b635fb4f7ed6c3074c6490ca392ec0ebb6798c64abc38844b68d90e35b12a28523ae72",
+        "0e8cb69d14a9f262a447c3523dd0ec4ebc26bcce3aba8000fffd14c45368222ea86cb3d2dd362e7d5f94fce511c24a02a09bbadbdd91136112c30efb",
+        "3f65d3d88c825a93b9ce7ab6b353a2b02b80944b10b0f55a49206499aeb20ae9b658ecb3d11d008dcc086156c69b20a6bc2887a023a9504ac438a000",
+]
+
+test "MP2 plays from a film, whatever that calls it, and from a file" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let data: Vec<u8> = unhex(MP2_ONE)
+        // MP4 has the same name for MP2 and MP3.
+        for name in ["A_MPEG/L2", "A_MPEG/L3"] {
+            let (out, what, bad) = play(sound_film(name, [], [96, 96, 96, 96, 96], data, 1152))?
+            assert what == "MP2, 48000 Hz, mono" && bad == 0 && out.len() == 5 * 1152
+            for (i, x) in [(1500u64, -0.544705f32), (2222, -0.231330), (3456, -0.393949), (4999, -0.283021)] { assert (out[i] - x).abs() < 0.00001 }
+        }
+        let (out, _, bad) = play(sound_film("A_MPEG/L2", [], [96, 96, 96, 96, 96], hurt(data, 193), 1152))?
+        assert bad == 1 && out.len() == 5 * 1152 && out[3000] == 0.0
+        let s: bloodamp.song.Song = bloodamp.song.open("a.mp2", data)?
+        assert s.info.kind == "MP2" && s.info.frames == 5 * 1152 && s.info.format.channels == 1
+        s.seek(1500)
+        let rest: Vec<f32> = []
+        while s.next(mut rest) > 0 {}
+        assert rest.len() == 5 * 1152 - 1500 && s.pos() == 5 * 1152 && s.bad() == 0
+        for (i, x) in [(2222u64, -0.231330f32), (3456, -0.393949), (4999, -0.283021)] { assert (rest[i - 1500] - x).abs() < 0.00001 }
     }
 }
 

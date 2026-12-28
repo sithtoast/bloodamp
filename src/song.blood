@@ -4,6 +4,7 @@ namespace bloodamp.song
 pub enum Decoder {
     Wav { d: korotkoff.wav.Decoder }
     Flac { d: korotkoff.flac.Decoder }
+    Mp2 { d: korotkoff.mp2.Decoder }
     Mp3 { d: korotkoff.mp3.Decoder }
     Vorbis { d: korotkoff.vorbis.Decoder }
     Opus { d: korotkoff.opus.File }
@@ -71,6 +72,7 @@ pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Son
             let d: bloodamp.tracker.Decoder = bloodamp.tracker.open(m)?
             return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Tracker { d } }
         }
+        else if korotkoff.mp2.is_mp2(data) { .Mp2 { d: korotkoff.mp2.open(data)? } }
         else {
             try { .Mp3 { d: korotkoff.mp3.open(data)? } } catch {
                 korotkoff.pcm.Error { why } => fail korotkoff.pcm.Error { why: if why.is_empty() { "it isn't a kind of file Bloodamp knows" } else { why } },
@@ -84,6 +86,7 @@ pub fn Decoder.info(d: Decoder) -> korotkoff.pcm.Info {
     match d {
         .Wav { d } => d.info.clone(),
         .Flac { d } => d.info.clone(),
+        .Mp2 { d } => d.info.clone(),
         .Mp3 { d } => d.info.clone(),
         .Vorbis { d } => d.info.clone(),
         .Opus { d } => d.info.clone(),
@@ -94,10 +97,10 @@ pub fn Decoder.info(d: Decoder) -> korotkoff.pcm.Info {
 }
 
 /// The frame the next sound starts at.
-pub fn Song.pos(s: Song) -> u64 { match s.dec { .Wav { d } => d.pos, .Flac { d } => d.pos, .Mp3 { d } => d.pos, .Vorbis { d } => d.pos, .Opus { d } => d.pos, .Tracker { d } => d.place(), .Film { d } => d.pos, .Away => 0 } }
+pub fn Song.pos(s: Song) -> u64 { match s.dec { .Wav { d } => d.pos, .Flac { d } => d.pos, .Mp2 { d } => d.pos, .Mp3 { d } => d.pos, .Vorbis { d } => d.pos, .Opus { d } => d.pos, .Tracker { d } => d.place(), .Film { d } => d.pos, .Away => 0 } }
 
 /// How many damaged frames have been left out.
-pub fn Song.bad(s: Song) -> u64 { match s.dec { .Wav { .. } => 0, .Flac { d } => d.bad, .Mp3 { d } => d.bad, .Vorbis { d } => d.bad, .Opus { d } => d.bad, .Tracker { .. } => 0, .Film { d } => d.bad(), .Away => 0 } }
+pub fn Song.bad(s: Song) -> u64 { match s.dec { .Wav { .. } => 0, .Flac { d } => d.bad, .Mp2 { d } => d.bad, .Mp3 { d } => d.bad, .Vorbis { d } => d.bad, .Opus { d } => d.bad, .Tracker { .. } => 0, .Film { d } => d.bad(), .Away => 0 } }
 
 /// Adds the next piece of sound to `out`, interleaved. Answers its length in frames, 0 at the end.
 pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
@@ -105,6 +108,7 @@ pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
     match move std.mem.replace(mut s.dec, .Away) {
         .Wav { d } => { n = d.next(s.data, mut out); s.dec = .Wav { d } },
         .Flac { d } => { n = d.next(s.data, mut out); s.dec = .Flac { d } },
+        .Mp2 { d } => { n = d.next(s.data, mut out); s.dec = .Mp2 { d } },
         .Mp3 { d } => { n = d.next(s.data, mut out); s.dec = .Mp3 { d } },
         .Vorbis { d } => { n = d.next(s.data, mut out); s.dec = .Vorbis { d } },
         .Opus { d } => { n = d.next(s.data, mut out); s.dec = .Opus { d } },
@@ -120,6 +124,7 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
     match move std.mem.replace(mut s.dec, .Away) {
         .Wav { d } => { d.seek(frame); s.dec = .Wav { d } },
         .Flac { d } => { d.seek(s.data, frame); s.dec = .Flac { d } },
+        .Mp2 { d } => { d.seek(frame); s.dec = .Mp2 { d } },
         .Mp3 { d } => { d.seek(s.data, frame); s.dec = .Mp3 { d } },
         .Vorbis { d } => { d.seek(frame); s.dec = .Vorbis { d } },
         .Opus { d } => { d.seek(frame); s.dec = .Opus { d } },

@@ -1,5 +1,10 @@
 # Changelog
 
+## Not released yet
+
+- Plays MP2, in films and as files of its own (`.mp2`).
+- The sound decoders are packages of their own now, [Korotkoff](https://github.com/sithtoast/korotkoff) and [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). They sound just as before.
+
 ## 0.2.0 - 2026-12-27
 
 Files from the web, films drawn by the graphics chip, and the first download for macOS.

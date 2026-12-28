@@ -379,7 +379,7 @@ priv fn learn_codec(d: [u8], mut t: bloodamp.webm.Track) {
     let e: [u8] = d[p.from..p.to]
     t.codec = match p.id {
         0x61766331 | 0x61766333 => "V_MPEG4/ISO/AVC", 0x68766331 | 0x68657631 => "V_MPEGH/ISO/HEVC", 0x61763031 => "V_AV1", 0x76703038 => "V_VP8",
-        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 | 0x6d730055 => "A_MPEG/L3",
+        0x76703039 => "V_VP9", 0x6d703461 => "A_AAC", 0x4f707573 => "A_OPUS", 0x664c6143 => "A_FLAC", 0x61632d33 => "A_AC3", 0x65632d33 => "A_EAC3", 0x2e6d7033 | 0x6d730055 => "A_MPEG/L3", 0x2e6d7032 | 0x6d730050 => "A_MPEG/L2",
         0x74783367 => "S_TX3G", 0x77767474 => "S_WVTT",
         0x64747363 | 0x64747368 | 0x6474736c | 0x64747365 => "A_DTS", 0x6d6c7061 => "A_TRUEHD",
         0x616c6163 => "ALAC", 0x6d703476 => "MPEG-4 video", 0x656e6376 | 0x656e6361 => "locked",

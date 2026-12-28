@@ -4,9 +4,9 @@ A player for music in the terminal, and for music and video in a window, written
 
 It plays:
 
-- WAV, FLAC, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
+- WAV, FLAC, MP2, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9 or AV1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9 or AV1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
 - M4A: AAC sound on its own
 
@@ -119,7 +119,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
 - S3M files for AdLib cards. In a song that mixes both, only the sampled instruments are heard.
 - MOD files with 15 samples, or without a known mark, and XM files from before FastTracker 2.04
-- MP3 files that change sample rate partway: only the parts at the first rate are played
+- MP2 and MP3 files that change sample rate partway: only the parts at the first rate are played
 - Tracker music sounds close to other players, not the same: they all differ in small ways. Songs that rely on a tracker's odder habits can be off.
 - In the window: kerning, and scripts written from right to left. Letters that no font at hand has show as boxes.
 - Music files are read into memory whole, so a very large WAV takes as much memory as its size
