@@ -1,6 +1,8 @@
 # Changelog
 
-## Not released yet
+## 0.3.0 - 2026-12-28
+
+More kinds of films, interlaced ones without combs, and MP2.
 
 - Plays films with MPEG-4 (Xvid, DivX) and VC-1 pictures, in Matroska, MP4 and QuickTime files. Interlaced ones become whole pictures, twice as many a second.
 - Interlaced H.264 films, as from TV, become whole pictures too, without combs at the edges of what moves.
