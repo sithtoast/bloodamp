@@ -3,9 +3,9 @@ Lock {
     LockedDep {
       name: "angiogram"
       url: "https://github.com/sithtoast/angiogram"
-      version: "0.3.0"
-      commit: "491782cbf36f50394bb8cbafa85f294cc3d6976e"
-      hash: "blake3:5e915573749533d074b1ff25086e28dd9889c693d19dd8588c638d699899f8b2"
+      version: "0.3.1"
+      commit: "2b6d76c9c5db5ca694e82485704d82c6c960e4d6"
+      hash: "blake3:f9cb47088d73131a58915f554d4f007232aecc800fbb6b06b7d6a306f8a52988"
       allow_ffi: true
       allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture"]
     }

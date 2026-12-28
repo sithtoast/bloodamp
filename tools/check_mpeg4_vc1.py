@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks MPEG-4 (as Xvid and DivX make it) and VC-1 films against FFmpeg, picture by picture: what's in them, the order
-and the times, and what comes first after a jump. It needs FFmpeg, which makes the MPEG-4 films.
+and the times, and what comes first after a jump. It does so for interlaced H.264 too, which goes the same way from there on.
+It needs FFmpeg, which makes the MPEG-4 and H.264 films.
 
 FFmpeg can't make VC-1. For that, name files or folders with bare streams of the Advanced Profile (.vc1), such as those in
 Angiogram's test/vc1 and https://fate-suite.ffmpeg.org/vc1/. Each is put into Matroska in the four ways that films have it."""
@@ -148,6 +149,16 @@ def mpeg4(tmp):
         f = f"{tmp}/{name}.mp4"; ffmpeg("-f", "lavfi", "-i", source % (50 if halves else 25) + (",tinterlace=interleave_top" if halves else ""), "-frames:v", "75", "-c:v", "mpeg4", "-q:v", "4", *more.split(), f)
         out.append((f"MPEG-4 {name}, MP4", f, 352, 288, halves, right(f), near))
     return out
+def h264(tmp):
+    """The same in H.264: woven pictures with either row first, and whole ones, also in a film that could have had woven ones."""
+    source = "testsrc2=s=352x288:r=%d,noise=alls=12:allf=t"; out = []
+    for name, more in {"top": "-bf 2 -flags +ildct+ilme", "bottom": "-bf 2 -flags +ildct+ilme -x264-params bff=1", "plain": "-bf 0 -flags +ildct+ilme", "whole": "-bf 2", "whole, marked as interlaced": "-bf 2 -x264-params fake-interlaced=1"}.items():
+        halves = "whole" not in name; weave = ",tinterlace=interleave_" + ("bottom" if name == "bottom" else "top") if halves else ""
+        for kind in ("mkv", "mp4"):
+            f = f"{tmp}/h264 {name}.{kind}"
+            ffmpeg("-f", "lavfi", "-i", source % (50 if halves else 25) + weave, "-frames:v", "75", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "24", *more.split(), f)
+            out.append((f"H.264 {name}, {kind}", f, 352, 288, halves, right(f), [False] * 75))
+    return out
 def vol(heads):
     """How many ticks a second has, of an MPEG-4 header."""
     x = next(u for u in units(heads) if 0x20 <= u[3] <= 0x2f)[4:]; b = "".join(f"{v:08b}" for v in x); at = 9
@@ -233,7 +244,7 @@ if __name__ == "__main__":
         if not os.environ.get("TOOL") or not os.path.exists(tool):
             said = build(os.path.join(tmp, "project"), tool)
             if said: sys.exit(said)
-        films = mpeg4(tmp)
+        films = mpeg4(tmp) + h264(tmp)
         for a in sys.argv[1:]:
             for f in sorted(glob.glob(os.path.join(a, "*.vc1"))) if os.path.isdir(a) else [a]: films += vc1(tmp, f)
         with ThreadPoolExecutor(6) as pool: results = list(pool.map(check, [(tool, f) for f in films]))

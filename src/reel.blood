@@ -43,6 +43,8 @@ priv struct Worker {
     /// how long the parts of a packet are, or 0 for the others.
     vp8: bloodamp.vp8.Decoder = bloodamp.vp8.decoder(),
     h264: angiogram.h264.Decoder = angiogram.h264.decoder(),
+    /// H.264 can be interlaced.
+    weaver: bloodamp.whole.Weaver = bloodamp.whole.weaver(),
     h265: bloodamp.h265.Decoder = bloodamp.h265.decoder(),
     vp9: bloodamp.vp9.Decoder = bloodamp.vp9.decoder(2),
     av1: bloodamp.av1.Decoder = bloodamp.av1.decoder(2, 2),
@@ -109,6 +111,7 @@ priv fn Worker.reset(mut m: Worker) {
 /// Forgets the pictures so far, to go on somewhere else.
 priv fn Worker.restart(mut m: Worker) {
     m.h264.reset()
+    m.weaver.reset()
     m.h265.reset()
     m.vp9.reset()
     m.av1.reset()
@@ -213,7 +216,7 @@ priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wai
 /// The same for the others, where pictures come out some time later, and for some in another order than they go in.
 priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Fs, std.tasks.Tasks } {
     let p: bloodamp.vp8.Picture = m.free.pop() ?? bloodamp.vp8.Picture {}
-    if (match m.kind { .H265 => m.h265.picture(mut p), .H264 => h264_picture(mut m.h264, mut p), .Vp9 => m.vp9.picture(mut p), .Av1 => m.av1.picture(mut p), .Older => m.older.picture(mut p) }) is .Some(t) {
+    if (match m.kind { .H265 => m.h265.picture(mut p), .H264 => bloodamp.whole.next_h264(mut m.h264, mut m.weaver, m.time.is_none(), mut p), .Vp9 => m.vp9.picture(mut p), .Av1 => m.av1.picture(mut p), .Older => m.older.picture(mut p) }) is .Some(t) {
         let time: i64 = t.to_i64() - EARLY
         let s: Still = Still { turn: m.turn, at: std.num.max(time, 0).to_u64(), p }
         // Of the pictures before the place to start from, only the last is still on then.
@@ -246,18 +249,6 @@ priv fn Worker.send(mut m: Worker, move s: Still, news: std.sync.Channel<News>, 
     if m.turned > 0 { turn(mut s.p, m.turned, mut m.room) }
     let _ = news.send(.Picture { s })
     w.ring()
-}
-
-/// The next H.264 picture. Angiogram has a type of its own for them, so the planes go there and back.
-priv fn h264_picture(mut d: angiogram.h264.Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> {
-    let q: angiogram.h264.Picture = angiogram.h264.Picture { y: std.mem.take(mut p.y), u: std.mem.take(mut p.u), v: std.mem.take(mut p.v) }
-    let time: Option<u64> = d.picture(mut q)
-    p.w = q.w
-    p.h = q.h
-    p.y = std.mem.take(mut q.y)
-    p.u = std.mem.take(mut q.u)
-    p.v = std.mem.take(mut q.v)
-    time
 }
 
 /// Turns a picture to the right by a number of quarters.

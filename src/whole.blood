@@ -1,0 +1,96 @@
+/// Makes whole pictures out of interlaced ones, which hold two moments, one in the even rows and one in the odd ones. Each
+/// moment becomes a picture of its own. Angiogram does the work, with the pictures before and after.
+namespace bloodamp.whole
+
+pub struct Shot {
+    pub p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {},
+    pub at: u64 = 0,
+    /// Whether it holds two moments, and whether the topmost row belongs to the first.
+    pub woven: bool = false,
+    pub top_first: bool = true,
+}
+
+pub struct Weaver {
+    priv before: Option<Shot> = .None,
+    /// The last picture with two moments. It has to wait for the one after it.
+    priv now: Option<Shot> = .None,
+    priv ready: Vec<Shot> = [],
+}
+
+pub fn weaver() -> Weaver { Weaver {} }
+
+/// Whether nothing waits here, so that a whole picture can be shown right away.
+pub fn Weaver.is_empty(w: Weaver) -> bool { w.now.is_none() && w.ready.is_empty() }
+
+pub fn Weaver.reset(mut w: Weaver) {
+    w.before = .None
+    w.now = .None
+    w.ready.clear()
+}
+
+/// There's nothing more to come.
+pub fn Weaver.end(mut w: Weaver) {
+    if std.mem.replace(mut w.now, .None) is .Some(n) { w.part(n, n) }
+    w.before = .None
+}
+
+/// Takes in the next picture, in the order they're shown.
+pub fn Weaver.show(mut w: Weaver, move s: Shot) {
+    if std.mem.replace(mut w.now, .None) is .Some(n) { w.part(n, s); w.before = .Some(n) }
+    // Too narrow ones can't be taken apart, and nobody films such.
+    if s.woven && s.p.w >= 32 && s.p.h >= 4 { w.now = .Some(s) } else { w.before = .None; w.ready.push(s) }
+}
+
+/// Makes a picture of each of the two moments in one.
+priv fn Weaver.part(mut w: Weaver, n: Shot, after: Shot) {
+    let gap: u64 = if after.at > n.at { after.at - n.at } else { 0 }
+    let half: u64 = if gap > 20_000 && gap <= 100_100_000 { gap / 2 } else { 16_683_333 }
+    let same: bool = after.p.w == n.p.w && after.p.h == n.p.h
+    for first in [true, false] {
+        let out: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: n.p.w, h: n.p.h, y: std.Vec.filled(n.p.y.len(), 0u8), u: std.Vec.filled(n.p.u.len(), 0u8), v: std.Vec.filled(n.p.v.len(), 0u8) }
+        let odd: bool = n.top_first != first
+        let half_w: u64 = (n.p.w + 1) / 2
+        let had: bool = if w.before is .Some(b) { b.p.w == n.p.w && b.p.h == n.p.h } else { false }
+        if w.before is .Some(b) {
+            if had { whole(b.p, n.p, if same { after.p } else { n.p }, half_w, odd, first, mut out) }
+        }
+        if !had { whole(n.p, n.p, if same { after.p } else { n.p }, half_w, odd, first, mut out) }
+        w.ready.push(Shot { p: out, at: if first { n.at } else { n.at + half } })
+    }
+}
+
+priv fn whole(before: bloodamp.vp8.Picture, now: bloodamp.vp8.Picture, after: bloodamp.vp8.Picture, half: u64, odd: bool, first: bool, mut out: bloodamp.vp8.Picture) {
+    angiogram.deinterlace.part(before.y, now.y, after.y, now.w, odd, first, mut out.y)
+    angiogram.deinterlace.part(before.u, now.u, after.u, half, odd, first, mut out.u)
+    angiogram.deinterlace.part(before.v, now.v, after.v, half, odd, first, mut out.v)
+}
+
+/// The next picture that's done, if there's one, and when it's shown.
+pub fn Weaver.picture(mut w: Weaver, mut p: bloodamp.vp8.Picture) -> Option<u64> {
+    if w.ready.is_empty() { return .None }
+    let s: Shot = w.ready.remove(0) ?? return .None
+    let at: u64 = s.at
+    p = s.p
+    .Some(at)
+}
+
+/// Angiogram has a type of its own for H.264, so the planes go there and back. With `over`, there's nothing more to come.
+pub fn next_h264(mut d: angiogram.h264.Decoder, mut w: Weaver, over: bool, mut p: bloodamp.vp8.Picture) -> Option<u64> {
+    loop {
+        if w.picture(mut p) is .Some(t) { return .Some(t) }
+        let q: angiogram.h264.Picture = angiogram.h264.Picture { y: std.mem.take(mut p.y), u: std.mem.take(mut p.u), v: std.mem.take(mut p.v) }
+        let time: Option<u64> = d.picture(mut q)
+        p.w = q.w
+        p.h = q.h
+        p.y = std.mem.take(mut q.y)
+        p.u = std.mem.take(mut q.u)
+        p.v = std.mem.take(mut q.v)
+        let .Some(at) = time else {
+            if !over || w.is_empty() { return .None }
+            w.end()
+            continue
+        }
+        if !q.interlaced && w.is_empty() { return .Some(at) }
+        w.show(Shot { p: std.mem.replace(mut p, bloodamp.vp8.Picture {}), at, woven: q.interlaced, top_first: q.top_first })
+    }
+}
