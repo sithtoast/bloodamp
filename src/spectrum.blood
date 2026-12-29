@@ -1,6 +1,6 @@
 /// How loud each pitch is in the sound being heard right now, as bars.
 ///
-/// The sound server holds a second of sound, so what's decoded isn't what's heard. This keeps the last
+/// The sound server holds a second of sound or more, so what's decoded isn't what's heard. This keeps the last
 /// few seconds of it, and looks at the part around the moment being heard.
 namespace bloodamp.spectrum
 

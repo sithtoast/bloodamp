@@ -1,13 +1,15 @@
 /// Plays a list of songs, without a gap between those with the same sample rate and channels, and shows
 /// how it's going in the terminal or a window.
 ///
-/// One loop does everything. The sound server keeps a second of sound, decoding takes about a
+/// One loop does everything. The sound server keeps a second of sound or more, decoding takes about a
 /// thousandth of the time playing does, and the next file is read in pieces while this one plays, so
 /// nothing here ever takes long enough to be heard. Only a film's pictures are decoded elsewhere, and what's on
 /// the web is opened there.
 namespace bloodamp.player
 
-priv const BUFFER_MS: u64 = 1000
+/// How much sound the server keeps ready on Linux. A display can hold up a picture for a whole second there, just before
+/// `bloodamp.desk.Pace` notices, so it has to last for longer than that.
+priv const BUFFER_MS: u64 = 1500
 /// How much of the next file is read at a time, and how long before it's needed.
 priv const PIECE: u64 = 4_194_304
 priv const EARLY_SECONDS: u64 = 20

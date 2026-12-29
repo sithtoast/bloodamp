@@ -90,6 +90,12 @@ Films are drawn by the graphics chip, through Vulkan, which comes with the drive
 
 Neither is signed, so Windows may warn before it runs a copy that was downloaded.
 
+## Linux
+
+The graphics chip draws the window here too, through Vulkan and [Ferritin](https://github.com/sithtoast/ferritin), if there's a driver for it. If there's none, if the only one draws with the processor as `llvmpipe` does, or if the chip fails or can't draw a window that large, the processor draws it as before, with the same result.
+
+This is new. So far it was tried with one real chip, from NVIDIA, and with `llvmpipe`, for tests. For such a test, set `BLOODAMP_CHIP=1`, and Bloodamp takes any driver.
+
 ## macOS
 
 `tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. Films are drawn with [Ferritin](https://github.com/sithtoast/ferritin), which calls Metal and is Blood too. `tools/build` fetches that the first time. The green button gives any window a screen of its own, and `f` does so for a film.
@@ -108,6 +114,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 - Linux with PulseAudio, or PipeWire's version of it. WSL has this built in.
 - For the window: an X display, which Wayland desktops offer through Xwayland, and any common TrueType font
+- For the graphics chip to draw the window on Linux: a driver with Vulkan 1.1, `libvulkan.so.1` and `libxcb.so.1`. It works without them too.
 - To build on Linux: Blood 0.0.22, which `tools/env` expects in `~/.local/blood`
 
 ## What it doesn't do yet
@@ -160,7 +167,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. What they share with H.264 is in Angiogram.
 - `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
 - `src/av1.blood`: AV1 pictures. `av1_head.blood` reads what comes before each, `av1_odds.blood` how likely everything is, `av1_read.blood` the blocks, with `av1_near.blood` for how those around them move and `av1_numbers.blood` for what's corrected. `av1_make.blood` makes them, with `av1_still.blood` for squares that go by their surroundings, `av1_move.blood` for those that move and `av1_turn.blood` for corrections. `av1_smooth.blood` smooths the seams, `av1_clean.blood` clears rings and restores what was lost, and `av1_show.blood` adds film grain and brings them down to 8 bits. `av1_tables.blood` has the numbers.
-- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. On macOS and Windows `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
+- `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.
 

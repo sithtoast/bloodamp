@@ -169,7 +169,7 @@ pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferri
 pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
 pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
-pub fn Window.send(mut w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferritin.any.Chip } { w.x.send(w.seen) }
+pub fn Window.send(mut w: Window) needs { std.sys.Net, std.sys.Clock, bloodamp.mac.Api, ferritin.any.Chip } { w.x.send(w.seen) }
 pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 /// Whether anyone could see it.
 pub fn Window.seen(w: Window) -> bool { w.seen }

@@ -11,7 +11,7 @@ Package {
         // Decode sound. DTS and TrueHD are apart from the rest for their licence.
         Dep { name: "korotkoff", source: .Git { url: "https://github.com/sithtoast/korotkoff.git", tag: "v0.3.0" } },
         Dep { name: "korotkoff_lgpl", source: .Git { url: "https://github.com/sithtoast/korotkoff-lgpl.git", tag: "v0.1.1" } },
-        // Draws films on macOS and Windows.
+        // Draws the window with the graphics chip.
         Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", tag: "v0.3.4" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
         // Fetches what's opened by its address on the web.
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
@@ -23,7 +23,7 @@ Package {
         Grant { via: ["http", "tls"], caps: [.Fs] },
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
     ]
-    // Functions of Windows and macOS themselves, for those versions. The Linux one calls none.
+    // Functions of Windows and macOS themselves, for those versions. The Linux one calls none of its own, only Ferritin's.
     ffi: Ffi {
         symbols: [
             "GetCurrentThreadId", "PostThreadMessageW", "PeekMessageW", "GetMessageW", "TranslateMessage",

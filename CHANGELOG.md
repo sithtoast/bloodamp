@@ -2,7 +2,7 @@
 
 ## Not released yet
 
-Apple Lossless, AAC+, playlists, radio and HLS.
+Apple Lossless, AAC+, playlists, radio and HLS, and the graphics chip on Linux.
 
 - Plays ALAC (Apple Lossless) in M4A, MP4, QuickTime and Matroska files, with 16 to 32 bits and up to 8 channels.
 - Plays HE-AAC (AAC+) with its high tones, in files, on the radio and in HLS, and version 2 of it in stereo. It sounded dull before.
@@ -11,6 +11,7 @@ Apple Lossless, AAC+, playlists, radio and HLS.
 - Goes back in a station to what was just on, for as long as that's kept in memory, and forward again.
 - Plays the sound of HLS streams, on the air or finished, and jumps anywhere in finished ones.
 - Adds the songs of a playlist on the web to the list.
+- On Linux the graphics chip can draw the window too, films included, as on macOS and Windows. It needs a driver with Vulkan 1.1, `libvulkan.so.1` and `libxcb.so.1`. Without those, or if the only driver draws with the processor, everything goes on as before. So far it was tried with one real chip, from NVIDIA.
 
 ## 0.3.1 - 2026-12-28
 
