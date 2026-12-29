@@ -75,3 +75,46 @@ test "songs on the web have names" {
     assert bloodamp.player.name("https://a.b/c/My%20Song.mp3?x=1/2#t") == "My Song.mp3"
     assert bloodamp.player.name("https://a.b/c/") == "c" && bloodamp.player.name("https://a.b") == "a.b"
 }
+
+test "what a station says is told from its sound" {
+    let whole: Vec<u8> = some(0, 10)
+    whole.push(2)
+    let words: Vec<u8> = b"StreamTitle='It's on - B';Url='';".to_vec()
+    words.truncate(32)
+    whole.push_bytes(words)
+    whole.push_bytes(some(10, 10))
+    whole.push(0)
+    whole.push_bytes(some(20, 5))
+    // However it's cut up on the way.
+    for step in [1u64, 7, 100] {
+        let c: Icy = Icy { every: 10 }
+        let (sound, titles): (Vec<u8>, Vec<(u64, str)>) = ([], [])
+        let at: u64 = 0
+        while at < whole.len() {
+            let to: u64 = std.num.min(at + step, whole.len())
+            c.sort(whole[at..to], mut sound, mut titles)
+            at = to
+        }
+        assert sound == some(0, 25) && titles.len() == 1 && titles[0].0 == 10 && titles[0].1 == "It's on - B"
+    }
+}
+
+test "a stream only grows, and what was heard is let go" {
+    let f: Far = far(1, "http://a/b")
+    f.air = true
+    assert f.wants().is_none()
+    f.mark(0, 0)
+    assert f.wants() == .Some(0)
+    for i in 0..40u64 { f.add(some(i * 100_000, 100_000)); f.mark(i * 100_000, (i + 1) * 100_000) }
+    assert f.end == 4_000_000 && f.wants() == .Some(4_000_000) && f.kept < PART * 3
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert f.take(3_900_000, 1000, mut out) == 1000 && out.byte(5) == (3_900_005u64 % 251).to_u8()
+    f.titles = [(0, "a"), (10, "b")]
+    assert f.title(9) == "a" && f.title(10) == "b"
+}
+
+test "lists on the web are told from sound" {
+    assert is_list("audio/x-mpegurl", "http://a/b") && is_list("application/vnd.apple.mpegurl; charset=x", "http://a") && is_list("Audio/X-Scpls", "http://a")
+    assert is_list("text/plain", "http://a/b.m3u8?c=d") && is_list("", "http://a/b.PLS#x")
+    assert !is_list("audio/mpeg", "http://a/b.m3u") && !is_list("text/plain", "http://a/b?c=d.m3u") && !is_list("audio/mpeg", "http://a/b.mp3")
+}

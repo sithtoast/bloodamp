@@ -1,0 +1,197 @@
+/// Lists of songs that are kept in files: M3U and PLS, which most players know, and what Apple's Music writes when a
+/// playlist or the library is exported as XML.
+namespace bloodamp.lists
+
+/// How the names of lists end that are shown in a folder.
+pub const LISTS: [str; 3] = [".m3u8", ".m3u", ".pls"]
+/// And of one that's only a list if there's one in it.
+priv const EXPORTED: [str; 1] = [".xml"]
+/// The longest list that's read, in bytes. A library of a hundred thousand songs takes about this.
+priv const MOST: u64 = 268_435_456
+
+/// Something in a list: a path or a web address, and what the list calls it, or "".
+@derive(Eq)
+pub struct Entry { pub path: str, pub title: str = "" }
+
+/// A song to be saved, how many seconds it lasts, or 0 if that isn't known, and what it's called, or "".
+pub struct Song { pub path: str, pub title: str = "", pub seconds: u64 = 0 }
+
+pub fn is_list(path: str) -> bool { !bloodamp.far.is_far(path) && (bloodamp.has_ending(path, LISTS) || bloodamp.has_ending(path, EXPORTED)) }
+
+/// What's in the list at `path`, or nothing if it isn't one.
+pub fn read(path: str) -> Option<Vec<Entry>> needs { std.sys.Fs } {
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while data.len() < MOST && std.sys.Fs.read_at(fd, data.len(), 1_048_576, mut data)? > 0 {}
+    } catch { _ => return .None }
+    parse(text(std.bytes.Bytes.into_vec(move data)), bloodamp.browse.up(bloodamp.browse.absolute(path)) ?? bloodamp.browse.ROOT)
+}
+
+/// Old lists have letters of one byte each.
+pub fn text(d: [u8]) -> str {
+    let from: u64 = if d.len() >= 3 && d[0..3].eq(b"\xef\xbb\xbf") { 3 } else { 0 }
+    let good: str = std.text.from_utf8_slice(d[from..]) ?? ""
+    if !good.is_empty() || d.len() == from { return good }
+    let out: Vec<u8> = []
+    for b in d { if b < 128 { out.push(b) } else { out.push(0xc0 | b >> 6); out.push(0x80 | b & 63) } }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What's in a list that's in folder `dir`.
+pub fn parse(s: str, dir: str) -> Option<Vec<Entry>> {
+    let start: str = s.trim()
+    if start.starts_with("<") { return if start[..std.num.min(start.len(), 400)].contains("<plist") { .Some(exported(start)) } else { .None } }
+    let plain: str = s.replace("\r\n", "\n").replace("\r", "\n")
+    if start.len() >= 10 && std.text.eq_ignore_ascii_case(start[..10], "[playlist]") { return .Some(parse_pls(plain, dir)) }
+    // The same letters are also used for sound that comes in pieces, which is one song and no list.
+    if is_pieces(start) { return .None }
+    let out: Vec<Entry> = []
+    let title: str = ""
+    for l in plain.lines() {
+        let line: str = l.trim()
+        if line.is_empty() { continue }
+        if line.starts_with("#") {
+            // How long it lasts, a comma, and what it's called. There can be more in front of the comma, in quotes.
+            if line.starts_with("#EXTINF:") { title = after_comma(line) }
+            continue
+        }
+        out.push(Entry { path: find(line, dir), title })
+        title = ""
+    }
+    .Some(out)
+}
+
+/// Whether this M3U file says where the pieces of one stream are.
+pub fn is_pieces(s: str) -> bool { s.starts_with("#EXTM3U") && (s.contains("#EXT-X-TARGETDURATION") || s.contains("#EXT-X-STREAM-INF")) }
+
+priv fn after_comma(line: str) -> str {
+    let quoted: bool = false
+    for i in 0..line.len() {
+        let c: u8 = line.byte(i)
+        if c == '"' { quoted = !quoted }
+        if c == ',' && !quoted { return line[i + 1..].trim().clone() }
+    }
+    ""
+}
+
+/// The path that a line stands for. Those from Windows have their lines the other way.
+priv fn find(line: str, dir: str) -> str {
+    if bloodamp.far.is_far(line) { return line.clone() }
+    if line.starts_with("file:/") { let l: Vec<str> = bloodamp.browse.from_uris(line); if !l.is_empty() { return l[0].clone() } }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let path: str = if std.os.target() is .Windows || line.contains("/") { line.clone() } else { line.replace("\\", "/") }
+    while path.starts_with("./") { path = path[2..].clone() }
+    if std.path.is_abs_in(flavor, path) { path } else { std.path.join_in(flavor, dir, path) }
+}
+
+/// Lines like File1=, with Title1= for what that is.
+priv fn parse_pls(s: str, dir: str) -> Vec<Entry> {
+    let found: Vec<(u64, Entry)> = []
+    let titles: Vec<(u64, str)> = []
+    for l in s.lines() {
+        let line: str = l.trim()
+        let at: u64 = line.find("=") ?? 0
+        if at == 0 { continue }
+        let name: str = line[..at].clone()
+        let value: str = line[at + 1..].trim().clone()
+        if value.is_empty() { continue }
+        if name.len() > 4 && std.text.eq_ignore_ascii_case(name[..4], "file") { if number(name[4..]) is .Some(n) { found.push((n, Entry { path: find(value, dir) })) } }
+        if name.len() > 5 && std.text.eq_ignore_ascii_case(name[..5], "title") { if number(name[5..]) is .Some(n) { titles.push((n, value)) } }
+    }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<Entry> = []
+    for f in found {
+        let title: str = ""
+        for t in titles { if t.0 == f.0 { title = t.1.clone() } }
+        out.push(Entry { path: f.1.path.clone(), title })
+    }
+    out
+}
+
+priv fn number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 18 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() { let c: u8 = s.byte(i); if c < '0' || c > '9' { return .None }; n = n * 10 + (c - '0').to_u64() }
+    .Some(n)
+}
+
+/// The songs in what Apple's Music exports: first all of them, each with its number, and then the playlists, which only have
+/// the numbers. The first of those is all there is in a library.
+priv fn exported(s: str) -> Vec<Entry> {
+    let songs: Map<u64, Entry> = Map.new<u64, Entry>()
+    let order: Vec<u64> = []
+    let lists: u64 = 0
+    let listed: bool = false
+    let (key, now, name, artist) = ("", 0u64, "", "")
+    loop (at: u64 = 0) {
+        let from: u64 = next(s, at, b"<") + 1
+        let shut: u64 = next(s, std.num.min(from, s.len()), b">")
+        if shut == s.len() { break }
+        let tag: str = s[from..shut].clone()
+        let inside: u64 = shut + 1
+        if !(tag == "key" || tag == "integer" || tag == "string") { continue(inside) }
+        let end: u64 = next(s, inside, b"<")
+        let value: str = s[inside..end].clone()
+        if tag == "key" {
+            key = value
+            if key == "Playlists" { listed = true }
+            if key == "Playlist Items" { lists += 1; if lists > 1 { break } }
+        }
+        else if key == "Track ID" && tag == "integer" {
+            now = number(value) ?? 0
+            if listed { order.push(now) }
+            name = ""
+            artist = ""
+        }
+        else if !listed && tag == "string" {
+            if key == "Name" { name = plain(value) }
+            else if key == "Artist" { artist = plain(value) }
+            else if key == "Location" {
+                let l: Vec<str> = bloodamp.browse.from_uris(plain(value))
+                if !l.is_empty() { songs.insert(now, Entry { path: l[0].clone(), title: if artist.is_empty() || name.is_empty() { name.clone() } else { "$artist – $name" } }) }
+            }
+        }
+        continue(end)
+    }
+    let out: Vec<Entry> = []
+    // Songs that are only in the cloud have no place on this computer.
+    for n in order { if songs.get_view(n) is .Some(e) { out.push(Entry { path: e.path.clone(), title: e.title.clone() }) } }
+    out
+}
+
+/// Where `sign` is next from byte `at` on, or the end.
+priv fn next(s: str, at: u64, sign: [u8]) -> u64 { std.bytes.find(std.bytes.of_str(s), at, s.len(), sign) }
+
+/// Text from XML, with the signs that it has to write in another way.
+priv fn plain(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    s.replace("&#38;", "&amp;").replace("&#60;", "<").replace("&#62;", ">").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The list as an M3U file in folder `dir`. What's in that folder is written from there on, so that both can be moved together.
+pub fn write(songs: [Song], dir: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("#EXTM3U\n")
+    let inside: str = if dir.ends_with("/") || dir.ends_with("\\") { dir.clone() } else if std.os.target() is .Windows { "$dir\\" } else { "$dir/" }
+    for s in songs {
+        if !s.title.is_empty() { out.push_str("#EXTINF:${if s.seconds > 0 { "${s.seconds}" } else { "-1" }},${s.title.replace("\n", " ").replace("\r", " ")}\n") }
+        let path: str = if s.path.len() > inside.len() && s.path.starts_with(inside) { s.path[inside.len()..].clone() } else { s.path.clone() }
+        // A few names would be taken for something else.
+        if path.contains("\n") || path.contains("\r") || path.trim() != path { path = "file://"; std.enc.push_percent(mut path, s.path.replace("\\", "/"), .Path) }
+        else if path.starts_with("#") || !(std.os.target() is .Windows) && !path.contains("/") && path.contains("\\") { path = "./$path" }
+        out.push_str("$path\n")
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Saves the list to `to`, which only changes once all of it is there.
+pub fn save(songs: [Song], to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (pid, nonce) = std.sys.Fs.temp_seed(to)
+    let part: str = "$to.$pid-$nonce.part"
+    try {
+        std.sys.Fs.write(part, std.bytes.of_str(write(songs, bloodamp.browse.up(to) ?? bloodamp.browse.ROOT)))?
+        std.sys.Fs.rename(part, to)?
+    } catch { e => { std.sys.Fs.remove(part) ?? (); fail e } }
+}

@@ -1,5 +1,14 @@
 # Changelog
 
+## Not released yet
+
+Apple Lossless, playlists, radio and HLS.
+
+- Plays ALAC (Apple Lossless) in M4A, MP4, QuickTime and Matroska files, with 16 to 32 bits and up to 8 channels.
+- Opens playlists: M3U, PLS, and the XML that Apple's Music exports. `p` in the window saves the list as one, as does Save Playlist in the File menu on macOS.
+- Plays radio stations on the web, MP3, MP2 or AAC, and shows what they say is on.
+- Plays the sound of HLS streams, on the air or finished, if their pieces aren't MP4.
+
 ## 0.3.1 - 2026-12-28
 
 Labels for what a film is, menus on macOS, folders by their path, and what Bloodamp is made with.

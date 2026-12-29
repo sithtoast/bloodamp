@@ -19,6 +19,7 @@ priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs, bloodamp.far.W
 /// Decodes a song from `start` seconds on into a WAV file of 32-bit floats.
 priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio, bloodamp.far.Web } fails { korotkoff.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
+    if bloodamp.far.Web.air(path, 0).live { fail korotkoff.pcm.Error { why: "it's on the air now, and wouldn't end" } }
     if start > 0 { s.seek(start * s.info.format.rate.to_u64()) }
     let done: bloodamp.save.Done = bloodamp.save.save(mut s, to, bloodamp.save.MOST)?
     std.sys.Stdio.eprintln("${bloodamp.player.name(path)}: ${done.frames} frames, ${s.bad()} damaged, ${done.took / 1000} us")

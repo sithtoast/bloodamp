@@ -1,0 +1,89 @@
+namespace bloodamp.air
+
+/// Silent MP3 with 128 kbps, stereo: at 44,100 Hz, or 48,000.
+priv fn quiet(n: u64, faster: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        out.push_bytes([0xff, 0xfb, if faster { 0x94 } else { 0x90 }, 0])
+        for _ in 0..(if faster { 380u64 } else { 413 }) { out.push(0) }
+    }
+    out
+}
+
+/// `d` in a transport stream, `each` bytes of it at a time, after its two tables.
+priv fn pack(d: [u8], kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    packet(mut out, 0, true, [0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0, 0, 0, 0, 0])
+    packet(mut out, 256, true, [0, 2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 1, 0xf0, 0, kind, 0xe1, 1, 0xf0, 0, 0, 0, 0, 0])
+    let at: u64 = 0
+    while at < d.len() {
+        let first: bool = at % 1500 == 0
+        let part: Vec<u8> = if first { [0, 0, 1, 0xc0, 0, 0, 0x80, 0, 0] } else { [] }
+        let n: u64 = std.num.min(std.num.min(150, 1500 - at % 1500), d.len() - at)
+        part.push_bytes(d[at..at + n])
+        packet(mut out, 257, first, part)
+        at += n
+    }
+    out
+}
+
+priv fn packet(mut out: Vec<u8>, id: u64, first: bool, d: [u8]) {
+    out.push_bytes([0x47, (if first { 64u8 } else { 0 }) | (id >> 8).to_u8(), (id & 255).to_u8()])
+    let room: u64 = 184 - d.len()
+    if room == 0 || id != 257 { out.push(0x10) } else { out.push(0x30); out.push((room - 1).to_u8()); for i in 1..room { out.push(if i == 1 { 0 } else { 0xff }) } }
+    out.push_bytes(d)
+    if id != 257 { for _ in 0..room { out.push(0xff) } }
+}
+
+/// All of the sound in `d`: how many frames, and how often it changed to another kind.
+priv fn heard(d: [u8]) -> (u64, u64) needs { std.sys.Fs } fails { korotkoff.pcm.Error, std.sys.IoError } {
+    std.sys.Fs.write("/a", d.to_vec())?
+    let a: Decoder = open("/a")?
+    let out: Vec<f32> = []
+    let (n, turns) = (0u64, 0u64)
+    loop { let k: u64 = a.next(mut out); n += k; if k == 0 { if a.turn() { turns += 1 } else { break } } }
+    assert out.len() == n * 2
+    (n, turns)
+}
+
+test "sound is found in a stream, wherever it starts" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = quiet(40, false)
+        assert heard(d)? == (40 * 1152, 0)
+        // In the middle of a frame, and with a tag before one.
+        assert heard(d[100..])? == (39 * 1152, 0)
+        let tagged: Vec<u8> = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 3, 0xff, 0xfb, 0x90]
+        tagged.push_bytes(d)
+        assert heard(tagged)? == (40 * 1152, 0)
+    }
+}
+
+test "sound is taken out of a transport stream" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        assert heard(pack(quiet(40, false), 3))? == (40 * 1152, 0)
+        let why: str = try { let _ = heard(pack(quiet(40, false), 0x81))?; "" } catch { korotkoff.pcm.Error { why } => why, _ => "?" }
+        assert why.contains("AC-3")
+    }
+}
+
+test "a stream goes on when its sound changes" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = quiet(20, false)
+        d.push_bytes(quiet(30, true))
+        std.sys.Fs.write("/a", d)?
+        let a: Decoder = open("/a")?
+        let out: Vec<f32> = []
+        while a.next(mut out) > 0 {}
+        assert a.info.format.rate == 44100 && a.pos == 20 * 1152 && a.turn() && a.info.format.rate == 48000 && a.pos == 20 * 1152 * 480 / 441
+        assert heard(d)? == (50 * 1152, 1)
+    }
+}
+
+test "what isn't sound is refused" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        for d in [b"OggS and so on, for a while".to_vec(), b"nothing at all".to_vec(), std.Vec.filled(5000, 0xffu8), std.Vec.filled(5000, 0x47u8)] {
+            let refused: bool = try { let _ = heard(d)?; false } catch { korotkoff.pcm.Error { .. } => true, _ => false }
+            assert refused
+        }
+    }
+}

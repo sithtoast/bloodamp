@@ -8,7 +8,9 @@ It plays:
 - Tracker music: MOD, S3M, XM and IT
 - Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9, AV1, MPEG-4 (Xvid, DivX) or VC-1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
-- M4A: AAC sound on its own
+- M4A: AAC or Apple Lossless (ALAC) sound on its own
+- Playlists: M3U and PLS, and what Apple's Music writes when it exports a playlist or the library as XML
+- Radio stations on the web, and streams in pieces (HLS)
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
 
@@ -36,6 +38,8 @@ tools/build
 
 The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
 
+`p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list. In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
+
 `i` says which version this is, and which versions of its packages it's made with: Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar.
 
 At the top of the browser is a box for a web address, which `u` goes to directly. It takes the path of a folder too, and goes there, or of a file, and plays it. That can start with `~` for your own folder, or at the folder in view, as `Films/Old` or `..` do. A copied address can be pasted anywhere in the window with Ctrl+V, or Command+V on a Mac, and it plays. On Linux and macOS a link can also be dropped on the window.
@@ -62,6 +66,10 @@ An `.srt` file belongs to a film if it's in the same folder and has the same nam
 An address has to be that of the file itself, starting with `https://` or `http://`. The page around it won't do. A film starts as soon as its beginning is there, and can be moved about in if its server allows that. Music is fetched whole first. If the connection breaks, Bloodamp tries again for a while and then pauses, and Space has another go. Nothing is written to disk.
 
 Fetching is done by Blood's own packages, so that's all Blood too. They're young, and their encryption hasn't been checked by outside experts: don't rely on it for anything secret. They only know TLS 1.3 and IPv4, so some older servers can't be reached.
+
+The address of a radio station plays too, or that of the `.pls` or `.m3u` file that most stations offer, of which Bloodamp takes the first server that works. The window shows what the station says is on. Pause holds it for up to an hour or so, and goes on from where you were. There's no jumping on the radio: `0` and the arrows to the left and right do nothing, and choosing the station again goes back to what's on now.
+
+HLS streams (`.m3u8`) play as sound, whether they're on the air or finished. If one has several qualities, it takes the best without pictures, or else the sound of the smallest film. They can't be jumped in either.
 
 ## Other options
 
@@ -102,9 +110,10 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 ## What it doesn't do yet
 
-- From the web: pages such as YouTube's, streams in pieces (HLS and DASH), radio stations, addresses that need a password, and subtitles
-- ALAC and other formats, saved playlists, or an equalizer
-- The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac).
+- From the web: pages such as YouTube's, addresses that need a password, and subtitles. Of streams in pieces, DASH, HLS whose pieces are MP4, and the pictures in any HLS.
+- Radio stations that send Ogg or FLAC, and very old SHOUTcast servers, which don't answer as web servers do. A playlist on the web plays as one song: the first in it that works.
+- An equalizer
+- The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac), though stations that send the same are.
 - Bare files of the sound that films have (.ac3, .eac3, .dts, .thd)
 - The moving sounds of Atmos and DTS:X. Such films play as the 5.1 or 7.1 that's in them too.
 - On macOS, changing from surround loudspeakers to headphones during a film isn't tested. If speech becomes quiet, quit Bloodamp and open the film again.
@@ -134,17 +143,18 @@ An app you build yourself has a signature without a name. That's enough on the M
 ## Layout
 
 - `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on all systems. On Linux they use `pulse.blood` and `x11.blood`, on Windows `wave.blood` and `glass.blood`, and on macOS `queue.blood` and `cocoa.blood`. `win.blood` and `mac.blood` list the functions of Windows and macOS that are called.
-- Sound comes from [Korotkoff](https://github.com/sithtoast/korotkoff), and DTS, TrueHD and MLP from [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). Both are packages that began as the decoders here. `src/song.blood` picks the decoder for a file, and `save.blood` writes what comes out to a file.
+- Sound comes from [Korotkoff](https://github.com/sithtoast/korotkoff), and DTS, TrueHD and MLP from [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). Both are packages that began as the decoders here. ALAC is still in `src/alac.blood`. `src/song.blood` picks the decoder for a file, and `save.blood` writes what comes out to a file.
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
 - `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
+- `src/air.blood`: the sound of radio stations and HLS, read as it's played. `pieces.blood` reads what an HLS stream says about its pieces, and unlocks them.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles. `window_badges.blood` draws the labels beside a film's controls.
 - `src/about.blood`: the version, and those of the packages. A test fails if `package.blood` or `package.lock` says otherwise. `window_about.blood` shows them, and `trinity.blood` draws the packages' sign.
 - H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.
 - MPEG-4 and VC-1 pictures come from Angiogram as well. `src/older.blood` puts them in the order they're shown, works out when that is, and hands them to `src/whole.blood`. That makes whole pictures of interlaced ones, for H.264 too: one for each of the two moments in them.
 - `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.
-- `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it.
+- `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
 - `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. What they share with H.264 is in Angiogram.
 - `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
 - `src/av1.blood`: AV1 pictures. `av1_head.blood` reads what comes before each, `av1_odds.blood` how likely everything is, `av1_read.blood` the blocks, with `av1_near.blood` for how those around them move and `av1_numbers.blood` for what's corrected. `av1_make.blood` makes them, with `av1_still.blood` for squares that go by their surroundings, `av1_move.blood` for those that move and `av1_turn.blood` for corrections. `av1_smooth.blood` smooths the seams, `av1_clean.blood` clears rings and restores what was lost, and `av1_show.blood` adds film grain and brings them down to 8 bits. `av1_tables.blood` has the numbers.
@@ -154,13 +164,13 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 ## Tests
 
-`tools/env blood test` runs the unit tests, once `tools/build` or `blood pkg fetch` has fetched what they need, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`, which `tools/build-mac` runs too. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_mpeg4_vc1.py` compares MPEG-4, VC-1 and interlaced H.264 films with FFmpeg, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
+`tools/env blood test` runs the unit tests, once `tools/build` or `blood pkg fetch` has fetched what they need, `tools/build-windows` runs them on Windows, and on macOS it's just `blood test`, which `tools/build-mac` runs too. `tools/check.py` compares the decoders with libFLAC, LAME, mpg123, libvorbis and libopenmpt, and needs all of them installed. `tools/check_vp8.py`, `tools/check_vp9.py` and `tools/check_av1.py` compare every picture of the official VP8, VP9 and AV1 test files, `tools/check_h264.py` and `tools/check_h265.py` do the same for H.264 and H.265, `tools/check_mpeg4_vc1.py` compares MPEG-4, VC-1 and interlaced H.264 films with FFmpeg, `tools/check_aac.py` compares sound with the official AAC test files, `tools/check_alac.py` compares every sample of ALAC files that FFmpeg and macOS make, `tools/check_opus.py` does so for Opus by the rules of its standard, `tools/check_ac3.py` compares AC-3 with libavcodec, and `tools/check_film_sound.py` does so for DTS, TrueHD and MLP, and compares E-AC-3 with sound that comes with test files. Each says where to get the files it needs.
 
 ## Credits
 
 The MP3 decoder follows [minimp3](https://github.com/lieff/minimp3), and its tables are converted from there. minimp3 is in the public domain (CC0 1.0).
 
-The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification, and those for AV1 the AV1 Bitstream & Decoding Process Specification by the Alliance for Open Media. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, VP9, Opus, AAC and AV1.
+The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification, and those for AV1 the AV1 Bitstream & Decoding Process Specification by the Alliance for Open Media. The ALAC decoder does what [Apple's own](https://github.com/macosforge/alac) does, which is open under the Apache License 2.0. HLS follows RFC 8216. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, VP9, Opus, AAC and AV1.
 
 The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken, and under which licence. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
 

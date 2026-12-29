@@ -3,6 +3,9 @@
 /// Whoever opens an address gets a file like any other, and waits if what it reads hasn't come yet. The fetching
 /// happens in the background: first what someone waits for, and then what comes after what was read last. Only a
 /// part of a long film is in memory at a time.
+///
+/// A radio station, or a stream in pieces, is a file too. It grows at its end for as long as someone listens, nobody can
+/// jump in it, and what was read is gone.
 namespace bloodamp.far
 
 /// A file is kept in parts this long.
@@ -24,6 +27,11 @@ priv const IDLE: u64 = 20_000_000_000
 pub const WORKERS: u64 = 3
 /// The most that a file can hold whose server doesn't say how long it is.
 priv const UNSAID: u64 = 167_772_160
+/// The most that a list or a key can hold, and a piece of a stream.
+priv const LIST: u64 = 4_194_304
+priv const PIECE: u64 = 67_108_864
+/// How many pieces before the newest it starts with when something is on the air, as others do.
+priv const BEHIND: u64 = 3
 /// Numbers for open files that the system never gives.
 priv const FIRST: i32 = 0x4000_0000
 
@@ -56,7 +64,23 @@ pub struct Far {
     priv tries: u64 = 0,
     priv rest: u64 = 0,
     priv why: str = "",
+    /// `there` was in a list that's at `url`.
+    priv listed: bool = false,
+    /// Whether it comes as it's played, how much has come so far, and from where on that's kept.
+    priv air: bool = false,
+    priv end: u64 = 0,
+    priv floor: u64 = 0,
+    /// Whether it's happening now, and the number of the last piece, if it comes in pieces.
+    priv live: bool = false,
+    priv last: Option<u64> = .None,
+    /// What the station is called, and what it said was on from which byte on.
+    priv station: str = "",
+    priv titles: Vec<(u64, str)> = [],
 }
+
+/// What's known of something that comes as it's played: whether it does, whether that's now, who sends it, and what's on.
+@derive(Eq)
+pub struct Air { pub is: bool = false, pub live: bool = false, pub station: str = "", pub title: str = "" }
 
 pub struct State { priv files: Vec<Far> = [], priv open: Vec<(i32, u64)> = [], priv count: u64 = 0, priv stop: bool = false, priv busy: u64 = 0 }
 
@@ -123,6 +147,11 @@ priv fn Far.is_end(f: Far, at: u64) -> bool { f.size is .Some(n) && at >= n }
 
 /// The byte to fetch next, if there's one that anyone needs.
 pub fn Far.wants(f: Far) -> Option<u64> {
+    if f.air {
+        let read: u64 = if f.marks.is_empty() { 0 } else { f.marks[f.marks.len() - 1] }
+        let needed: bool = !f.waits.is_empty() || f.short.is_some() || !f.marks.is_empty() && f.end < read + AHEAD
+        return if needed && !f.is_end(f.end) { .Some(f.end) } else { .None }
+    }
     for w in f.waits { let p: u64 = f.missing(w.1); if !f.is_end(p) { return .Some(p) } }
     if f.short is .Some(w) { let p: u64 = f.missing(w.0); if !f.is_end(p) && p < w.0 + w.1 { return .Some(p) } }
     for i in 0..f.marks.len() {
@@ -181,6 +210,21 @@ pub fn Far.put(mut f: Far, at: u64, d: [u8]) {
     }
 }
 
+/// Adds what has come to something that's on the air, and lets go of what was heard.
+pub fn Far.add(mut f: Far, d: [u8]) {
+    f.put(f.end, d)
+    f.end += d.len()
+    let read: u64 = if f.marks.is_empty() { 0 } else { f.marks[f.marks.len() - 1] }
+    while f.floor + PART * 2 <= read { if f.parts.remove(f.floor / PART) is .Some(q) { f.kept -= q.data.len() }; f.floor += PART }
+}
+
+/// What's on at byte `at`, as the station said.
+pub fn Far.title(f: Far, at: u64) -> str {
+    let out: str = ""
+    for t in f.titles { if t.0 <= at { out = t.1.clone() } }
+    out
+}
+
 /// Adds up to `n` bytes from `at` on to `out`, as far as they're there. Answers how many.
 pub fn Far.take(mut f: Far, at: u64, n: u64, mut out: std.bytes.Bytes) -> u64 {
     let done: u64 = 0
@@ -208,6 +252,7 @@ priv fn State.read(mut s: State, id: u64, at: u64, n: u64, me: u64, mut skips: O
     for i in 0..s.files.len() {
         if s.files[i].id != id { continue }
         s.files[i].waits.retain { w => w.0 != me }
+        if s.files[i].air && at < s.files[i].floor { return .Never }
         let got: u64 = s.files[i].take(at, n, mut out)
         if got > 0 || n == 0 { s.files[i].mark(at, at + got); return .Some { n: got } }
         if s.files[i].is_end(at) { return .Some { n: 0 } }
@@ -295,17 +340,19 @@ priv fn Store.read(s: Store, raw: i32, at: u64, n: u64, mut out: std.bytes.Bytes
     }
 }
 
-/// How long the file is. That's known once its server has answered, or if that didn't say, once all of it is here.
+/// How long the file is. That's never known of what's on the air. Otherwise it's known once its server has answered, or if that didn't say, once all of it is here.
 priv fn Store.size(s: Store, raw: i32) -> Option<u64> needs { std.sys.Clock } {
     let one: std.bytes.Bytes = std.bytes.Bytes.new()
     let at: u64 = 0
     loop {
+        let air: bool = false
         let known: Option<u64> = s.state.with_mutex { t =>
             let id: u64 = t.id_of(raw)
             let n: Option<u64> = .None
-            for f in t.files { if f.id == id { n = f.size } }
+            for f in t.files { if f.id == id { n = f.size; air = f.air } }
             n
         }
+        if air { return .None }
         if known.is_some() { return known }
         one.clear()
         let .Some(n) = s.read(raw, at, PART, mut one) else { return .None }
@@ -326,6 +373,10 @@ pub shareable service Web {
     fn retry(url: str)
     /// Whoever is waiting for some of it needn't any more, and gets nothing.
     fn skip(url: str)
+    /// What's known of it if it comes as it's played, when what's at byte `at` is heard.
+    fn air(url: str, at: u64) -> Air
+    /// If it does, starts it anew for whoever opens it next.
+    fn tune(url: str)
     /// Forgets all files but these and those that are open.
     fn keep(urls: [str])
     /// Forgets all, and fetches no more.
@@ -338,6 +389,8 @@ pub layer Live(move state: std.sync.Shared<std.sync.Mutex<State>>, move work: st
     fn trouble(url: str) -> str { let s: Store = hold(state, work); defer s.close(); s.trouble(url) }
     fn retry(url: str) { let s: Store = hold(state, work); defer s.close(); s.retry(url) }
     fn skip(url: str) { let s: Store = hold(state, work); defer s.close(); s.skip(url) }
+    fn air(url: str, at: u64) -> Air { let s: Store = hold(state, work); defer s.close(); s.air(url, at) }
+    fn tune(url: str) { let s: Store = hold(state, work); defer s.close(); s.tune(url) }
     fn keep(urls: [str]) { let s: Store = hold(state, work); defer s.close(); s.keep(urls) }
     fn stop() { let s: Store = hold(state, work); defer s.close(); s.stop() }
 }
@@ -357,6 +410,12 @@ priv fn Store.retry(s: Store, url: str) {
 }
 
 priv fn Store.skip(s: Store, url: str) { s.state.with_mutex { t => if t.find(url) is .Some(i) { t.files[i].skips += 1; t.files[i].waits.clear(); t.files[i].marks.clear(); t.files[i].short = .None } } }
+
+priv fn Store.air(s: Store, url: str, at: u64) -> Air {
+    s.state.with_mutex { t => if t.find(url) is .Some(i) && t.files[i].air { Air { is: true, live: t.files[i].live, station: t.files[i].station.clone(), title: t.files[i].title(at) } } else { Air {} } }
+}
+
+priv fn Store.tune(s: Store, url: str) { s.state.with_mutex { t => if t.find(url) is .Some(i) && t.files[i].air { let id: u64 = t.files[i].id; t.files.retain { f => f.id != id } } } }
 
 priv fn Store.keep(s: Store, urls: [str]) {
     s.state.with_mutex { t =>
@@ -391,6 +450,8 @@ pub layer None: Web {
     fn trouble(url: str) -> str { "" }
     fn retry(url: str) {}
     fn skip(url: str) {}
+    fn air(url: str, at: u64) -> Air { Air {} }
+    fn tune(url: str) {}
     fn keep(urls: [str]) {}
     fn stop() {}
 }
@@ -451,15 +512,139 @@ priv fn Store.serve(s: Store, id: u64) needs { http.Tls, std.sys.Net, std.sys.Po
         for f in t.files { if f.id == id { out = (f.url.clone(), f.there.clone()) } }
         out
     }
-    let jumps: bool = s.state.with_mutex { t => let v: bool = true; for f in t.files { if f.id == id { v = f.jumps } }; v }
+    let jumps: bool = s.state.with_mutex { t => let v: bool = true; for f in t.files { if f.id == id { v = f.jumps && !f.air } }; v }
     let from: u64 = if jumps { p } else { 0 }
     try {
-        let r: Reply = ask(there, from)?
-        s.follow(id, move r, from)?
+        let r: Reply = ask(there, from, .None)?
+        s.receive(id, move r, from, 0)?
     } catch {
         // Where it was the last time may not be good for long. The address itself is.
         Trouble { why, last } => s.failed(id, why, last && there == url, std.sys.Clock.now()),
     }
+}
+
+/// Takes in whatever an answer is: a file, a station, or a list that says where one of those is.
+priv fn Store.receive(s: Store, id: u64, move r: Reply, from: u64, deep: u64) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Trouble } {
+    if !is_list(r.line.header("Content-Type") ?? "", r.there) { s.follow(id, move r, from)?; return }
+    if deep >= 4 { let Reply { line, .. } = move r; line.close(); fail Trouble { why: "it's a list of lists without an end", last: true } }
+    let at: str = r.there.clone()
+    let text: str = bloodamp.lists.text(all_of(move r, .None, LIST)?)
+    if bloodamp.lists.is_pieces(text.trim()) { s.follow_pieces(id, text, at)?; return }
+    let trouble: Trouble = Trouble { why: "there's nothing to play in that list", last: true }
+    // Stations often have several servers. The first that works will do.
+    for e in bloodamp.lists.parse(text, "") ?? [] {
+        if s.want(id) is .Gone { return }
+        let to: str = try { next(at, e.path)? } catch { _ => continue }
+        s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].listed = true; if t.files[i].station.is_empty() { t.files[i].station = korotkoff.tags.clean(e.title) } } } }
+        try { let r: Reply = ask(to, from, .None)?; s.receive(id, move r, from, deep + 1)?; return } catch { Trouble { why, last } => trouble = Trouble { why, last } }
+        // Once something was heard, it's for those who listen to try again.
+        let told: bool = s.state.with_mutex { t => let v: bool = false; for f in t.files { if f.id == id { v = f.told } }; v }
+        if told { break }
+    }
+    fail trouble
+}
+
+/// Whether an answer of this type, from this address, is a list.
+pub fn is_list(kind: str, url: str) -> bool {
+    let k: str = std.text.ascii_lower_str(kind)
+    if k.contains("mpegurl") || k.contains("scpls") || k.contains("pls+xml") { return true }
+    if k.starts_with("audio/") || k.starts_with("video/") { return false }
+    let path: str = url[..std.num.min(url.find("?") ?? url.len(), url.find("#") ?? url.len())].clone()
+    bloodamp.has_ending(path, bloodamp.lists.LISTS)
+}
+
+/// All of an answer, or only `part` of it if the server sent more than that. It can't be longer than `most`.
+priv fn all_of(move r: Reply, part: Option<(u64, u64)>, most: u64) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let Reply { line, .. } = move r
+    defer line.close()
+    let status: u16 = line.status()
+    if refusal(status) is .Some(why) { fail Trouble { why, last: status < 500 && status != 429 && status != 408 } }
+    let out: Vec<u8> = []
+    loop {
+        let came: Option<Vec<u8>> = try { line.next_chunk()? } catch { _ => fail Trouble { why: "the connection to its server broke off" } }
+        let .Some(d) = came else { break }
+        out.push_bytes(d)
+        if out.len() > most { fail Trouble { why: "its server sends more than there should be", last: true } }
+    }
+    if part is .Some(w) {
+        if status != 206 { out = if out.len() > w.0 { out[w.0..].to_vec() } else { [] } }
+        if out.len() < w.1 { fail Trouble { why: "its server's answer makes no sense" } }
+        out.truncate(w.1)
+    }
+    out
+}
+
+priv fn fetch(url: str, part: Option<(u64, u64)>, most: u64) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Trouble } {
+    let r: Reply = if part is .Some(w) { ask(url, w.0, .Some(w.0 + w.1 - 1))? } else { ask(url, 0, .None)? }
+    all_of(move r, part, most)?
+}
+
+/// Where `to` is if it's in a list at `from`. What's locked away there isn't fetched in the open.
+priv fn beside(from: str, to: str) -> str fails { Trouble } {
+    let out: str = try { next(from, to)? } catch { _ => fail Trouble { why: "its list has an address that makes no sense", last: true } }
+    if from.starts_with("https:") && !out.starts_with("https:") { fail Trouble { why: "its list has an address that isn't secure", last: true } }
+    out
+}
+
+/// Fetches a stream piece by piece, for as long as there are any. `text` says where they are, and is at `at` itself.
+priv fn Store.follow_pieces(s: Store, id: u64, text: str, at: str) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Trouble } {
+    let (text, at): (str, str) = (text.clone(), at.clone())
+    if bloodamp.pieces.is_choice(text) {
+        let .Some(to) = bloodamp.pieces.choose(text) else { fail Trouble { why: "there's nothing to play in that list", last: true } }
+        at = beside(at, to)?
+        text = bloodamp.lists.text(fetch(at, .None, LIST)?)
+    }
+    let key: (str, Vec<u8>) = ("", [])
+    loop {
+        let sheet: bloodamp.pieces.Sheet = bloodamp.pieces.read(text)
+        if !sheet.why.is_empty() { fail Trouble { why: sheet.why.clone(), last: true } }
+        if sheet.pieces.is_empty() && sheet.done { fail Trouble { why: "there's nothing to play in that list", last: true } }
+        let last: Option<u64> = s.state.with_mutex { t =>
+            let v: Option<u64> = .None
+            for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].air = true; t.files[i].live = !sheet.done; v = t.files[i].last } }
+            v
+        }
+        let n: u64 = sheet.pieces.len()
+        // Numbers that are far behind mean that whoever sends it has started over.
+        if last is .Some(l) && n > 0 && !sheet.done && sheet.pieces[n - 1].number + n < l { last = .None }
+        let from: u64 = if last is .Some(l) { l + 1 } else if n == 0 { 0 } else if sheet.done { sheet.pieces[0].number } else { sheet.pieces[n - std.num.min(n, BEHIND)].number }
+        let any: bool = false
+        for p in sheet.pieces {
+            if p.number < from { continue }
+            loop { match s.want(id) { .Gone => return, .At { .. } => break, .Nothing => s.nap() } }
+            let d: Vec<u8> = []
+            try {
+                d = fetch(beside(at, p.url)?, p.part, PIECE)?
+                if p.lock is .Some(l) {
+                    let to: str = beside(at, l.url)?
+                    if key.0 != to { key = (to, fetch(to, .None, 1024)?) }
+                    let .Some(open) = bloodamp.pieces.unlock(d, key.1, l.start ?? counted(p.number)) else { fail Trouble { why: "it's locked, and its key doesn't fit", last: true } }
+                    d = open
+                }
+            } catch {
+                // A piece that's gone is left out while others follow.
+                Trouble { why, last } => { if last && !sheet.done { s.passed(id, p.number) }; fail Trouble { why, last: last && sheet.done } }
+            }
+            s.passed(id, p.number)
+            s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].add(d); t.files[i].told = true; t.files[i].tries = 0 } } }
+            any = true
+        }
+        if sheet.done { s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].size = .Some(t.files[i].end) } } }; return }
+        // The text changes about as often as a piece lasts.
+        let until: u64 = std.sys.Clock.now() + std.num.max(sheet.longest, 1) * (if any { 1_000_000_000 } else { 500_000_000 })
+        while std.sys.Clock.now() < until { if s.want(id) is .Gone { return }; s.nap() }
+        text = bloodamp.lists.text(fetch(at, .None, LIST)?)
+        if !bloodamp.lists.is_pieces(text.trim()) { fail Trouble { why: "its server's answer makes no sense" } }
+    }
+}
+
+priv fn Store.passed(s: Store, id: u64, n: u64) { s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].last = .Some(n) } } } }
+
+/// What a lock starts with if nothing else is said: the piece's number.
+priv fn counted(n: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..8u64 { out[15 - i] = ((n >> (i * 8).to_u32()) & 255).to_u8() }
+    out
 }
 
 /// Why something didn't work, and whether it never will.
@@ -468,11 +653,11 @@ priv struct Trouble { why: str, last: bool = false }
 /// An answer that's still coming in, and where it came from in the end.
 priv linear struct Reply { line: http.HttpStream, there: str }
 
-/// Asks for a file from byte `from` on, wherever its server says that it is.
-priv fn ask(url: str, from: u64) -> Reply needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Trouble } {
+/// Asks for a file from byte `from` on, or only up to `to`, wherever its server says that it is.
+priv fn ask(url: str, from: u64, last: Option<u64>) -> Reply needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Trouble } {
     let there: str = url.clone()
     for _ in 0..10u64 {
-        let line: http.HttpStream = try { http.HttpStream.open(request(there, from)?, settings())? } catch {
+        let line: http.HttpStream = try { http.HttpStream.open(request(there, from, last)?, settings())? } catch {
             http.ClientError.Request { kind, .. } => fail blame(kind),
             http.ClientError.Response { .. } => fail Trouble { why: "its server's answer makes no sense" },
             Trouble { why, last } => fail Trouble { why, last },
@@ -490,10 +675,10 @@ priv fn next(from: str, to: str) -> str fails { http.BadUrl, http.FetchError } {
 
 priv fn settings() -> http.StreamConfig { http.StreamConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: PART } }
 
-priv fn request(url: str, from: u64) -> http.ClientRequest fails { Trouble } {
+priv fn request(url: str, from: u64, last: Option<u64>) -> http.ClientRequest fails { Trouble } {
     try {
         http.ClientRequest.get(url).with_header("User-Agent", "Bloodamp")?.with_header("Accept", "*/*")?.with_header("Accept-Encoding", "identity")?
-            .with_header("Range", "bytes=$from-")?.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 15_000, total_ms: 0, idle_ms: 10_000 })
+            .with_header("Range", "bytes=$from-${if last is .Some(n) { "$n" } else { "" }}")?.with_header("Icy-MetaData", "1")?.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 15_000, total_ms: 0, idle_ms: 10_000 })
     } catch { _ => fail Trouble { why: "its address makes no sense", last: true } }
 }
 
@@ -545,10 +730,24 @@ priv fn Store.follow(s: Store, id: u64, move r: Reply, from: u64) needs { http.T
     let status: u16 = line.status()
     if refusal(status) is .Some(why) { fail Trouble { why, last: status < 500 && status != 429 && status != 408 } }
     if (line.header("Content-Type") ?? "").starts_with("text/html") { fail Trouble { why: "it's a web page, and not a file with music or a film", last: true } }
-    for name in ["icy-name", "icy-br", "icy-metaint"] { if line.header(name).is_some() { fail Trouble { why: "it's a radio station, which Bloodamp can't play yet", last: true } } }
     let at: u64 = 0
+    let radio: bool = number(line.header("Content-Length") ?? "").is_none() && is_station(line)
+    let icy: Icy = Icy { every: if radio { number(line.header("icy-metaint") ?? "") ?? 0 } else { 0 } }
     let size: Option<u64> = .None
-    if status == 206 {
+    if radio {
+        let name: str = korotkoff.tags.clean(line.header("icy-name") ?? "")
+        at = s.state.with_mutex { t =>
+            for i in 0..t.files.len() {
+                if t.files[i].id != id { continue }
+                t.files[i].air = true
+                t.files[i].live = true
+                if !name.is_empty() { t.files[i].station = name }
+                return t.files[i].end
+            }
+            0
+        }
+    }
+    else if status == 206 {
         let .Some(w) = span(line.header("Content-Range") ?? "") else { fail Trouble { why: "its server's answer makes no sense", last: true } }
         at = w.0
         size = w.1
@@ -561,21 +760,38 @@ priv fn Store.follow(s: Store, id: u64, move r: Reply, from: u64) needs { http.T
             if t.files[i].id != id { continue }
             if t.files[i].told && t.files[i].size.is_some() && size.is_some() && t.files[i].size != size { return false }
             t.files[i].told = true
-            t.files[i].there = there.clone()
+            if !radio { t.files[i].there = there.clone() }
             if status == 200 { t.files[i].jumps = from == 0 && (line.header("Accept-Ranges") ?? "") == "bytes" }
             if size.is_some() { t.files[i].size = size }
         }
         true
     }
     if !good { fail Trouble { why: "it isn't what it was any more", last: true } }
-    let jumps: bool = status == 206
+    let jumps: bool = status == 206 && !radio
     let idle: u64 = std.sys.Clock.now()
     loop {
         match s.want(id) {
             .At { p } if p >= at && (!jumps || p - at <= NEAR) => {
                 let came: Option<Vec<u8>> = try { line.next_chunk()? } catch { _ => fail Trouble { why: "the connection to its server broke off" } }
                 match move came {
+                    .Some(d) if radio => {
+                        let sound: Vec<u8> = []
+                        let titles: Vec<(u64, str)> = []
+                        icy.sort(d, mut sound, mut titles)
+                        s.state.with_mutex { t =>
+                            for i in 0..t.files.len() {
+                                if t.files[i].id != id { continue }
+                                for w in titles { t.files[i].titles.push((at + w.0, w.1.clone())) }
+                                while t.files[i].titles.len() > 1 && t.files[i].titles[1].0 < t.files[i].floor { let _ = t.files[i].titles.remove(0) ?? (0, "") }
+                                t.files[i].add(sound)
+                                if !sound.is_empty() { t.files[i].tries = 0 }
+                            }
+                        }
+                        at += sound.len()
+                    },
                     .Some(d) => { s.put(id, at, d)?; at += d.len() },
+                    // A station never ends.
+                    .None if radio => fail Trouble { why: "the connection to its server broke off" },
                     .None => { s.ended(id, at)?; return },
                 }
                 idle = std.sys.Clock.now()
@@ -584,6 +800,47 @@ priv fn Store.follow(s: Store, id: u64, move r: Reply, from: u64) needs { http.T
             _ => return,
         }
     }
+}
+
+/// Whether an answer without a length is from a radio station.
+priv fn is_station(line: http.HttpStream) -> bool {
+    for name in ["icy-name", "icy-br", "icy-metaint", "icy-genre", "icy-pub", "ice-audio-info"] { if line.header(name).is_some() { return true } }
+    let server: str = std.text.ascii_lower_str(line.header("Server") ?? "")
+    server.contains("icecast") || server.contains("shoutcast") || (line.header("Content-Type") ?? "").starts_with("audio/aacp")
+}
+
+/// What a station says between the sound: after `every` bytes comes how long that is, in sixteens, and then the text.
+pub struct Icy { pub every: u64 = 0, priv heard: u64 = 0, priv left: u64 = 0, priv said: Vec<u8> = [] }
+
+/// Tells the sound in `d` from the titles, each with how much sound comes before it.
+pub fn Icy.sort(mut c: Icy, d: [u8], mut sound: Vec<u8>, mut titles: Vec<(u64, str)>) {
+    if c.every == 0 { sound.push_bytes(d); return }
+    let at: u64 = 0
+    while at < d.len() {
+        if c.left > 0 {
+            let n: u64 = std.num.min(c.left, d.len() - at)
+            c.said.push_bytes(d[at..at + n])
+            at += n
+            c.left -= n
+            if c.left == 0 { if titled(bloodamp.lists.text(c.said)) is .Some(t) { titles.push((sound.len(), t)) }; c.said.clear() }
+        }
+        else if c.heard == c.every { c.left = d[at].to_u64() * 16; c.heard = 0; at += 1 }
+        else {
+            let n: u64 = std.num.min(c.every - c.heard, d.len() - at)
+            sound.push_bytes(d[at..at + n])
+            at += n
+            c.heard += n
+        }
+    }
+}
+
+/// The title in a text like StreamTitle='Someone - Something';StreamUrl='';
+priv fn titled(text: str) -> Option<str> {
+    let start: str = "StreamTitle='"
+    let at: u64 = text.find(start) ?? text.len()
+    if at == text.len() { return .None }
+    let rest: str = text[at + start.len()..].clone()
+    .Some(korotkoff.tags.clean(rest[..rest.find("';") ?? rest.len()]))
 }
 
 priv fn Store.put(s: Store, id: u64, at: u64, d: [u8]) fails { Trouble } {
@@ -617,7 +874,7 @@ priv fn Store.failed(s: Store, id: u64, why: str, last: bool, now: u64) {
     s.state.with_mutex { t =>
         for i in 0..t.files.len() {
             if t.files[i].id != id { continue }
-            t.files[i].there = t.files[i].url.clone()
+            if !t.files[i].listed || t.files[i].air { t.files[i].there = t.files[i].url.clone() }
             t.files[i].tries += 1
             // One that never worked is given up sooner.
             if last || t.files[i].tries >= (if t.files[i].told { TRIES } else { 2 }) { t.files[i].why = why.clone(); return }

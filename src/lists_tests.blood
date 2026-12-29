@@ -1,0 +1,85 @@
+namespace bloodamp
+
+/// The paths in a list that's in folder /m, with lines as Linux and macOS have them.
+priv fn in_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in bloodamp.lists.parse(text, "/m") ?? [] { out.push(e.path.replace("\\", "/")) }
+    out
+}
+
+test "an M3U file is a list of paths and addresses" {
+    let l: Vec<bloodamp.lists.Entry> = bloodamp.lists.parse("#EXTM3U\r\n#EXTINF:12,Some One – A, B\r\nsub/a b.mp3\r\n\r\n#EXTINF:-1 logo=\"x,y\",Radio\r\nhttps://a.org/r\r\n/n/c.mp3\r\n", "/m") ?? []
+    assert l.len() == 3 && l[0].title == "Some One – A, B" && l[0].path.replace("\\", "/") == "/m/sub/a b.mp3"
+    assert l[1] == bloodamp.lists.Entry { path: "https://a.org/r", title: "Radio" } && l[2].title == ""
+    // Without the first line, from an old Mac, from Windows, and as an address.
+    assert in_list("a.mp3\rb.mp3") == ["/m/a.mp3", "/m/b.mp3"]
+    assert in_list("file:///x/%C3%BC.mp3") == ["/x/ü.mp3"]
+    if !(std.os.target() is .Windows) { assert in_list("sub\\a.mp3") == ["/m/sub/a.mp3"] }
+    assert in_list("").is_empty()
+}
+
+test "sound in pieces isn't a list of songs" {
+    assert bloodamp.lists.parse("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.ts\n", "/m").is_none()
+    assert bloodamp.lists.parse("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n", "/m").is_none()
+}
+
+test "a PLS file is a list in the order of its numbers" {
+    let l: Vec<bloodamp.lists.Entry> = bloodamp.lists.parse("[playlist]\nNumberOfEntries=2\nFile10=b.mp3\nfile2=https://a.org/r?x=1\nTitle2=Radio = good\nLength2=-1\n=\nFilex=c\n", "/m") ?? []
+    assert l.len() == 2 && l[0] == bloodamp.lists.Entry { path: "https://a.org/r?x=1", title: "Radio = good" } && l[1].path.replace("\\", "/") == "/m/b.mp3"
+}
+
+test "a playlist from Apple's Music is in its order, not the library's" {
+    let song: str = "<key>Track ID</key><integer>7</integer><key>Name</key><string>A &#38; B &lt;c&gt;</string><key>Artist</key><string>D</string><key>Location</key><string>file:///x/A%20&#38;%20B.m4a</string>"
+    let other: str = "<key>Track ID</key><integer>8</integer>\n<key>Name</key><string>E</string><key>Location</key><string>file://localhost/x/E.m4a</string>"
+    let cloud: str = "<key>Track ID</key><integer>9</integer><key>Name</key><string>F</string>"
+    let head: str = "<?xml version=\"1.0\"?>\n<!DOCTYPE plist>\n<plist version=\"1.0\"><dict><key>Tracks</key><dict>"
+    let lists: str = "</dict><key>Playlists</key><array><dict><key>Name</key><string>P</string><key>Playlist Items</key><array><dict><key>Track ID</key><integer>8</integer></dict><dict><key>Track ID</key><integer>9</integer></dict><dict><key>Track ID</key><integer>7</integer></dict></array></dict>"
+    let second: str = "<dict><key>Playlist Items</key><array><dict><key>Track ID</key><integer>7</integer></dict></array></dict></array></dict></plist>"
+    let l: Vec<bloodamp.lists.Entry> = bloodamp.lists.parse("$head$song$other$cloud$lists$second", "/m") ?? []
+    assert l == [bloodamp.lists.Entry { path: "/x/E.m4a", title: "E" }, bloodamp.lists.Entry { path: "/x/A & B.m4a", title: "D – A & B <c>" }]
+    assert bloodamp.lists.parse("<html><b>no</b></html>", "/m").is_none()
+    // Cut off anywhere, it's a shorter list and never a crash.
+    let all: str = "$head$song$lists$second"
+    for n in 0..all.len() { let _ = bloodamp.lists.parse(all[..n].clone(), "/m") }
+}
+
+test "what's saved as a playlist is what comes back" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        if std.os.target() is .Windows { return }
+        std.sys.Fs.make_dir_all("/m/sub")?
+        let paths: Vec<str> = ["/m/sub/a.mp3", "/m/#b.mp3", "/m/c\\d.mp3", "/m/ e .mp3", "/m/f\ng%.mp3", "/other/h.mp3", "https://a.org/r"]
+        let songs: Vec<bloodamp.lists.Song> = []
+        for p in paths { songs.push(bloodamp.lists.Song { path: p.clone(), title: "T\nitle", seconds: 61 }) }
+        bloodamp.lists.save(songs, "/m/x.m3u8")?
+        let back: Vec<bloodamp.lists.Entry> = bloodamp.lists.read("/m/x.m3u8") ?? []
+        assert back.len() == paths.len()
+        for i in 0..paths.len() { assert back[i].path == paths[i] && back[i].title == "T itle" }
+        assert std.sys.Fs.list("/m")?.len() == 2
+        // Moved together with its folder, it still finds what's in there.
+        assert bloodamp.lists.write(songs[..1], "/m") == "#EXTM3U\n#EXTINF:61,T itle\nsub/a.mp3\n"
+        // Letters of one byte, as old lists have them.
+        std.sys.Fs.write("/m/old.m3u", b"\xfc.mp3\n")?
+        assert (bloodamp.lists.read("/m/old.m3u") ?? [])[0].path == "/m/ü.mp3"
+    }
+}
+
+test "a list is opened for what's in it, and a folder isn't searched for lists" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        if std.os.target() is .Windows { return }
+        std.sys.Fs.make_dir_all("/m/sub")?
+        for f in ["/m/a.mp3", "/m/sub/b.mp3"] { std.sys.Fs.write(f, b"x")? }
+        // It has a folder, another list, itself, and something that's gone.
+        std.sys.Fs.write("/m/one.m3u8", b"#EXTM3U\n#EXTINF:-1,Radio\nhttps://a.org/r\ntwo.pls\nsub\none.m3u8\ngone.mp3\n")?
+        std.sys.Fs.write("/m/two.pls", b"[playlist]\nFile1=a.mp3\nFile2=one.m3u8\n")?
+        std.sys.Fs.write("/m/live.m3u8", b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n")?
+        for (from, want) in [("/m/one.m3u8", ["https://a.org/r", "/m/a.mp3", "/m/sub/b.mp3", "/m/gone.mp3"].to_vec()), ("/m", ["/m/sub/b.mp3", "/m/a.mp3"].to_vec()), ("/m/live.m3u8", ["/m/live.m3u8"].to_vec())] {
+            let s: bloodamp.browse.Search = bloodamp.browse.search([from.clone()])
+            let out: Vec<str> = []
+            while s.step(mut out) {}
+            assert out == want
+            if from == "/m/one.m3u8" { assert (s.titles.get_cloned_str("https://a.org/r") ?? "") == "Radio" }
+        }
+        let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list("/m")?
+        assert l.len() == 5 && l[1].name == "a.mp3" && !l[1].list && l[2].list
+    }
+}

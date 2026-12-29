@@ -1,0 +1,273 @@
+/// ALAC, Apple's lossless sound, as M4A, QuickTime and Matroska files hold it: 1 to 8 channels of 16, 20, 24 or 32 bits.
+///
+/// Every packet stands on its own. A channel is guessed from what came just before, by weights that are adjusted along
+/// the way, and the packet has how far off each guess is.
+namespace bloodamp.alac
+
+pub struct Decoder {
+    pub info: korotkoff.pcm.Info,
+    /// Frames in a packet, but for the last.
+    priv block: u64,
+    /// How the lengths of the codes adapt: where they start, how fast they do, and the longest.
+    priv start: u32,
+    priv speed: u32,
+    priv longest: u64,
+    /// A buffer for each channel, in the file's order, and one for each of a pair's lowest bits, which are stored as they are.
+    priv work: Vec<Vec<i32>>,
+    priv low: Vec<Vec<i32>>,
+    /// How many damaged packets were left out.
+    pub bad: u64 = 0,
+}
+
+priv struct Broken {}
+
+/// How one channel is guessed: the weights, how many bits they have after the point, and whether it's done twice.
+@derive(Copy)
+priv struct Guess { by: [i32; 32] = [0; 32], order: u64 = 0, point: u64 = 0, speed: u32 = 0, twice: bool = false }
+
+/// `d` is what the file has for the decoder. Some QuickTime files have the same in a box of its own.
+pub fn decoder(d: [u8]) -> Decoder fails { korotkoff.pcm.Error } {
+    if d.len() < 24 { fail korotkoff.pcm.Error { why: "its sound is damaged" } }
+    let block: u64 = std.bytes.load_u32_be(d, 0).to_u64()
+    let bits: u32 = d[5].to_u32()
+    let longest: u64 = d[8].to_u64()
+    if d[4] != 0 || block == 0 || block > 65536 || longest == 0 || !(bits == 16 || bits == 20 || bits == 24 || bits == 32) {
+        fail korotkoff.pcm.Error { why: "its sound is damaged" }
+    }
+    let format: korotkoff.pcm.Format = korotkoff.pcm.check(korotkoff.pcm.Format { rate: std.bytes.load_u32_be(d, 20), channels: d[9].to_u32() })?
+    let work: Vec<Vec<i32>> = []
+    for _ in 0..format.channels { work.push(std.Vec.filled(block, 0i32)) }
+    Decoder {
+        info: korotkoff.pcm.Info { kind: "ALAC", format, bits },
+        block, start: d[7].to_u32(), speed: d[6].to_u32(), longest: std.num.min(longest, 31), work,
+        low: [std.Vec.filled(block, 0i32), std.Vec.filled(block, 0i32)],
+    }
+}
+
+/// Where the channels go. ALAC has the middle one first, and the low one last.
+priv fn places(channels: u64) -> [u64; 8] {
+    match channels {
+        3 | 4 | 5 => [2, 0, 1, 3, 4, 5, 6, 7],
+        6 => [2, 0, 1, 4, 5, 3, 6, 7],
+        7 => [2, 0, 1, 5, 6, 4, 3, 7],
+        8 => [2, 6, 7, 0, 1, 4, 5, 3],
+        _ => [0, 1, 2, 3, 4, 5, 6, 7],
+    }
+}
+
+/// Decodes a packet and adds its sound to `out`. Answers how many frames that is.
+pub fn Decoder.feed(mut d: Decoder, p: [u8], mut out: Vec<f32>) -> u64 {
+    if p.is_empty() { return 0 }
+    let channels: u64 = d.info.format.channels.to_u64()
+    let n: u64 = try { d.packet(p)? } catch {
+        Broken {} => {
+            d.bad += 1
+            // Better a gap than a bang.
+            for _ in 0..d.block * channels { out.push(0.0) }
+            return d.block
+        },
+    }
+    let scale: f32 = 1.0 / (1u64 << (d.info.bits - 1).to_u64()).to_f32()
+    out.reserve(n * channels)
+    if channels == 2 {
+        let l: [i32] = d.work[0][0..n]
+        let r: [i32] = d.work[1][0..n]
+        for i in 0..n {
+            out.push(l[i].to_f32() * scale)
+            out.push(r[i].to_f32() * scale)
+        }
+        return n
+    }
+    let to: [u64; 8] = places(channels)
+    let from: [u64; 8] = [0; 8]
+    for c in 0..channels { from[to[c]] = c }
+    for i in 0..n { for c in 0..channels { out.push(d.work[from[c]][i].to_f32() * scale) } }
+    n
+}
+
+/// Decodes all that's in a packet into `work`. Answers how many frames each channel got.
+priv fn Decoder.packet(mut d: Decoder, p: [u8]) -> u64 fails { Broken } {
+    let bit: u64 = 0
+    let have: u64 = 0
+    let frames: u64 = 0
+    loop {
+        if bit + 3 > p.len() * 8 { fail Broken {} }
+        match korotkoff.bits.read(p, mut bit, 3) {
+            // One channel, two that belong together, or the low one.
+            0 | 3 => { frames = d.element(p, mut bit, have, 1, frames)?; have += 1 },
+            1 => { frames = d.element(p, mut bit, have, 2, frames)?; have += 2 },
+            // Something else that the file wants to keep here, and filling.
+            4 => {
+                let flags: u64 = korotkoff.bits.read(p, mut bit, 5)
+                let n: u64 = korotkoff.bits.read(p, mut bit, 8)
+                if n == 255 { n += korotkoff.bits.read(p, mut bit, 8) }
+                if flags & 1 == 1 { bit = (bit + 7) / 8 * 8 }
+                bit += n * 8
+            },
+            6 => {
+                let n: u64 = korotkoff.bits.read(p, mut bit, 4)
+                if n == 15 { n += korotkoff.bits.read(p, mut bit, 8); n -= 1 }
+                bit += n * 8
+            },
+            7 => break,
+            _ => fail Broken {},
+        }
+    }
+    if have != d.work.len() || bit > p.len() * 8 { fail Broken {} }
+    frames
+}
+
+/// Decodes one channel or two, which go to `work` from `to` on. `frames` is how many the others in the packet have, or 0.
+@overflow(wrap)
+priv fn Decoder.element(mut d: Decoder, p: [u8], mut bit: u64, to: u64, count: u64, frames: u64) -> u64 fails { Broken } {
+    if to + count > d.work.len() { fail Broken {} }
+    // Its number, and then twelve bits that have no use yet.
+    let _ = korotkoff.bits.read(p, mut bit, 4)
+    if korotkoff.bits.read(p, mut bit, 12) != 0 { fail Broken {} }
+    let short: bool = korotkoff.bits.read(p, mut bit, 1) == 1
+    let apart: u64 = korotkoff.bits.read(p, mut bit, 2) * 8
+    let plain: bool = korotkoff.bits.read(p, mut bit, 1) == 1
+    let n: u64 = if short { korotkoff.bits.read(p, mut bit, 32) } else { d.block }
+    let depth: u64 = d.info.bits.to_u64()
+    if n == 0 || n > d.block || frames != 0 && n != frames || apart >= depth { fail Broken {} }
+    if plain {
+        // Noise would only get longer.
+        if bit + n * count * depth > p.len() * 8 { fail Broken {} }
+        for i in 0..n { for c in 0..count { d.work[to + c][i] = korotkoff.bits.read_signed(p, mut bit, depth).to_i32() } }
+        return n
+    }
+    let wide: u64 = depth - apart + count - 1
+    if wide > 32 { fail Broken {} }
+    let point: i32 = korotkoff.bits.read(p, mut bit, 8).to_i32()
+    let share: i32 = korotkoff.bits.read_signed(p, mut bit, 8).to_i32()
+    if point > 31 { fail Broken {} }
+    let guesses: [Guess; 2] = [Guess {}; 2]
+    for c in 0..count {
+        let g: Guess = Guess {}
+        g.twice = korotkoff.bits.read(p, mut bit, 4) != 0
+        g.point = korotkoff.bits.read(p, mut bit, 4)
+        g.speed = d.speed * korotkoff.bits.read(p, mut bit, 3).to_u32() / 4
+        g.order = korotkoff.bits.read(p, mut bit, 5)
+        for k in 0..g.order { g.by[k] = korotkoff.bits.read_signed(p, mut bit, 16).to_i32() }
+        guesses[c] = g
+    }
+    if apart > 0 {
+        if bit + n * count * apart > p.len() * 8 { fail Broken {} }
+        for i in 0..n { for c in 0..count { d.low[c][i] = korotkoff.bits.read(p, mut bit, apart).to_i32() } }
+    }
+    for c in 0..count {
+        let g: Guess = guesses[c]
+        if !errors(p, mut bit, d.start, g.speed, d.longest, wide, mut d.work[to + c][0..n]) { fail Broken {} }
+        if g.twice { add_up(wide, mut d.work[to + c][0..n]) }
+        if g.order == 31 { add_up(wide, mut d.work[to + c][0..n]) }
+        else if g.order > 0 { guess(mut g, wide, mut d.work[to + c][0..n]) }
+    }
+    if count == 2 && share != 0 {
+        let b: Vec<i32> = std.mem.take(mut d.work[to + 1])
+        unmix(point, share, mut d.work[to][0..n], mut b[0..n])
+        d.work[to + 1] = b
+    }
+    if apart > 0 {
+        let by: i32 = apart.to_i32()
+        for c in 0..count { for i in 0..n { d.work[to + c][i] = d.work[to + c][i] << by | d.low[c][i] } }
+    }
+    n
+}
+
+/// Turns a mix of the two sides and their difference back into left and right.
+@overflow(wrap)
+priv fn unmix(point: i32, share: i32, mut a: [i32], mut b: [i32]) {
+    let n: u64 = a.len()
+    if b.len() != n { return }
+    for i in 0..n {
+        let l: i32 = a[i] + b[i] - ((share * b[i]) >> point)
+        a[i] = l
+        b[i] = l - b[i]
+    }
+}
+
+/// A number that's a count of ones, a zero, and `k` more bits, or fewer if those say little. Large ones are stored in `wide` bits.
+@inline(always)
+@overflow(wrap)
+priv fn code(p: [u8], mut bit: u64, k: u64, times: u64, wide: u64) -> u64 {
+    let w: u64 = korotkoff.bits.peek(p, bit)
+    let ones: u64 = (~w).leading_zeros()
+    if ones >= 9 { bit += 9; return korotkoff.bits.read(p, mut bit, wide) }
+    bit += ones + 1
+    if k == 1 { return ones * times }
+    let v: u64 = (w << (ones + 1)) >> (64 - k)
+    if v < 2 { bit += k - 1; return ones * times }
+    bit += k
+    ones * times + v - 1
+}
+
+/// Reads how far off the guesses are. False if it can't be right.
+@overflow(wrap)
+priv fn errors(p: [u8], mut bit: u64, start: u32, speed: u32, longest: u64, wide: u64, mut out: [i32]) -> bool {
+    let n: u64 = out.len()
+    let end: u64 = p.len() * 8
+    let most: u64 = (1u64 << longest) - 1
+    // About how large they are, in 512ths.
+    let mean: u32 = start
+    let after: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if bit > end { return false }
+        let k: u64 = std.num.min(31 - ((mean >> 9) + 3).leading_zeros().to_u64(), longest)
+        let raw: u64 = code(p, mut bit, k, (1u64 << k) - 1, wide)
+        let x: u64 = raw + after
+        out[i] = ((x >> 1) ^ (0u64 - (x & 1))).to_i32()
+        i += 1
+        mean = if raw > 0xffff { 0xffff } else { speed * x.to_u32() + mean - ((speed * mean) >> 9) }
+        after = 0
+        if mean < 128 && i < n {
+            // It's so quiet that zeros are counted. What follows them can't be another one.
+            let k: u64 = mean.leading_zeros().to_u64() - 24 + ((mean + 16) >> 6).to_u64()
+            let zeros: u64 = code(p, mut bit, k, ((1u64 << k) - 1) & most, 16)
+            if zeros > n - i { return false }
+            for j in i..i + zeros { out[j] = 0 }
+            i += zeros
+            after = if zeros < 65535 { 1 } else { 0 }
+            mean = 0
+        }
+    }
+    bit <= end
+}
+
+/// Each is how much it differs from the one before.
+@overflow(wrap)
+priv fn add_up(wide: u64, mut out: [i32]) {
+    let cut: i32 = (32 - wide).to_i32()
+    for i in 1..out.len() { out[i] = ((out[i] + out[i - 1]) << cut) >> cut }
+}
+
+@inline(always)
+priv fn sign(x: i32) -> i32 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+
+/// Adds the guesses to their errors, and adjusts the weights by which way each was off.
+@overflow(wrap)
+priv fn guess(mut g: Guess, wide: u64, mut out: [i32]) {
+    let cut: i32 = (32 - wide).to_i32()
+    let point: i32 = g.point.to_i32()
+    let half: i32 = if point > 0 { 1i32 << (point - 1) } else { 0 }
+    let order: u64 = g.order
+    for i in 1..std.num.min(order + 1, out.len()) { out[i] = ((out[i] + out[i - 1]) << cut) >> cut }
+    for i in order + 1..out.len() {
+        let base: i32 = out[i - order - 1]
+        let sum: i32 = half
+        for k in 0..order { sum += g.by[k] * (out[i - 1 - k] - base) }
+        let left: i32 = out[i]
+        out[i] = ((left + base + (sum >> point)) << cut) >> cut
+        let way: i32 = sign(left)
+        if way == 0 { continue }
+        // The oldest go first, until the error is used up.
+        for j in 0..order {
+            let k: u64 = order - 1 - j
+            let apart: i32 = base - out[i - 1 - k]
+            let s: i32 = sign(apart) * way
+            g.by[k] = ((g.by[k] - s) << 16) >> 16
+            left -= (j + 1).to_i32() * ((s * apart) >> point)
+            if left * way <= 0 { break }
+        }
+    }
+}
