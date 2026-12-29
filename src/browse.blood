@@ -89,6 +89,23 @@ pub fn absolute(path: str) -> str needs { std.sys.Fs } {
     std.path.normalize(std.path.join(std.sys.Fs.read_link("/proc/self/cwd") ?? "/", path))
 }
 
+/// The path that someone has typed while folder `dir` is in view, if there's something there. `~` is their own folder. What
+/// says it's on the web never is one.
+pub fn typed(text: str, dir: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let t: str = text.trim().clone()
+    // Windows puts these around a path that's copied.
+    if t.len() > 2 && t.starts_with("\"") && t.ends_with("\"") { t = t[1..t.len() - 1].clone() }
+    if t.is_empty() || bloodamp.far.is_far(t) { return .None }
+    if t == ROOT { return .Some(ROOT) }
+    let own: bool = !home.is_empty() && t.byte(0) == '~' && (t.len() == 1 || std.path.is_sep_in(std.path.host_flavor(), t.byte(1)))
+    if own { t = if t.len() > 2 { within(home, t[2..].clone()) } else { home.clone() } }
+    // A drive on its own would be wherever the program is on it.
+    else if std.os.target() is .Windows && t.len() == 2 && t.byte(1) == ':' { t = "$t\\" }
+    else if !std.path.is_abs_in(std.path.host_flavor(), t) { t = within(dir, t) }
+    let path: str = absolute(t)
+    try { let _ = std.sys.Fs.stat(path)?; .Some(path) } catch { _ => .None }
+}
+
 /// The folder that `path` is in. The root is in none.
 pub fn up(path: str) -> Option<str> {
     if path == ROOT || path.is_empty() { return .None }

@@ -1,0 +1,179 @@
+/// The sign of the three packages that began here: a drop of blood with a halo, and in it a cube with a side for each.
+/// Ferritin has the magnet, Angiogram the film and Korotkoff the sound.
+///
+/// All of it is drawn at the size it's wanted. The numbers are those of a picture 1024 wide and high.
+namespace bloodamp.trinity
+
+priv const WHOLE: f32 = 1024.0
+priv const TURN: f32 = 6.2831855
+
+/// Where the picture goes, and how large one of its numbers is there.
+@derive(Copy)
+priv struct Place { x: f32, y: f32, k: f32 }
+
+/// How a side of the cube lies: what goes with x, what with y, and where 0, 0 is.
+@derive(Copy)
+priv struct Side { ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32 }
+
+/// What a shape is painted with.
+@derive(Copy)
+priv enum Ink {
+    Plain { color: u32 }
+    Night, Blood, Gold
+}
+
+priv fn between(from: u32, to: u32, part: f32) -> u32 { bloodamp.canvas.mix(from, to, (std.f32.clamp(part, 0.0, 1.0) * 256.0).to_u32()) }
+
+/// Its colour at `x`, `y` of the picture.
+priv fn Ink.at(ink: Ink, x: f32, y: f32) -> u32 {
+    match ink {
+        .Plain { color } => color,
+        .Night => between(0x2b1118, 0x12070a, y / WHOLE),
+        .Blood => {
+            // Brightest a little to the left of the middle.
+            let dx: f32 = (x - 425.2) / 465.0
+            let dy: f32 = (y - 517.0) / 637.5
+            let far: f32 = std.f32.sqrt(dx * dx + dy * dy)
+            if far < 0.55 { between(0xee3648, 0xb81c2e, far / 0.55) } else { between(0xb81c2e, 0x6d0c1a, (far - 0.55) / 0.45) }
+        },
+        .Gold => between(0xe09a1c, 0xffe694, 1.0 - (x - 512.0).abs() / 230.0),
+    }
+}
+
+/// Fills the shape whose corners are `points`, with `solid` of 256 parts of the ink.
+priv fn fill(mut c: bloodamp.canvas.Canvas, p: Place, points: [(f32, f32)], ink: Ink, solid: u32) {
+    let l: f32 = WHOLE
+    let t: f32 = WHOLE
+    let r: f32 = 0.0
+    let b: f32 = 0.0
+    for q in points { l = std.f32.min(l, q.0); r = std.f32.max(r, q.0); t = std.f32.min(t, q.1); b = std.f32.max(b, q.1) }
+    let x: f32 = std.f32.floor(p.x + l * p.k)
+    let y: f32 = std.f32.floor(p.y + t * p.k)
+    let s: bloodamp.canvas.Raster = bloodamp.canvas.raster((p.x + r * p.k - x).to_u64() + 1, (p.y + b * p.k - y).to_u64() + 1)
+    for i in 0..points.len() {
+        let from: (f32, f32) = points[i]
+        let to: (f32, f32) = points[(i + 1) % points.len()]
+        s.line(p.x + from.0 * p.k - x, p.y + from.1 * p.k - y, p.x + to.0 * p.k - x, p.y + to.1 * p.k - y)
+    }
+    let mask: Vec<u8> = s.cover()
+    for row in 0..s.h {
+        let cy: i64 = y.to_i64() + row.to_i64()
+        if cy < 0 || cy >= c.h.to_i64() { continue }
+        for i in 0..s.w {
+            let a: u32 = mask[row * s.w + i].to_u32()
+            let cx: i64 = x.to_i64() + i.to_i64()
+            if a == 0 || cx < 0 || cx >= c.w.to_i64() { continue }
+            let at: u64 = cy.to_u64() * c.w + cx.to_u64()
+            let color: u32 = ink.at((cx.to_f32() + 0.5 - p.x) / p.k, (cy.to_f32() + 0.5 - p.y) / p.k)
+            c.px[at] = bloodamp.canvas.mix(c.px[at], color, (a + (a >> 7)) * solid >> 8)
+        }
+    }
+}
+
+/// Adds part of an ellipse, from one angle to another. A quarter turn is down.
+priv fn arc(mut out: Vec<(f32, f32)>, x: f32, y: f32, rx: f32, ry: f32, from: f32, to: f32) {
+    let n: u64 = 2 + ((to - from).abs() * 10.0).to_u64()
+    for i in 0..=n {
+        let a: f32 = from + (to - from) * i.to_f32() / n.to_f32()
+        out.push((x + rx * std.f32.cos(a), y + ry * std.f32.sin(a)))
+    }
+}
+
+/// Adds a curve with two control points, but not where it starts.
+priv fn curve(mut out: Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) {
+    for i in 1..=32u64 {
+        let t: f32 = i.to_f32() / 32.0
+        let u: f32 = 1.0 - t
+        let (p, q, r, s) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        out.push((p * a.0 + q * b.0 + r * c.0 + s * d.0, p * a.1 + q * b.1 + r * c.1 + s * d.1))
+    }
+}
+
+/// What's within `by` of a shape without dents, whose corners go round clockwise. Two corners are a line, with round ends.
+priv fn swell(points: [(f32, f32)], by: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let n: u64 = points.len()
+    for i in 0..n {
+        let was: (f32, f32) = points[(i + n - 1) % n]
+        let here: (f32, f32) = points[i]
+        let next: (f32, f32) = points[(i + 1) % n]
+        // Which way is out, before the corner and after it.
+        let from: f32 = std.f32.atan2(was.0 - here.0, here.1 - was.1)
+        let to: f32 = std.f32.atan2(here.0 - next.0, next.1 - here.1)
+        if to < from { to += TURN }
+        arc(mut out, here.0, here.1, by, by, from, to)
+    }
+    out
+}
+
+/// A line along `points`, `half` to either side of them.
+priv fn band(points: [(f32, f32)], half: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let n: u64 = points.len()
+    for k in 0..n * 2 {
+        // There on one side, and back on the other.
+        let i: u64 = if k < n { k } else { n * 2 - 1 - k }
+        let a: (f32, f32) = points[i - std.num.min(i, 1)]
+        let b: (f32, f32) = points[std.num.min(i + 1, n - 1)]
+        let far: f32 = (if k < n { half } else { -half }) / std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1))
+        out.push((points[i].0 + (b.1 - a.1) * far, points[i].1 - (b.0 - a.0) * far))
+    }
+    out
+}
+
+priv fn Side.lay(s: Side, points: [(f32, f32)]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for p in points { out.push((p.0 * s.ax + p.1 * s.bx + s.x, p.0 * s.ay + p.1 * s.by + s.y)) }
+    out
+}
+
+/// Draws it `side` wide and high, with its top left corner at `x`, `y`.
+pub fn draw(mut c: bloodamp.canvas.Canvas, x: f32, y: f32, side: f32) {
+    if side < 1.0 { return }
+    let p: Place = Place { x, y, k: side / WHOLE }
+    fill(mut c, p, swell([(210.0f32, 210.0f32), (814.0, 210.0), (814.0, 814.0), (210.0, 814.0)], 210.0), .Night, 256)
+
+    // The halo goes around the tip: its back is behind the drop, and its front before it. They overlap, so no seam shows.
+    let back: Vec<(f32, f32)> = []
+    arc(mut back, 512.0, 232.0, 230.0, 62.0, TURN * 0.49, TURN * 1.01)
+    fill(mut c, p, band(back, 15.0), .Gold, 256)
+    let drop: Vec<(f32, f32)> = []
+    curve(mut drop, (512.0f32, 92.0f32), (560.0f32, 270.0f32), (822.0f32, 420.0f32), (822.0f32, 632.0f32))
+    arc(mut drop, 512.0, 632.0, 310.0, 310.0, 0.0, TURN * 0.5)
+    curve(mut drop, (202.0f32, 632.0f32), (202.0f32, 420.0f32), (464.0f32, 270.0f32), (512.0f32, 92.0f32))
+    fill(mut c, p, drop, .Blood, 256)
+    let front: Vec<(f32, f32)> = []
+    arc(mut front, 512.0, 232.0, 230.0, 62.0, TURN * 0.5, 0.0)
+    fill(mut c, p, band(front, 15.0), .Gold, 256)
+
+    // Light on the drop, with round ends.
+    let light: Vec<(f32, f32)> = [(252.0f32, 610.0f32)]
+    curve(mut light, (252.0f32, 610.0f32), (258.0f32, 520.0f32), (318.0f32, 440.0f32), (380.0f32, 378.0f32))
+    let shine: Vec<(f32, f32)> = band(light, 12.0)
+    let n: u64 = light.len()
+    let ends: Vec<(f32, f32)> = []
+    for i in 0..n { ends.push(shine[i]) }
+    arc(mut ends, 380.0, 378.0, 12.0, 12.0, TURN * 0.625, TURN * 1.125)
+    for i in n..n * 2 { ends.push(shine[i]) }
+    arc(mut ends, 252.0, 610.0, 12.0, 12.0, TURN * 0.01, TURN * 0.51)
+    fill(mut c, p, ends, .Plain { color: 0xfff1ec }, 128)
+
+    let film: Side = Side { ax: 1.732, ay: 1.0, bx: 0.0, by: 2.0, x: 338.8, y: 540.0 }
+    let sound: Side = Side { ax: 1.732, ay: -1.0, bx: 0.0, by: 2.0, x: 512.0, y: 640.0 }
+    let top: Side = Side { ax: 1.732, ay: 1.0, bx: -1.732, by: 1.0, x: 512.0, y: 440.0 }
+    for (s, color) in [(top, 0xfff6f2u32), (film, 0xf3d3cdu32), (sound, 0xdba9a4u32)] {
+        fill(mut c, p, s.lay(swell([(0.0f32, 0.0f32), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)], 1.5)), .Plain { color: 0x7a0f1e }, 256)
+        fill(mut c, p, s.lay([(1.5f32, 1.5f32), (98.5, 1.5), (98.5, 98.5), (1.5, 98.5)]), .Plain { color }, 256)
+    }
+    // The magnet stands upright on the top side.
+    let up: Side = Side { ax: 2.4494, ay: 0.0, bx: 0.0, by: 1.4142, x: 512.0, y: 540.0 }
+    let bow: Vec<(f32, f32)> = [(-21.0f32, -12.0f32)]
+    arc(mut bow, 0.0, 8.0, 21.0, 21.0, TURN * 0.5, 0.0)
+    bow.push((21.0, -12.0))
+    fill(mut c, p, up.lay(band(bow, 8.5)), .Plain { color: 0xa81a2a }, 256)
+    for m in [-21.0f32, 21.0] { fill(mut c, p, up.lay([(m - 8.5, -30.0f32), (m + 8.5, -30.0), (m + 8.5, -12.0), (m - 8.5, -12.0)]), .Plain { color: 0x4b4f5c }, 256) }
+    fill(mut c, p, film.lay(swell([(30.0f32, 22.0f32), (76.0, 50.0), (30.0, 78.0)], 3.5)), .Plain { color: 0xa81a2a }, 256)
+    for (at, half) in [(20.0f32, 10.0f32), (35.0f32, 26.0f32), (50.0f32, 16.0f32), (65.0f32, 32.0f32), (80.0f32, 10.0f32)] {
+        fill(mut c, p, sound.lay(swell([(at, 50.0 - half), (at, 50.0 + half)], 4.5)), .Plain { color: 0x8d1423 }, 256)
+    }
+}

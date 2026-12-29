@@ -32,6 +32,8 @@ priv const KEY_F: u32 = 102
 priv const KEY_O: u32 = 111
 priv const KEY_V: u32 = 118
 priv const KEY_U: u32 = 117
+/// What this is.
+priv const KEY_I: u32 = 105
 
 /// A song in the list.
 pub struct Row {
@@ -134,6 +136,8 @@ pub linear struct Window {
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
     priv menu_from: u64 = 0,
+    /// It says which Bloodamp this is.
+    priv about: bool = false,
     priv now: u64 = 0,
 }
 
@@ -183,7 +187,7 @@ priv fn Window.is_filled(w: Window) -> bool { w.film.is_some() && w.filled }
 /// The spectrum is in view.
 pub fn Window.shows_bars(w: Window) -> bool { w.film.is_none() && !w.browser.on }
 pub fn Window.shows_controls(w: Window, now: u64) -> bool {
-    !w.is_filled() || !w.playing || w.menu || now < w.stirred + LINGER || w.held != .Nothing || !(w.over == .Nothing || w.over == .Picture)
+    !w.is_filled() || !w.playing || w.menu || w.about || now < w.stirred + LINGER || w.held != .Nothing || !(w.over == .Nothing || w.over == .Picture)
 }
 
 /// Whether that's what it takes to be on already.
@@ -337,14 +341,9 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Close => out.push(.Quit),
             .Key { sym } => {
                 w.stirred = v.now
-                if w.browser.on { w.shelf_key(sym, mut out) }
-                else if sym == KEY_O { w.browse(v.path) }
-                else if sym == KEY_U { w.browse(v.path); w.type_address(true) }
-                else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
-                else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
-                else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
-                else if key(sym) is .Some(k) { out.push(k) }
+                if w.about { w.show_about(false) } else if w.browser.on { w.shelf_key(sym, mut out) } else { w.take_key(sym, v, mut out) }
             },
+            .Order { sym } => { w.stirred = v.now; w.show_about(false); w.take_key(sym, v, mut out) },
             .Full { on } => if on != w.full { w.full = on; w.changed = true },
             .Seen { on } => { w.seen = on; if on { w.stale = true } },
             .Drag { on } => { w.dragged = on; w.changed = true },
@@ -365,7 +364,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
                 if w.browser.on { w.shelf_move(x, y) } else { w.move_to(x, y, mut out) }
             },
             .Press { button, x, y } => match button {
-                1 => { w.stirred = v.now; if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
+                1 => { w.stirred = v.now; if w.about { w.show_about(false) } else if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
                 4 | 5 => {
                     let up: bool = button == 4
                     if w.browser.on { w.shelf_wheel(x, y, up) }
@@ -389,6 +388,23 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
     let most: f32 = w.most(w.layout())
     w.scroll = std.f32.clamp(w.scroll, 0.0, most)
     out
+}
+
+/// A key that isn't for the browser.
+priv fn Window.take_key(mut w: Window, sym: u32, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+    if sym == KEY_O { w.browse(v.path) }
+    else if sym == KEY_U { let only: bool = !w.browser.on; w.browse(v.path); w.type_address(only) }
+    else if sym == KEY_I { w.show_about(true) }
+    else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
+    else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
+    else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
+    else if key(sym) is .Some(k) { out.push(k) }
+}
+
+/// Tells the menu bar of a Mac what it can offer.
+pub fn Window.tell_menus(mut w: Window, playing: bool) needs { bloodamp.mac.Api } {
+    let film: bool = w.film.is_some() && !w.browser.on
+    w.x.tell_menus(bloodamp.cocoa.Offer { playing, songs: !w.rows.is_empty(), film, list: film && !w.filled })
 }
 
 priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
@@ -521,13 +537,13 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
     // If the display draws the film, the canvas only has what's on it. Most pictures change nothing there.
-    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
+    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
     let same: bool = plain && !w.changed && !w.stale && w.wrote is .Some(s) && s == v.words
     if same && w.x.film(p, v.picture, f, at) { return }
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
-    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && w.notice.is_empty() && w.waiting.is_empty()
+    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
     if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
     let under: bool = w.lay_film(v, p, f, at)

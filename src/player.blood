@@ -282,6 +282,7 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
             p.follow_film(mut out, mut win)
             while !p.show.asks.is_empty() { let _ = asks.send(p.show.asks.remove(0) ?? bloodamp.reel.Ask.Close) }
             p.show_window(out, mut win)
+            win.tell_menus(!p.paused && !p.idle)
         } else { p.show(out, mut screen) }
     }
 }

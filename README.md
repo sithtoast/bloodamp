@@ -36,7 +36,9 @@ tools/build
 
 The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
 
-At the top of the browser is a box for a web address, which `u` goes to directly. A copied address can be pasted anywhere in the window with Ctrl+V, or Command+V on a Mac, and it plays. On Linux and macOS a link can also be dropped on the window.
+`i` says which version this is, and which versions of its packages it's made with: Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar.
+
+At the top of the browser is a box for a web address, which `u` goes to directly. It takes the path of a folder too, and goes there, or of a file, and plays it. That can start with `~` for your own folder, or at the folder in view, as `Films/Old` or `..` do. A copied address can be pasted anywhere in the window with Ctrl+V, or Command+V on a Mac, and it plays. On Linux and macOS a link can also be dropped on the window.
 
 Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer, and the macOS one from Finder.
 
@@ -79,6 +81,8 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 ## macOS
 
 `tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.22, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. Films are drawn with [Ferritin](https://github.com/sithtoast/ferritin), which calls Metal and is Blood too. `tools/build` fetches that the first time. The green button gives any window a screen of its own, and `f` does so for a film.
+
+The menu bar has what the keys do too: opening files and web addresses, the playback, a film's sounds and subtitles, and the list beside a film. The commonest have keys with Command there, which work wherever the keys on their own go at the time.
 
 `tools/build-mac` tests, and builds `Bloodamp.app` and the download with it, which it puts in `dist`. The app always opens the window, with the browser if it isn't given files. Open With in the Finder offers it for all the files it plays, and it takes files that are dropped on its icon. It doesn't ask to be the app that they open with, but macOS may still pick it for tracker music (MOD, S3M, XM and IT), which few other apps name. Get Info in the Finder changes that.
 
@@ -134,6 +138,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
 - `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles.
+- `src/about.blood`: the version, and those of the packages. A test fails if `package.blood` or `package.lock` says otherwise. `window_about.blood` shows them, and `trinity.blood` draws the packages' sign.
 - H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.
 - MPEG-4 and VC-1 pictures come from Angiogram as well. `src/older.blood` puts them in the order they're shown, works out when that is, and hands them to `src/whole.blood`. That makes whole pictures of interlaced ones, for H.264 too: one for each of the two moments in them.
 - `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.

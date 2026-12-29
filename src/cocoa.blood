@@ -20,6 +20,7 @@ pub const DROP: u64 = 10
 priv const WHEEL: u64 = 11
 priv const SCREEN: u64 = 12
 pub const PASTE: u64 = 13
+pub const ORDER: u64 = 14
 
 /// Titled, with the three buttons, and resizable. And the mark of one that has a screen of its own.
 priv const STYLE: u64 = 15
@@ -39,8 +40,26 @@ priv fn Part.with(a: Part, b: Part) -> Part {
     Part { l: std.num.min(a.l, b.l), t: std.num.min(a.t, b.t), r: std.num.max(a.r, b.r), b: std.num.max(a.b, b.b) }
 }
 
+/// What the menu bar can offer: whether something plays, there's a list, a film is on, and the list is beside it.
+@derive(Copy, Eq)
+pub struct Offer { pub playing: bool = false, pub songs: bool = false, pub film: bool = false, pub list: bool = false }
+
+/// The same as a number, and back.
+pub fn Offer.bits(o: Offer) -> u64 { (if o.playing { 1 } else { 0 }) | (if o.songs { 2 } else { 0 }) | (if o.film { 4 } else { 0 }) | (if o.list { 8 } else { 0 }) }
+pub fn offer(bits: u64) -> Offer { Offer { playing: bits & 1 != 0, songs: bits & 2 != 0, film: bits & 4 != 0, list: bits & 8 != 0 } }
+
+/// Whether it has something for a key to do.
+pub fn Offer.has(o: Offer, sym: u32) -> bool {
+    match sym {
+        'i' | 'o' | 'u' => true,
+        'v' | 'a' | 's' => o.film,
+        _ => o.songs,
+    }
+}
+
 pub struct Display {
     priv view: u64 = 0,
+    priv offered: Offer = Offer {},
     priv layer: u64 = 0,
     priv line: i32 = -1,
     priv hidden: bool = false,
@@ -84,7 +103,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return 0 }
     let c: u64 = bloodamp.mac.Api.new_class(bloodamp.mac.Api.class(c"NSView"), c"BloodampView", 0)
     if c == 0 { return 0 }
-    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
+    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving", c"offer"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
     let event: u64 = bloodamp.mac.Api.on_event().raw()
     for name in [c"keyDown:", c"mouseDown:", c"mouseUp:", c"mouseMoved:", c"mouseDragged:", c"mouseExited:", c"scrollWheel:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), event, c"v@:@")
@@ -102,12 +121,14 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"draggingExited:"), bloodamp.mac.Api.on_drag_over().raw(), c"v@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"performDragOperation:"), bloodamp.mac.Api.on_drop().raw(), c"B@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"paste:"), bloodamp.mac.Api.on_paste().raw(), c"v@:@")
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"bloodampKey:"), bloodamp.mac.Api.on_menu().raw(), c"v@:@")
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"validateMenuItem:"), bloodamp.mac.Api.on_can().raw(), c"B@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"application:openURLs:"), bloodamp.mac.Api.on_open().raw(), c"v@:@@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstResponder"), bloodamp.mac.Api.on_yes().raw(), c"B@:")
     // A click counts even if another program was in front, as it does on the other systems.
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstMouse:"), bloodamp.mac.Api.on_yes().raw(), c"B@:@")
     let order: u64 = bloodamp.mac.Api.on_order().raw()
-    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampEnd:"] {
+    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampOffer:", c"bloodampEnd:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), order, c"v@:@")
     }
     bloodamp.mac.Api.finish_class(c)
@@ -141,6 +162,8 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     let _ = bloodamp.mac.Api.set_field(view, c"from", line[0].to_u64())
     let _ = bloodamp.mac.Api.set_field(view, c"to", line[1].to_u64())
 
+    // There's only ever one window, so nothing about tabs belongs in the menu.
+    let _ = bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSWindow"), bloodamp.mac.Api.sel(c"setAllowsAutomaticWindowTabbing:"), 0)
     let window: u64 = bloodamp.mac.Api.new_window(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSWindow"), alloc),
         bloodamp.mac.Api.sel(c"initWithContentRect:styleMask:backing:defer:"), size, STYLE, 2, 0)
     let _ = bloodamp.mac.Api.set_field(view, c"window", window)
@@ -238,27 +261,48 @@ priv fn srgb() -> u64 needs { bloodamp.mac.Api } {
     space
 }
 
-/// The menu bar, with what every program has there.
+/// The menu bar, with what every program has there, and what the player's keys do.
 priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return }
     let new: u64 = bloodamp.mac.Api.sel(c"new")
     let add: u64 = bloodamp.mac.Api.sel(c"addItem:")
     let bar: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     let main: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
-    entry(main, "Hide Bloodamp", c"hide:", "h")
+    key_entry(main, "About Bloodamp", 'i', "")
+    divide(main)
+    let _ = entry(main, "Hide Bloodamp", c"hide:", "h")
     // Not `terminate:`, which would end the program before it can say how it went.
-    entry(main, "Quit Bloodamp", c"bloodampQuit:", "q")
+    let _ = entry(main, "Quit Bloodamp", c"bloodampQuit:", "q")
+    let file: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     let edit: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
+    let play: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
+    let look: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
     let window: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenu"), new)
-    for (m, title) in [(edit, "Edit"), (window, "Window")] {
+    for (m, title) in [(file, "File"), (edit, "Edit"), (play, "Playback"), (look, "View"), (window, "Window")] {
         let name: u64 = bloodamp.mac.text(title)
         let _ = bloodamp.mac.Api.tell(m, bloodamp.mac.Api.sel(c"setTitle:"), name)
         bloodamp.mac.Api.drop(name)
     }
-    entry(edit, "Paste", c"paste:", "v")
-    entry(window, "Minimize", c"performMiniaturize:", "m")
-    entry(window, "Close", c"performClose:", "w")
-    for m in [main, edit, window] {
+    key_entry(file, "Open…", 'o', "o")
+    key_entry(file, "Open Web Address…", 'u', "u")
+    let _ = entry(edit, "Paste", c"paste:", "v")
+    // All with Command, since keys on their own can be part of an address. The arrows are characters of Apple's.
+    key_entry(play, "Play", ' ', "p")
+    key_entry(play, "Next", 'n', "\u{f703}")
+    key_entry(play, "Previous", 'b', "\u{f702}")
+    divide(play)
+    key_entry(play, "Forward 5 Seconds", bloodamp.x11.RIGHT, "")
+    key_entry(play, "Back 5 Seconds", bloodamp.x11.LEFT, "")
+    divide(play)
+    key_entry(play, "Louder", bloodamp.x11.UP, "\u{f700}")
+    key_entry(play, "Softer", bloodamp.x11.DOWN, "\u{f701}")
+    divide(play)
+    key_entry(play, "Next Audio Track", 'a', "")
+    key_entry(play, "Next Subtitles", 's', "")
+    key_entry(look, "List Beside Film", 'v', "l")
+    let _ = entry(window, "Minimize", c"performMiniaturize:", "m")
+    let _ = entry(window, "Close", c"performClose:", "w")
+    for m in [main, file, edit, play, look, window] {
         let item: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenuItem"), new)
         let _ = bloodamp.mac.Api.tell(item, bloodamp.mac.Api.sel(c"setSubmenu:"), m)
         let _ = bloodamp.mac.Api.tell(bar, add, item)
@@ -266,13 +310,26 @@ priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     let _ = bloodamp.mac.Api.tell(app, bloodamp.mac.Api.sel(c"setMainMenu:"), bar)
 }
 
-priv fn entry(menu: u64, title: str, act: std.ffi.CStr, key: str) needs { bloodamp.mac.Api } {
+/// One that does what the player's key `sym` does. `key` is its own, with Command.
+priv fn key_entry(menu: u64, title: str, sym: u32, key: str) needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return }
+    let _ = bloodamp.mac.Api.tell(entry(menu, title, c"bloodampKey:", key), bloodamp.mac.Api.sel(c"setTag:"), sym.to_u64())
+}
+
+priv fn divide(menu: u64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = bloodamp.mac.Api.tell(menu, bloodamp.mac.Api.sel(c"addItem:"), bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSMenuItem"), bloodamp.mac.Api.sel(c"separatorItem")))
+}
+
+/// Adds a line to a menu, and answers that.
+priv fn entry(menu: u64, title: str, act: std.ffi.CStr, key: str) -> u64 needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return 0 }
     let t: u64 = bloodamp.mac.text(title)
     let k: u64 = bloodamp.mac.text(key)
-    let _ = bloodamp.mac.Api.tell_three(menu, bloodamp.mac.Api.sel(c"addItemWithTitle:action:keyEquivalent:"), t, bloodamp.mac.Api.sel(act), k)
+    let item: u64 = bloodamp.mac.Api.tell_three(menu, bloodamp.mac.Api.sel(c"addItemWithTitle:action:keyEquivalent:"), t, bloodamp.mac.Api.sel(act), k)
     bloodamp.mac.Api.drop(t)
     bloodamp.mac.Api.drop(k)
+    item
 }
 
 /// Looks after the window until `end`, on the program's first thread.
@@ -332,6 +389,7 @@ pub fn on_order(view: u64, what: u64, o: u64) {
                 if field(view, c"changing") == 0 { tell_screen(view) }
             }
         }
+        else if what == bloodamp.mac.Api.sel(c"bloodampOffer:") { let _ = bloodamp.mac.Api.set_field(view, c"offer", value) }
         else if what == bloodamp.mac.Api.sel(c"bloodampPointer:") {
             // It comes back by itself when it moves, and stays where it isn't over the picture.
             let p: bloodamp.mac.Point = bloodamp.mac.Api.ask_point(window, bloodamp.mac.Api.sel(c"mouseLocationOutsideOfEventStream"))
@@ -558,14 +616,51 @@ pub fn on_paste(view: u64, what: u64, from: u64) {
     }
 }
 
+/// Something the player does was picked in the menu bar, or its key pressed.
+@target(os: "macos")
+@c_fn("bloodamp_mac_menu")
+pub fn on_menu(view: u64, what: u64, item: u64) {
+    provide { bloodamp.mac.Api } {
+        let sym: u64 = bloodamp.mac.Api.ask(item, bloodamp.mac.Api.sel(c"tag"))
+        // These are of no use unless the window can be seen.
+        if sym == 'i' || sym == 'o' || sym == 'u' || sym == 'v' { bring_back(view) }
+        say(view, [ORDER, sym, 0, 0])
+    }
+}
+
+/// Whether something in the menu bar can be picked, asked just before it's shown or its key does something. This is also
+/// when it gets its mark.
+@target(os: "macos")
+@c_fn("bloodamp_mac_can")
+pub fn on_can(view: u64, what: u64, item: u64) -> u64 {
+    provide { bloodamp.mac.Api } {
+        if bloodamp.mac.Api.ask(item, bloodamp.mac.Api.sel(c"action")) != bloodamp.mac.Api.sel(c"bloodampKey:") { return 1 }
+        let sym: u32 = bloodamp.mac.Api.ask(item, bloodamp.mac.Api.sel(c"tag")).to_u32()
+        let o: Offer = offer(field(view, c"offer"))
+        if sym == ' ' {
+            let title: u64 = bloodamp.mac.text(if o.playing { "Pause" } else { "Play" })
+            let _ = bloodamp.mac.Api.tell(item, bloodamp.mac.Api.sel(c"setTitle:"), title)
+            bloodamp.mac.Api.drop(title)
+        }
+        if sym == 'v' { let _ = bloodamp.mac.Api.tell(item, bloodamp.mac.Api.sel(c"setState:"), if o.list { 1 } else { 0 }) }
+        if o.has(sym) { 1 } else { 0 }
+    }
+}
+
+/// Takes the window out of the Dock, if it's there.
+priv fn bring_back(view: u64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    let window: u64 = field(view, c"window")
+    if (bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"isMiniaturized")) & 255) != 0 { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"deminiaturize:"), 0) }
+}
+
 /// Files were opened with the app: in the Finder, or by dropping them on its icon. The player gets them as if they
 /// had been dropped on the window. When they start the app, this comes before there's a player, and waits for it.
 @target(os: "macos")
 @c_fn("bloodamp_mac_open")
 pub fn on_open(view: u64, what: u64, app: u64, list: u64) {
     provide { bloodamp.mac.Api } {
-        let window: u64 = field(view, c"window")
-        if (bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"isMiniaturized")) & 255) != 0 { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"deminiaturize:"), 0) }
+        bring_back(view)
         say(view, [DROP, bloodamp.mac.Api.ask(list, bloodamp.mac.Api.sel(c"retain")), 0, 0])
     }
 }
@@ -630,6 +725,7 @@ pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { bloodam
         let c: u64 = v[i * WORDS + 3]
         match v[i * WORDS] {
             KEY => out.push(.Key { sym: a.to_u32() }),
+            ORDER => out.push(.Order { sym: a.to_u32() }),
             PRESS => out.push(.Press { button: 1, x: a.cast_signed(), y: b.cast_signed() }),
             RELEASE => out.push(.Release { button: 1, x: a.cast_signed(), y: b.cast_signed() }),
             MOVE => {
@@ -706,6 +802,13 @@ pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.mac.Api } {
 
 pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.mac.Api } {
     if d.view != 0 { order(d.view, c"bloodampFull:", number(if on { 1 } else { 0 })) }
+}
+
+/// Says what the menu bar can offer.
+pub fn Display.tell_menus(mut d: Display, o: Offer) needs { bloodamp.mac.Api } {
+    if d.view == 0 || o == d.offered { return }
+    d.offered = o
+    order(d.view, c"bloodampOffer:", number(o.bits()))
 }
 
 /// Gives the inside of the window a size.

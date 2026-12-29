@@ -11,6 +11,8 @@ pub struct Error { pub why: str }
 pub enum Event {
     /// A key, by its X name: a letter's character, or one of the constants below.
     Key { sym: u32 }
+    /// What that key does was picked in the menu bar of a Mac. It counts wherever keys go at the time.
+    Order { sym: u32 }
     Press { button: u32, x: i64, y: i64 }
     Release { button: u32, x: i64, y: i64 }
     Move { x: i64, y: i64 }

@@ -9,7 +9,9 @@ KEYS
 
 Only in the window:
   o                browse for files
-  u                type a web address. Ctrl+V, or Command+V on a Mac, plays one that was copied.
+  u                type a web address, or the path of a folder to go to. Ctrl+V, or Command+V on a Mac, plays a web address
+                   that was copied.
+  i                which version this is
   f, double click  full screen for a film, and back. Esc leaves it too.
   s                the next subtitles, or none
   v                shows the list beside a film, and hides it

@@ -1,0 +1,18 @@
+/// Which Bloodamp this is, and which packages of its own it's made with. A test compares both with what
+/// `package.blood` and `package.lock` say.
+namespace bloodamp.about
+
+pub const VERSION: str = "0.3.0"
+
+/// A package, and what it does here.
+pub struct Part { pub name: str, pub version: str, pub does: str }
+
+pub fn parts() -> Vec<Part> {
+    [
+        Part { name: "Angiogram", version: "0.3.1", does: "H.264, MPEG-4 and VC-1" },
+        Part { name: "Korotkoff", version: "0.2.0", does: "sound" },
+        Part { name: "Korotkoff LGPL", version: "0.1.0", does: "DTS, TrueHD and MLP" },
+        // The program for Linux has it in it, but the processor draws there.
+        Part { name: "Ferritin", version: "0.3.4", does: if std.os.target() is .Linux { "linked, but doesn't draw" } else { "the graphics chip" } },
+    ]
+}

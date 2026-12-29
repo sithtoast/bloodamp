@@ -45,3 +45,23 @@ test "every folder has the way up, to the drives on Windows" {
     }
     assert bloodamp.browse.up(bloodamp.browse.ROOT).is_none()
 }
+
+test "a path that's typed is found from the folder in view, from home and from the root" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        for d in ["/m/Zoo/b c", "/home/me/Films"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("/m/Zoo/a.mp3", b"x")?
+        std.sys.Fs.make_dir_all("/m/a.org")?
+        std.sys.Fs.write("/m/a.org/x.mp3", b"x")?
+        for (text, path) in [
+            ("/m/Zoo", "/m/Zoo"), (" /m/Zoo/ ", "/m/Zoo"), ("/m/./Zoo/../Zoo", "/m/Zoo"), ("/", "/"), ("\"/m/Zoo/b c\"", "/m/Zoo/b c"),
+            ("Zoo", "/m/Zoo"), ("Zoo/b c", "/m/Zoo/b c"), ("..", "/"), ("Zoo/a.mp3", "/m/Zoo/a.mp3"), ("a.org/x.mp3", "/m/a.org/x.mp3"),
+            ("~", "/home/me"), ("~/", "/home/me"), ("~/Films", "/home/me/Films"),
+        ] {
+            // Windows has its own way to write these, with a drive in front.
+            if std.os.target() is .Windows { assert bloodamp.browse.typed(text, "/m", "/home/me").is_some() }
+            else { assert (bloodamp.browse.typed(text, "/m", "/home/me") ?? "") == path }
+        }
+        for text in ["", "  ", "/m/none", "none", "~me", "~/none", "https://a.org/x.mp3", "HTTP://a.org/x.mp3", "b.org/x.mp3"] { assert bloodamp.browse.typed(text, "/m", "/home/me").is_none() }
+        assert bloodamp.browse.typed("~", "/m", "").is_none()
+    }
+}
