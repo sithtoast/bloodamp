@@ -165,3 +165,20 @@ test "white, black and red look like it at any size" {
         }
     }
 }
+
+test "a film's labels say how large it is, whether it's HDR, and what its sound is" {
+    // Films lose their black bars, and some a few dots more. Those from phones stand upright.
+    for (w, h, name) in [(720u64, 576u64, "SD"), (1024, 576, "SD"), (608, 1080, "SD"), (1280, 720, "HD"), (960, 720, "HD"), (1280, 536, "HD"), (1916, 796, "HD"),
+        (1440, 1080, "HD"), (2560, 1440, "HD"), (1080, 1920, "HD"), (3840, 2160, "UHD"), (3840, 1600, "UHD"), (3832, 1596, "UHD"), (2880, 2160, "UHD"), (4096, 1716, "UHD"), (2160, 3840, "UHD")] {
+        assert bloodamp.film.Shape { w, h }.size_name() == name
+    }
+    for (codec, curve, hdr) in [("V_VP9", 16u64, true), ("V_VP9", 18, true), ("V_VP9", 1, false), ("V_VP9", 2, false), ("V_VP9", 1u64 << 32 | 16, false), ("V_AV1", 16, true), ("V_AV1", 14, false), ("V_VP8", 16, false)] {
+        for turned in [0u32, 1] {
+            let s: bloodamp.film.Shape = bloodamp.film.shape(bloodamp.webm.Track { codec: codec.clone(), w: 64, h: 32, curve, turned }) ?? bloodamp.film.Shape {}
+            assert s.w > 0 && s.hdr == hdr
+        }
+    }
+    assert bloodamp.film.sound_label("AAC", 2) == "AAC stereo" && bloodamp.film.sound_label("AC-3", 1) == "AC-3 mono"
+    assert bloodamp.film.sound_label("DTS-HD Master Audio", 8) == "DTS-HD MA 7.1" && bloodamp.film.sound_label("TrueHD", 6) == "TrueHD 5.1"
+    assert bloodamp.film.sound_label("HE-AAC without its high tones", 2) == "HE-AAC stereo" && bloodamp.film.sound_label("Opus", 4) == "Opus, 4 channels"
+}

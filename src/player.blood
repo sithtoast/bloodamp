@@ -35,8 +35,9 @@ priv const MOST_FILES: u64 = 50_000
 @derive(Copy)
 priv struct Part { at: u64, song: u64, pos: u64 }
 
-/// What's left of a film whose sound is all given, but not all heard: its words, and what there was to choose.
-priv struct Tail { song: u64, words: Option<bloodamp.words.List>, choices: Vec<bloodamp.tracks.Choice> }
+/// What's left of a film whose sound is all given, but not all heard: its words, what there was to choose, and what its
+/// sound is.
+priv struct Tail { song: u64, words: Option<bloodamp.words.List>, choices: Vec<bloodamp.tracks.Choice>, sound: str }
 
 /// The next file, as far as it has been read.
 priv struct Loader { song: u64, data: std.bytes.Bytes, done: bool, failed: bool }
@@ -282,6 +283,7 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
             p.follow_film(mut out, mut win)
             while !p.show.asks.is_empty() { let _ = asks.send(p.show.asks.remove(0) ?? bloodamp.reel.Ask.Close) }
             p.show_window(out, mut win)
+            win.tell_menus(!p.paused && !p.idle)
         } else { p.show(out, mut screen) }
     }
 }
@@ -523,7 +525,7 @@ priv fn Player.fill(mut p: Player, mut out: bloodamp.sound.Server, mut screen: b
         if (decode_into(mut p.song, mut p.block) ?? 0) > 0 { continue }
         // This song is all given. One of the same kind goes straight on after it.
         let from: u64 = p.number + 1
-        if p.song is .Some(s) { p.tail = .Some(Tail { song: p.number, words: s.words(), choices: s.choices() }) }
+        if p.song is .Some(s) { p.tail = .Some(Tail { song: p.number, words: s.words(), choices: s.choices(), sound: s.sound_name() }) }
         p.song = .None
         while p.song.is_none() && from < p.files.len() {
             // One from the web that isn't ready yet gets a stream of its own once it is.
@@ -936,8 +938,8 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     v.long_ms = info.frames * 1000 / rate
     v.at_ms = if p.wish is .Some(w) { w.ms } else { if info.frames > 0 { std.num.min(frame, info.frames) } else { frame } * 1000 / rate }
     v.words = p.said(out).0
-    if p.song is .Some(s) && p.number == song { v.choices = s.choices() }
-    else if p.tail is .Some(t) && t.song == song && !p.idle { v.choices = t.choices.clone() }
+    if p.song is .Some(s) && p.number == song { v.choices = s.choices(); v.sound = s.sound_name() }
+    else if p.tail is .Some(t) && t.song == song && !p.idle { v.choices = t.choices.clone(); v.sound = t.sound.clone() }
     v
 }
 

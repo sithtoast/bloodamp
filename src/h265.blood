@@ -424,7 +424,7 @@ pub fn decoder() -> Decoder {
 
 /// What the pictures look like.
 @derive(Copy)
-pub struct Look { pub w: u64, pub h: u64, pub wide: u32, pub high: u32, pub matrix: u32, pub full: bool }
+pub struct Look { pub w: u64, pub h: u64, pub wide: u32, pub high: u32, pub matrix: u32, pub full: bool, pub hdr: bool }
 
 /// Takes in what a file says before the first packet (an hvcC box). Answers how many bytes the lengths in
 /// packets have, or nothing if it's of a kind that can't be decoded.
@@ -453,7 +453,7 @@ pub fn Decoder.look(d: Decoder) -> Option<Look> {
     for f in d.films {
         if !f.ok { continue }
         let t: Tone = shown_as(f.tone, f.h)
-        return .Some(Look { w: f.w - f.cut[0] - f.cut[1], h: f.h - f.cut[2] - f.cut[3], wide: f.wide, high: f.high, matrix: t.matrix, full: t.full })
+        return .Some(Look { w: f.w - f.cut[0] - f.cut[1], h: f.h - f.cut[2] - f.cut[3], wide: f.wide, high: f.high, matrix: t.matrix, full: t.full, hdr: is_hdr(f.tone.curve) })
     }
     .None
 }

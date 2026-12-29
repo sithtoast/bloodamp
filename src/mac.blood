@@ -109,6 +109,10 @@ pub shareable extern service Api {
     fn on_open() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>
     @target(os: "macos") @c_symbol("bloodamp_mac_yes")
     fn on_yes() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @target(os: "macos") @c_symbol("bloodamp_mac_menu")
+    fn on_menu() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @target(os: "macos") @c_symbol("bloodamp_mac_can")
+    fn on_can() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
     @target(os: "macos") @c_symbol("bloodamp_mac_order")
     fn on_order() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
 

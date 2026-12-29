@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "build-mac: this has to run on a Mac" >&2; exit 1; }
 [ -z "${BLOODAMP_NOTARY:-}" ] || [ -n "${BLOODAMP_SIGN:-}" ] || { echo "build-mac: Apple only takes what's signed, so BLOODAMP_NOTARY needs BLOODAMP_SIGN" >&2; exit 1; }
 version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
-grep -q "\"bloodamp\", \"$version\"" src/main.blood || { echo "build-mac: package.blood and src/main.blood have different versions" >&2; exit 1; }
+grep -q "VERSION: str = \"$version\"" src/about.blood || { echo "build-mac: package.blood and src/about.blood have different versions" >&2; exit 1; }
 [ -z "$(git status --porcelain)" ] || echo "build-mac: there are changes that aren't committed, so this is only for trying out" >&2
 mkdir -p "${1:-dist}"
 out=$(cd "${1:-dist}" && pwd)

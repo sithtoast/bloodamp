@@ -68,6 +68,8 @@ pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, b
 pub fn Display.swap_screen(mut d: Display, on: bool) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.fill_screen(on) } else if std.os.target() is .MacOs { d.m.fill_screen(on) } else { d.x.swap_screen() } }
 pub fn Display.resize(mut d: Display, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.resize(w, h) } else if std.os.target() is .MacOs { d.m.resize(w, h) } else { d.x.resize(w, h) } }
 pub fn Display.title(mut d: Display, text: str) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.title(text) } else if std.os.target() is .MacOs { d.m.title(text) } else { d.x.title(text) } }
+/// What the menu bar can offer, on a Mac.
+pub fn Display.tell_menus(mut d: Display, o: bloodamp.cocoa.Offer) needs { bloodamp.mac.Api } { if std.os.target() is .MacOs { d.m.tell_menus(o) } }
 pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
     let chip: Option<bloodamp.metal.Screen> = d.take_chip()
     if move chip is .Some(c) { c.put(px, stride, x, y, w, h); d.give_chip(c) }

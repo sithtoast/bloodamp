@@ -96,3 +96,23 @@ test "dots become solid, and those after them stay" {
     for i in 0..37 { assert to[i] == from[i] | 0xff00_0000 }
     assert to[37] == 7 && to[39] == 7
 }
+
+test "the menu bar offers what there's something for, and its keys come as orders" {
+    let o: bloodamp.cocoa.Offer = bloodamp.cocoa.Offer {}
+    assert o.has('o') && o.has('u') && o.has('i') && !o.has(' ') && !o.has('n') && !o.has('v') && !o.has('s')
+    o.songs = true
+    assert o.has(' ') && o.has(bloodamp.x11.UP) && !o.has('v') && !o.has('a')
+    o.film = true
+    assert o.has('v') && o.has('a') && o.has('s')
+    for bits in 0..16u64 { assert bloodamp.cocoa.offer(bits).bits() == bits }
+    if std.os.target() is .MacOs {
+        provide { bloodamp.mac.Api } {
+            let line: [i32; 2] = bloodamp.mac.line() ?? [-1; 2]
+            let d: bloodamp.cocoa.Display = bloodamp.cocoa.on_line(line[0])
+            bloodamp.mac.pass(line[1], [bloodamp.cocoa.ORDER, 'n', 0, 0])
+            let all: Vec<bloodamp.x11.Event> = d.events()
+            assert all.len() == 1 && all[0] is .Order { sym } && sym == 'n'
+            for fd in line { let _ = bloodamp.mac.Api.close(fd) }
+        }
+    }
+}

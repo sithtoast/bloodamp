@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
 version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
-grep -q "\"bloodamp\", \"$version\"" src/main.blood || { echo "pack: package.blood and src/main.blood have different versions" >&2; exit 1; }
+grep -q "VERSION: str = \"$version\"" src/about.blood || { echo "pack: package.blood and src/about.blood have different versions" >&2; exit 1; }
 grep -q "^## $version - " CHANGELOG.md || { echo "pack: CHANGELOG.md says nothing about $version" >&2; exit 1; }
 [ -z "$(git status --porcelain)" ] || echo "pack: there are changes that aren't committed, so this is only for trying out" >&2
 mkdir -p "${1:-dist}"

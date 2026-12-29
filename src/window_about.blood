@@ -1,0 +1,40 @@
+/// The part of the window that says which Bloodamp this is, over everything else.
+namespace bloodamp.window
+
+priv const ABOUT_WIDE: f32 = 350.0
+priv const ABOUT_LINE: f32 = 24.0
+/// How large the packages' sign is.
+priv const SIGN: f32 = 72.0
+
+pub fn Window.show_about(mut w: Window, on: bool) {
+    if w.about == on { return }
+    w.about = on
+    w.show_menu(false)
+}
+
+pub fn Window.draw_about(mut w: Window) {
+    if !w.about { return }
+    let u: f32 = w.x.scale()
+    let parts: Vec<bloodamp.about.Part> = bloodamp.about.parts()
+    let rows: f32 = parts.len().to_f32() * ABOUT_LINE * u
+    let wide: f32 = ABOUT_WIDE * u
+    let high: f32 = rows + 170.0 * u
+    let x: f32 = (w.c.w.to_f32() - wide) * 0.5
+    let y: f32 = std.f32.max((w.c.h.to_f32() - high) * 0.5, 8.0 * u)
+    w.c.round(x - u, y - u, wide + 2.0 * u, high + 2.0 * u, 11.0 * u, TRACK)
+    w.c.round(x, y, wide, high, 10.0 * u, PANEL)
+    let left: f32 = x + 20.0 * u
+    bloodamp.trinity.draw(mut w.c, left, y + 18.0 * u, SIGN * u)
+    let beside: f32 = left + (SIGN + 16.0) * u
+    let _ = w.text.write(mut w.c, "Bloodamp ${bloodamp.about.VERSION}", beside, y + 51.0 * u, 18.0 * u, TEXT)
+    let _ = w.text.write(mut w.c, "Written in Blood, and made with", beside, y + 74.0 * u, 12.0 * u, DIM)
+    for i in 0..parts.len() {
+        let base: f32 = y + 114.0 * u + i.to_f32() * ABOUT_LINE * u
+        let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, TEXT)
+        let _ = w.text.write(mut w.c, parts[i].version, left + 110.0 * u, base, 13.0 * u, BRIGHT)
+        let _ = w.text.write(mut w.c, parts[i].does, left + 158.0 * u, base, 12.0 * u, DIM)
+    }
+    let base: f32 = y + 122.0 * u + rows
+    let _ = w.text.write(mut w.c, "Free software under the GNU GPL, version 3 or later,", left, base, 11.0 * u, FAINT)
+    let _ = w.text.write(mut w.c, "without any warranty.", left, base + 16.0 * u, 11.0 * u, FAINT)
+}
