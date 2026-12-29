@@ -140,7 +140,7 @@ test "kinds of AAC are told apart" {
     assert plain.info.format == korotkoff.pcm.Format { rate: 44100, channels: 2 } && !plain.dull
     // 22050 Hz inside of 44100 Hz.
     let half: korotkoff.aac.Decoder = korotkoff.aac.decoder([0x2bu8, 0x92, 0x08, 0x00])?
-    assert half.dull && half.info.format.rate == 22050
+    assert !half.dull && half.info.format.rate == 44100 && half.frames() == 2048
     let why: str = try { let _ = korotkoff.aac.decoder([0x0au8, 0x10])?; "" } catch { korotkoff.pcm.Error { why } => why }
     assert why == "its sound is AAC Main, which can't be played yet"
     // Rubbish makes silence, not a crash.

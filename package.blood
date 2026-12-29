@@ -9,8 +9,8 @@ Package {
         // Decodes H.264, MPEG-4 and VC-1, on every system.
         Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", rev: "2b6d76c9c5db5ca694e82485704d82c6c960e4d6" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] },
         // Decode sound. DTS and TrueHD are apart from the rest for their licence.
-        Dep { name: "korotkoff", source: .Git { url: "https://github.com/sithtoast/korotkoff.git", tag: "v0.2.0" } },
-        Dep { name: "korotkoff_lgpl", source: .Git { url: "https://github.com/sithtoast/korotkoff-lgpl.git", tag: "v0.1.0" } },
+        Dep { name: "korotkoff", source: .Git { url: "https://github.com/sithtoast/korotkoff.git", tag: "v0.3.0" } },
+        Dep { name: "korotkoff_lgpl", source: .Git { url: "https://github.com/sithtoast/korotkoff-lgpl.git", tag: "v0.1.1" } },
         // Draws films on macOS and Windows.
         Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", tag: "v0.3.4" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
         // Fetches what's opened by its address on the web.

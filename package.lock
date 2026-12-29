@@ -44,18 +44,18 @@ Lock {
     LockedDep {
       name: "korotkoff"
       url: "https://github.com/sithtoast/korotkoff.git"
-      version: "0.2.0"
-      ref: "refs/tags/v0.2.0"
-      commit: "f8dd39e5ea3b0f3f161a70b6ed5243a360b72438"
-      hash: "blake3:b1f0b7b94809b4f3184b90735b00ee11d933d27ad7f8a54c4b94e6bad8424e0e"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "dcdbb98bc5d2db68403c4e4932329da2534c697b"
+      hash: "blake3:f362760e4205d6880d50bea373b433bfcfacf546c15ecbdd55b8b910cfc41eeb"
     }
     LockedDep {
       name: "korotkoff_lgpl"
       url: "https://github.com/sithtoast/korotkoff-lgpl.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.0"
-      commit: "8bc5bbee8c8498f6def2e7661eb3f1179f660fda"
-      hash: "blake3:f04bf2475f2cfcb8aad78ecb030a3349eb52aff87c7582eceffd28e24476cfc5"
+      version: "0.1.1"
+      ref: "refs/tags/v0.1.1"
+      commit: "fce2b7e520bda50ecc5d66db700538007be37441"
+      hash: "blake3:a986839473242cc5beafadd9c0e5872b5fa27548f8da97098fac3037eca4b635"
       deps: ["korotkoff"]
     }
     LockedDep {

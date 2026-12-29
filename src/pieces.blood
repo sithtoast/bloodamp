@@ -69,9 +69,7 @@ pub fn choose(text: str) -> Option<str> {
         let seen: bool = !told(info, "RESOLUTION").is_empty() || codecs.contains("avc") || codecs.contains("hvc") || codecs.contains("hev")
         let url: str = line
         if seen && !told(info, "AUDIO").is_empty() { if sound_of(text, told(info, "AUDIO")) is .Some(u) { url = u } }
-        // Plain AAC and MP3 are heard as they should be. The kinds for few bits a second lack their high tones.
-        let whole: bool = !(codecs.contains("mp4a.40.5") || codecs.contains("mp4a.40.29"))
-        let worth: u64 = (if seen { 0xffff_ffff - speed } else { (if whole { 4 << 32 } else { 2 << 32 }) + speed }) + 1
+        let worth: u64 = (if seen { 0xffff_ffff - speed } else { (2 << 32) + speed }) + 1
         if !(best is .Some(b) && b.0 >= worth) { best = .Some((worth, url)) }
         info = ""
     }

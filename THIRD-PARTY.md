@@ -164,6 +164,20 @@ Korotkoff's `aac_tables.blood` has the code and band tables from `aac_rom.c` of 
 >
 > Licensed under the Apache License, Version 2.0. Its text is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
 
+Its `sbr_tables.blood` and `sides_tables.blood` have the code tables, the window and the noise for HE-AAC from [libxaac](https://github.com/ittiam-systems/libxaac), rearranged:
+
+> Copyright (C) 2018 The Android Open Source Project
+>
+> Originally developed and contributed by Ittiam Systems Pvt. Ltd, Bangalore
+>
+> Licensed under the Apache License, Version 2.0. Its text is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
+
+Its `alac.blood` is written in Blood, and works as [Apple's own decoder](https://github.com/macosforge/alac) does, which is open under the same license:
+
+> Copyright (c) 2011 Apple Inc. All rights reserved.
+>
+> Licensed under the Apache License, Version 2.0. Its text is in [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
+
 DTS, TrueHD and MLP are decoded by [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl), which every version has in it too. These numbers in it are copied from libavcodec, a part of [FFmpeg](https://ffmpeg.org):
 
 - in `dts_tables.blood`: `GUESSES`, `HIGHS`, `LOW_EXACT`, `JOINT`, and the step tables and filters where the standard's rounding differs, from `dcadata.c`
