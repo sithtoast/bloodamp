@@ -66,6 +66,8 @@ priv fn write(mut s: bloodamp.song.Song, to: str, most: u64) -> Done needs { std
         for x in pcm { out.push_u32_le(x.to_bits()) }
         pcm.clear()
         done.frames += n
+        // A stream can go on after a break.
+        if n == 0 && s.turn() && s.info.format == f { continue }
         if out.len() >= PIECE || n == 0 { std.sys.Fs.write_all(fd, out)?; out.clear() }
         if n == 0 { break }
     }

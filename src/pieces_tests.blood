@@ -1,0 +1,43 @@
+namespace bloodamp.pieces
+
+priv fn bytes(hex: str) -> Vec<u8> { let d: Vec<u8> = []; let _ = d.push_hex_decoded(hex) ?? 0; d }
+
+test "what a line says is found by its name" {
+    let line: str = "#EXT-X-STREAM-INF:BANDWIDTH=1280000,CODECS=\"mp4a.40.2,avc1.4d\", AUDIO=\"a=b\",LAST=x"
+    assert told(line, "BANDWIDTH") == "1280000" && told(line, "CODECS") == "mp4a.40.2,avc1.4d" && told(line, "AUDIO") == "a=b" && told(line, "LAST") == "x"
+    assert told(line, "WIDTH") == "" && told("#EXT", "A") == "" && told("#EXT:A", "A") == "" && told("#EXT:A=\"", "A") == "\""
+}
+
+test "the best sound is chosen, without pictures if that can be" {
+    let sound: str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nlow\n#EXT-X-STREAM-INF:BANDWIDTH=320000,CODECS=\"mp4a.40.2\"\nhigh\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"mp4a.40.5\"\ndull\n"
+    assert choose(sound) == .Some("high")
+    let films: str = "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nbig\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180\nsmall\n"
+    assert choose(films) == .Some("small")
+    assert choose("$films$sound") == .Some("high")
+    let apart: str = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",URI=\"one\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",DEFAULT=YES,URI=\"two\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1x1,AUDIO=\"g\"\nfilm\n"
+    assert choose(apart) == .Some("two") && choose("#EXTM3U\n").is_none()
+}
+
+test "pieces are read with their numbers, places and locks" {
+    let s: Sheet = read("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:6,\na\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0x1f\n#EXT-X-BYTERANGE:100@50\nb\n#EXT-X-BYTERANGE:10\nb\n#EXT-X-KEY:METHOD=NONE\r\nc\n#EXT-X-ENDLIST\n")
+    assert s.pieces.len() == 4 && s.longest == 6 && s.done && s.why.is_empty()
+    assert s.pieces[0].number == 7 && s.pieces[0].url == "a" && s.pieces[0].lock.is_none() && s.pieces[0].part.is_none()
+    assert s.pieces[1].part == .Some((50, 100)) && s.pieces[2].part == .Some((150, 10)) && s.pieces[3].number == 10 && s.pieces[3].lock.is_none()
+    if s.pieces[2].lock is .Some(l) { assert l.url == "k"; if l.start is .Some(b) { assert b[15] == 0x1f && b[0] == 0 } else { assert false } } else { assert false }
+    assert !read("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\na\n").why.is_empty()
+}
+
+test "pieces say how long they last, and what comes before them" {
+    let s: Sheet = read("#EXTM3U\n#EXT-X-MAP:URI=\"i\",BYTERANGE=\"70@5\"\n#EXTINF:9.5,A title, perhaps\na\n#EXT-X-MAP:URI=\"j\"\n#EXTINF:-1\nb\n#EXTINF:nonsense,\nc\nd\n")
+    assert s.why.is_empty() && s.pieces.len() == 4 && s.pieces[0].lasts == 9_500_000_000 && s.pieces[1].lasts == 0 && s.pieces[2].lasts == 0
+    assert s.pieces[0].head == .Some(Head { url: "i", part: .Some((5, 70)) }) && s.pieces[3].head == .Some(Head { url: "j" })
+}
+
+test "locked pieces are opened with their key" {
+    let start: [u8; 16] = [0; 16]
+    for i in 0..16u64 { start[i] = i.to_u8() }
+    let d: Vec<u8> = bytes("f51de537f86576a0e8b70a5184a6ec79ceb8a5b60a3753456cbda061aa311bd5")
+    let key: Vec<u8> = bytes("2b7e151628aed2a6abf7158809cf4f3c")
+    if unlock(d, key, start) is .Some(o) { assert (std.text.from_utf8_slice(o) ?? "") == "a piece of a stream, locked" } else { assert false }
+    assert unlock(d, bytes("00000000000000000000000000000000"), start).is_none() && unlock(d[..15], key, start).is_none() && unlock(d, key[..5], start).is_none() && unlock([], key, start).is_none()
+}

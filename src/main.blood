@@ -19,6 +19,7 @@ priv fn load(path: str) -> bloodamp.song.Song needs { std.sys.Fs, bloodamp.far.W
 /// Decodes a song from `start` seconds on into a WAV file of 32-bit floats.
 priv fn save(path: str, to: str, start: u64) needs { std.sys.Fs, std.sys.Stdio, bloodamp.far.Web } fails { korotkoff.pcm.Error } {
     let s: bloodamp.song.Song = load(path)?
+    if bloodamp.far.Web.air(path, 0).live { fail korotkoff.pcm.Error { why: "it's on the air now, and wouldn't end" } }
     if start > 0 { s.seek(start * s.info.format.rate.to_u64()) }
     let done: bloodamp.save.Done = bloodamp.save.save(mut s, to, bloodamp.save.MOST)?
     std.sys.Stdio.eprintln("${bloodamp.player.name(path)}: ${done.frames} frames, ${s.bad()} damaged, ${done.took / 1000} us")
@@ -97,9 +98,23 @@ priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Ap
     if !c.wav.is_empty() && songs.len() > 1 { std.sys.Stdio.eprintln("bloodamp: --wav takes one song"); return 2 }
     if c.info || !c.wav.is_empty() {
         let failed: u8 = 0
-        for path in songs {
+        let known: std.Map<str, bool> = std.Map.new<str, bool>()
+        for p in songs { known.insert(p.clone(), true) }
+        let i: u64 = 0
+        while i < songs.len() {
+            let path: str = songs[i].clone()
+            i += 1
             try { if c.info { show(path)? } else { save(path, c.wav, c.start)? } } catch {
-                korotkoff.pcm.Error { why } => { std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why"); failed = 1 },
+                korotkoff.pcm.Error { why } => {
+                    // A list on the web only shows that it's one when it's opened.
+                    let more: Vec<bloodamp.lists.Entry> = if c.info { bloodamp.far.Web.songs(path) } else { [] }
+                    if !more.is_empty() {
+                        for e in more { if songs.len() < bloodamp.player.MOST_FILES && !known.contains_str(e.path) { known.insert(e.path.clone(), true); songs.push(e.path.clone()) } }
+                        continue
+                    }
+                    std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why")
+                    failed = 1
+                }
             }
         }
         return failed

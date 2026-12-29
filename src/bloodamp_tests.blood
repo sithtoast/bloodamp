@@ -48,7 +48,7 @@ priv fn tiny_mod() -> Vec<u8> {
 }
 
 test "a small MOD plays for as long as its rows say" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, bloodamp.far.None } {
         let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod())?
         // 64 rows of 6 ticks, each a fiftieth of a second.
         assert s.info.frames == 64 * 6 * 960
@@ -67,7 +67,7 @@ test "a small MOD plays for as long as its rows say" {
 }
 
 test "a song is saved whole, or not at all" {
-    provide { std.sys.Fs = std.sys.MemFs() } {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.far.None } {
         let s: bloodamp.song.Song = bloodamp.song.open("a.mod", tiny_mod())?
         let size: u64 = s.info.frames * 8
         assert bloodamp.save.save(mut s, "a.wav", size)?.frames == s.info.frames

@@ -255,7 +255,7 @@ priv const MP2_ONE: [str; 8] = [
 ]
 
 test "MP2 plays from a film, whatever that calls it, and from a file" {
-    provide { std.sys.Fs = std.sys.MemFs() } {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.far.None } {
         let data: Vec<u8> = unhex(MP2_ONE)
         // MP4 has the same name for MP2 and MP3.
         for name in ["A_MPEG/L2", "A_MPEG/L3"] {
