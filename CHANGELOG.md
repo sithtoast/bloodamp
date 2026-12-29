@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.4.0 - 2026-12-29
 
 Apple Lossless, AAC+, playlists, radio and HLS, and the graphics chip on Linux.
 

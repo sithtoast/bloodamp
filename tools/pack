@@ -43,7 +43,9 @@ newest=$(grep -aoE 'GLIBC_(2\.[0-9]+|ABI_[A-Z_]+)' "$work/out/bloodamp" | sort -
 fill() {
     dir=$work/bloodamp-$version-$1
     mkdir -p "$dir/licenses"
-    cp LICENSE PATENTS-AV1.txt THIRD-PARTY.md CHANGELOG.md "$dir/"
+    cp LICENSE PATENTS-AV1.txt CHANGELOG.md "$dir/"
+    # The downloads have the name that the project has on GitHub.
+    sed 's/William Holt/sithtoast/' THIRD-PARTY.md >"$dir/THIRD-PARTY.md"
     cp licenses/* "$dir/licenses/"
     cp "$2/LICENSE" "$dir/licenses/Blood.txt"
     cp "$2/THIRD-PARTY-NOTICES.md" "$dir/licenses/Blood-third-party.md"

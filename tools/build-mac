@@ -37,7 +37,9 @@ tools/env blood test
 tools/env blood build bloodamp.main -o "$new/MacOS/Bloodamp"
 
 # What every download has, as in tools/pack. The app has the licences too, as it may be passed on without the rest.
-cp LICENSE PATENTS-AV1.txt THIRD-PARTY.md CHANGELOG.md "$dir/"
+cp LICENSE PATENTS-AV1.txt CHANGELOG.md "$dir/"
+# The downloads have the name that the project has on GitHub.
+sed 's/William Holt/sithtoast/' THIRD-PARTY.md >"$dir/THIRD-PARTY.md"
 cp licenses/* "$dir/licenses/"
 cp "$blood/LICENSE" "$dir/licenses/Blood.txt"
 cp "$blood/THIRD-PARTY-NOTICES.md" "$dir/licenses/Blood-third-party.md"
