@@ -56,6 +56,8 @@ pub struct View {
     pub words: bloodamp.words.Said = bloodamp.words.Said {},
     /// The sounds and words that a film has, if there's a choice.
     pub choices: Vec<bloodamp.tracks.Choice> = [],
+    /// What a film's sound is, in a few letters.
+    pub sound: str = "",
     /// Which of a film's pictures is on, to tell it from the others.
     pub picture: [u64; 2] = [0; 2],
     /// What it's waiting for, if that takes a while.
@@ -704,7 +706,13 @@ priv fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let y: f32 = l.controls
     let m: f32 = l.middle
-    if !w.rows.is_empty() { let _ = w.text.write(mut w.c, "${v.song + 1} of ${w.rows.len()}", l.left, y + 4.0 * u, 12.0 * u, DIM) }
+    let after: f32 = l.left
+    if !w.rows.is_empty() {
+        let count: str = "${v.song + 1} of ${w.rows.len()}"
+        let _ = w.text.write(mut w.c, count, l.left, y + 4.0 * u, 12.0 * u, DIM)
+        after += w.text.width(count, 12.0 * u) + 12.0 * u
+    }
+    w.draw_badges(v, after, m - 72.0 * u, y, u)
 
     let play: u32 = if w.over == .Play { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD }
     w.c.round(m - 21.0 * u, y - 21.0 * u, 42.0 * u, 42.0 * u, 21.0 * u, play)

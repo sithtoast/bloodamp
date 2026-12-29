@@ -2,8 +2,9 @@
 
 ## 0.3.1 - 2026-12-28
 
-Menus on macOS, folders by their path, and what Bloodamp is made with.
+Labels for what a film is, menus on macOS, folders by their path, and what Bloodamp is made with.
 
+- The controls of a film say whether it's SD, HD or UHD, whether it's HDR, and what its sound is, such as TrueHD 7.1.
 - `i` in the window says which version of Bloodamp this is, and which versions of Angiogram, Korotkoff and Ferritin it's made with, beside the packages' sign.
 - The box for a web address at the top of the browser takes the path of a folder too, and goes there, or of a file.
 - On macOS the menu bar has File, Playback and View menus with what the keys do, and About Bloodamp.

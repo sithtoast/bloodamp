@@ -16,6 +16,15 @@ pub struct Shape {
     /// The recipe for the colours: 709 for how HDTV does it, or 601.
     pub recipe: u32 = 601,
     pub full: bool = false,
+    /// It was made for screens that are brighter than most.
+    pub hdr: bool = false,
+}
+
+/// What people call pictures of this size. Bars that were cut off don't count, and neither do a few dots.
+pub fn Shape.size_name(s: Shape) -> str {
+    let long: u64 = std.num.max(s.w, s.h) + 40
+    let short: u64 = std.num.min(s.w, s.h) + 20
+    if long >= 3840 || short >= 2160 { "UHD" } else if long >= 1280 || short >= 720 { "HD" } else { "SD" }
 }
 
 pub struct Decoder {
@@ -40,6 +49,8 @@ pub struct Decoder {
     /// The track of the pictures, and what they are.
     priv pictured: u64 = 0,
     priv looks: str = "",
+    /// What the sound is, for people.
+    priv heard: str = "",
     /// Tracks with sound that turned out not to be playable.
     priv mute: Vec<u64> = [],
     /// All the words there are, which of them to read if any, and whether some have to be found on the way.
@@ -114,6 +125,7 @@ pub fn pictures(r: bloodamp.reader.Reader) -> Option<u64> {
 /// What a track's pictures look like, if they can be shown.
 pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
     let (w, h, matrix, full, wide, high) = (t.w, t.h, t.matrix, t.full, 0u64, 0u64)
+    let hdr: bool = false
     if t.packed { return .None }
     if t.codec == "V_MPEG4/ISO/AVC" {
         // These pictures say all about themselves, and what they say is what comes out.
@@ -128,12 +140,14 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
         if matrix == 2 && h >= 720 { matrix = 1 }
         if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
     } else if t.codec == "V_MPEGH/ISO/HEVC" {
+        hdr = t.curve < 256 && bloodamp.h265.is_hdr(t.curve.to_u32())
         let d: bloodamp.h265.Decoder = bloodamp.h265.decoder()
         if d.set_up(t.setup).is_none() { return .None }
         if d.look() is .Some(l) {
             w = l.w
             h = l.h
             full = l.full || full && l.matrix == 2
+            hdr = l.hdr || hdr
             if l.matrix != 2 { matrix = l.matrix.to_u64() }
             if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
         }
@@ -145,11 +159,12 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
         if matrix == 2 && h >= 720 { matrix = 1 }
         if l.2 != l.3 && l.2 > 0 && l.3 > 0 { wide = w * l.2.to_u64(); high = h * l.3.to_u64() }
     } else if t.codec == "V_VP9" || t.codec == "V_AV1" {
+        hdr = t.curve < 256 && bloodamp.h265.is_hdr(t.curve.to_u32())
         if bloodamp.h265.needs_shades(t.curve.to_u32(), matrix.to_u32()) { matrix = 1; full = false }
         if matrix == 2 && h >= 720 { matrix = 1 }
     } else if t.codec != "V_VP8" { return .None }
     if w == 0 || h == 0 { return .None }
-    let s: Shape = Shape { w, h, full, recipe: if matrix == 1 { 709 } else { 601 }, of: if t.codec == "V_VP9" || t.codec == "V_AV1" { [w, h] } else { [0u64; 2] } }
+    let s: Shape = Shape { w, h, full, hdr, recipe: if matrix == 1 { 709 } else { 601 }, of: if t.codec == "V_VP9" || t.codec == "V_AV1" { [w, h] } else { [0u64; 2] } }
     if t.cut[0] < w && t.cut[2] < w - t.cut[0] && t.cut[1] < h && t.cut[3] < h - t.cut[1] {
         s.x = t.cut[0]
         s.y = t.cut[1]
@@ -166,7 +181,7 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
     let odd: bool = wide / 20 > high || high / 20 > wide
     s.wide = if odd { s.w } else { wide }.to_f32()
     s.high = if odd { s.h } else { high }.to_f32()
-    if t.turned & 1 == 1 { s = Shape { x: s.y, y: s.x, w: s.h, h: s.w, wide: s.high, high: s.wide, recipe: s.recipe, full: s.full, of: [s.of[1], s.of[0]] } }
+    if t.turned & 1 == 1 { s = Shape { x: s.y, y: s.x, w: s.h, h: s.w, wide: s.high, high: s.wide, recipe: s.recipe, full: s.full, hdr: s.hdr, of: [s.of[1], s.of[0]] } }
     .Some(s)
 }
 
@@ -311,6 +326,7 @@ priv fn Decoder.take_voice(mut d: Decoder, track: u64, move h: Heard) {
     let Heard { voice, format, name } = move h
     match voice { .Vorbis { d: v } => { d.info.title = v.info.title.clone(); d.info.artist = v.info.artist.clone(); d.info.album = v.info.album.clone() }, _ => () }
     d.info.format = format
+    d.heard = name.clone()
     d.info.frames = (d.reader.length.to_f64() / 1.0e9 * format.rate.to_f64() + 0.5).to_u64()
     d.info.note = if d.looks.is_empty() { "$name, ${format.rate} Hz, ${if format.channels == 1 { "mono" } else if format.channels == 2 { "stereo" } else { "${format.channels} channels" }}" } else { "${d.looks}, $name" }
     d.end = if d.reader.ends(track) is .Some(t) { .Some((t.to_f64() / 1.0e9 * format.rate.to_f64() + 0.5).to_i64()) } else { .None }
@@ -342,6 +358,15 @@ pub fn Decoder.choose_voice(mut d: Decoder, track: u64) needs { std.sys.Fs } fai
         return
     }
 }
+
+/// What sound is in a few letters, with how many loudspeakers it's for.
+pub fn sound_label(name: str, channels: u32) -> str {
+    let short: str = if name == "DTS-HD Master Audio" { "DTS-HD MA" } else if name.starts_with("HE-AAC") { "HE-AAC" } else { name.clone() }
+    match channels { 1 => "$short mono", 2 => "$short stereo", 6 => "$short 5.1", 7 => "$short 6.1", 8 => "$short 7.1", _ => "$short, $channels channels" }
+}
+
+/// That for the sound that's heard, or "".
+pub fn Decoder.sound_name(d: Decoder) -> str { if d.voice is .Silent { "" } else { sound_label(d.heard, d.info.format.channels) } }
 
 /// The language of the sound that's heard, or "".
 pub fn Decoder.tongue(d: Decoder) -> str {

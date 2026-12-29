@@ -7,8 +7,11 @@ priv const SIDE: u64 = 33
 /// What each colour becomes, as 16 times brightness, blue and red, for every 32nd of the 1024 steps each has.
 pub struct Shades { priv of: Tone = Tone {}, priv ready: bool = false, priv table: Vec<i16> = [] }
 
+/// Whether numbers that are this bright, as H.273 has it, can stand for more light than white paper.
+pub fn is_hdr(curve: u32) -> bool { curve == 16 || curve == 18 }
+
 /// Whether a film has colours that have to be brought down.
-priv fn is_wide(t: Tone) -> bool { t.curve == 16 || t.curve == 18 || t.matrix == 9 || t.matrix == 10 }
+priv fn is_wide(t: Tone) -> bool { is_hdr(t.curve) || t.matrix == 9 || t.matrix == 10 }
 
 /// How a film's colours are stored once they've been through `tone_down`.
 priv fn shown_as(t: Tone, _: u64) -> Tone { if is_wide(t) { Tone { primaries: 1, curve: 1, matrix: 1, full: false } } else { t } }
@@ -33,7 +36,7 @@ priv fn mix(mut s: Shades, t: Tone) {
     s.ready = true
     s.table = []
     s.table.reserve(SIDE * SIDE * SIDE * 3 + 16)
-    let bright: bool = t.curve == 16 || t.curve == 18
+    let bright: bool = is_hdr(t.curve)
     // The brightest that's still told apart, next to white paper.
     let peak: f64 = 1000.0 / 203.0
     for r in 0..SIDE { for b in 0..SIDE { for y in 0..SIDE {

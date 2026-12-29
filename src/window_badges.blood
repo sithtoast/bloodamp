@@ -1,0 +1,22 @@
+/// The small labels beside a film's controls: how large its pictures are, whether they're HDR, and what its sound is.
+namespace bloodamp.window
+
+/// How high a label is, how large its letters are, what's on either side of them, and how far labels are apart.
+priv const BADGE_HIGH: f32 = 17.0
+priv const BADGE_TEXT: f32 = 10.5
+priv const BADGE_SIDE: f32 = 5.0
+priv const BADGE_GAP: f32 = 5.0
+
+/// Draws those that there's room for between `from` and `to`, with their middle at `y`.
+pub fn Window.draw_badges(mut w: Window, v: View, from: f32, to: f32, y: f32, u: f32) {
+    let .Some(f) = w.film else { return }
+    let x: f32 = from
+    for (text, lit) in [(f.size_name(), false), (if f.hdr { "HDR" } else { "" }, true), (v.sound.clone(), false)] {
+        if text.is_empty() { continue }
+        let wide: f32 = w.text.width(text, BADGE_TEXT * u) + BADGE_SIDE * 2.0 * u
+        if x + wide > to { return }
+        w.c.round(x, y - BADGE_HIGH * 0.5 * u, wide, BADGE_HIGH * u, 4.0 * u, if lit { DARK_BLOOD } else { TRACK })
+        let _ = w.text.write(mut w.c, text, x + BADGE_SIDE * u, y + 3.8 * u, BADGE_TEXT * u, TEXT)
+        x += wide + BADGE_GAP * u
+    }
+}
