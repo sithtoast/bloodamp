@@ -117,6 +117,11 @@ pub linear struct Display {
     priv state_asked: u64 = 0,
     /// A pointer that can't be seen, and whether that's the one in use.
     priv blank: u32 = 0,
+    /// The window's size, as the display said last.
+    priv size: [u64; 2] = [0; 2],
+    /// The window inside it for the graphics chip, or 0, and the last request about its size, while that has no answer.
+    priv child: u32 = 0,
+    priv child_asked: u64 = 0,
     /// The most pixel data that this server takes in one request.
     priv most: u64 = MOST,
     priv hidden: bool = false,
@@ -268,12 +273,17 @@ priv fn Display.act(mut d: Display, p: [u8]) {
             if !d.events.is_empty() && d.events[d.events.len() - 1] is .Move { .. } { let _ = d.events.pop() ?? Event.Leave }
             d.events.push(.Move { x, y })
         },
-        8 => d.events.push(.Leave),
+        // 2 is that it only went to the window inside this one.
+        8 => if p[1] != 2 { d.events.push(.Leave) },
         12 => d.events.push(.Expose),
         15 => d.events.push(.Seen { on: p[8] != 2 }),
         18 => d.events.push(.Seen { on: false }),
         19 => d.events.push(.Seen { on: true }),
-        22 => d.events.push(.Size { w: std.bytes.load_u16_le(p, 20).to_u64(), h: std.bytes.load_u16_le(p, 22).to_u64() }),
+        22 => {
+            let size: [u64; 2] = [std.bytes.load_u16_le(p, 20).to_u64(), std.bytes.load_u16_le(p, 22).to_u64()]
+            if size != d.size { d.size = size; d.fit_child() }
+            d.events.push(.Size { w: size[0], h: size[1] })
+        },
         28 => {
             let name: u32 = std.bytes.load_u32_le(p, 8)
             if name == d.state { d.ask_state() }
@@ -331,6 +341,7 @@ priv fn Display.heed(mut d: Display, p: [u8]) {
         d.state_asked = 0
         if p[0] == 1 { d.events.push(.Full { on: lists(p, d.full) }) }
     }
+    else if d.child_asked > 0 && number == d.child_asked & 65535 { d.child_asked = 0 }
     else if d.text_asked > 0 && number == d.text_asked & 65535 {
         // A long text comes in parts, and can't be an address.
         let good: bool = p[0] == 1 && p[1] == 8 && std.bytes.load_u32_le(p, 8) != d.names.parts
@@ -503,6 +514,7 @@ priv fn Display.begin(mut d: Display, key: [u8], title: str, w: u64, h: u64, lea
 
     let wide: u64 = d.dots(w)
     let high: u64 = d.dots(h)
+    d.size = [wide, high]
     d.window = d.new_id()
     d.gc = d.new_id()
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -555,6 +567,61 @@ priv fn Display.begin(mut d: Display, key: [u8], title: str, w: u64, h: u64, lea
     b.push_u32_le(d.window)
     d.ask(8, 0, b)
     d.send()
+}
+
+/// Puts a window inside this one that covers all of it, for the graphics chip to draw in, and answers its number. The display
+/// knows of it then, whoever asks.
+///
+/// What the chip has drawn in stays the chip's: a picture that `put` sends there may never show. So it isn't the window itself.
+/// Keys and the mouse still come to that, as this one doesn't ask for them.
+pub fn Display.cover(mut d: Display) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    if d.fd.is_none() { fail Error { why: "There's no window." } }
+    d.child = d.new_id()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.child, d.window, 0] { b.push_u32_le(v) }
+    b.push_u16_le(d.size[0].to_u16())
+    b.push_u16_le(d.size[1].to_u16())
+    b.push_u16_le(0)
+    b.push_u16_le(1)
+    // Its colours are those of the window. As there, it has no background and its contents stay put. It says when part of it
+    // has to be drawn again, which the window doesn't hear of.
+    for v in [0u32, 0x10 | 0x800, 1, 0x8000] { b.push_u32_le(v) }
+    d.ask(1, 0, b)
+    b.clear()
+    b.push_u32_le(d.child)
+    d.ask(8, 0, b)
+    d.ask_child()
+    let asked: u64 = d.child_asked
+    let _ = d.answer_to(asked)?
+    // The window can have got another size meanwhile.
+    if d.child_asked == asked { d.child_asked = 0 }
+    d.child.to_u64()
+}
+
+/// Asks something that only matters for when it's answered: the display has done all that came before then.
+priv fn Display.ask_child(mut d: Display) { d.ask(43, 0, []); d.child_asked = d.requests }
+
+/// Gives the window inside the size of this one.
+priv fn Display.fit_child(mut d: Display) {
+    if d.child == 0 { return }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [d.child, 0xc, d.size[0].to_u32(), d.size[1].to_u32()] { b.push_u32_le(v) }
+    d.ask(12, 0, b)
+    d.ask_child()
+}
+
+/// Whether the window inside has its size. The chip's pictures are as big as the display says it is, so one that's drawn too soon
+/// has the old size, and stays until the next.
+pub fn Display.is_fit(d: Display) -> bool { d.child_asked == 0 }
+
+/// Takes the window inside away. What was in it still shows until there's something else.
+pub fn Display.uncover(mut d: Display) {
+    if d.child == 0 { return }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(d.child)
+    d.ask(4, 0, b)
+    d.child = 0
+    d.child_asked = 0
 }
 
 pub fn Display.dots(d: Display, x: u64) -> u64 { (x.to_f32() * d.scale + 0.5).to_u64() }
@@ -716,10 +783,12 @@ pub fn Display.title(mut d: Display, text: str) {
     d.property(39, utf8, 8, std.bytes.of_str(text))
 }
 
-/// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB.
+/// Shows a rectangle of a picture `stride` pixels wide, each 0xRRGGBB. The first one after the graphics chip has drawn has to be
+/// all of it.
 @overflow(wrap)
 pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u64, h: u64) {
     if d.fd.is_none() || w == 0 || h == 0 || w * 4 > d.most { return }
+    d.uncover()
     let rows: u64 = d.most / (w * 4)
     let line: Vec<u8> = std.Vec.filled(w * 4, 0u8)
     loop (from: u64 = 0) {

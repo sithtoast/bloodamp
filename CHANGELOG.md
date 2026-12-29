@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On Linux the graphics chip can draw the window too, films included, as on macOS and Windows. It needs a driver with Vulkan 1.1, `libvulkan.so.1` and `libxcb.so.1`. Without those, or if the only driver draws with the processor, everything goes on as before. So far it was only tried with such a driver, for tests, and not with a real chip.
+
 ## 0.3.1 - 2026-12-28
 
 Labels for what a film is, menus on macOS, folders by their path, and what Bloodamp is made with.

@@ -1,5 +1,5 @@
-/// Draws the window with the graphics chip on macOS and Windows: a film's picture, scaled and coloured, under the canvas.
-/// Ferritin does that with Metal on one and Vulkan on the other.
+/// Draws the window with the graphics chip: a film's picture, scaled and coloured, under the canvas. Ferritin does that with
+/// Metal on macOS, and with Vulkan on Windows and Linux.
 ///
 /// It does what `bloodamp.paint` does on the processor, with the same whole numbers, so both give the same dots. All of
 /// this is for the player's thread.
@@ -8,7 +8,8 @@ namespace bloodamp.metal
 pub linear struct Screen {
     priv device: ferritin.any.Device
     priv how: ferritin.any.Pipeline
-    priv surface: ferritin.any.Surface
+    /// What shows it in the window. A test on Linux has none.
+    priv surface: Vec<ferritin.any.Surface>
     /// The canvas, the picture's three planes, and where each dot of the film comes from. They're a dot in size until
     /// there's something to put in them.
     priv canvas: ferritin.any.Texture
@@ -278,17 +279,26 @@ priv const SPIRV: [u32; 1695] = [
 ]
 
 /// Gets the chip ready. It fails if there's none that Metal or Vulkan can use, or no Vulkan at all.
-/// `window` is its `HWND` on Windows. macOS doesn't look at it.
-pub fn open(window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } {
+/// `window` is its `HWND` on Windows, and its number on Linux, where 0 is for tests that need none. macOS doesn't look at it.
+pub fn open(window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } { open_on(ferritin.any.open()?, window)? }
+
+/// The same, but it also fails if what Vulkan offers isn't a chip, unless `any` will do.
+pub fn open_real(window: u64, any: bool) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } {
     let device: ferritin.any.Device = ferritin.any.open()?
+    if !any && is_processor(device.name()) { device.close(); fail ferritin.Error { what: "there's no graphics chip" } }
+    open_on(device, window)?
+}
+
+/// Whether a driver by that name draws with the processor. Linux often has one, and `bloodamp.paint` is faster than that.
+pub fn is_processor(name: str) -> bool { name.starts_with("llvmpipe") || name.starts_with("SwiftShader") }
+
+priv fn open_on(move device: ferritin.any.Device, window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } {
     errdefer device.close()
     let shaders: ferritin.any.Shaders = device.compile(SHADERS, SPIRV)?
     let made: Result<ferritin.any.Pipeline, ferritin.Error> = try { .Ok(device.pipeline(shaders, "all_of_it", "dot_of_it", .Bgra8)?) } catch { e => .Err(e) }
     shaders.close()
     let how: ferritin.any.Pipeline = made?
     errdefer how.close()
-    let surface: ferritin.any.Surface = device.surface(window)?
-    errdefer surface.close()
     let canvas: ferritin.any.Texture = device.texture(1, 1, .Bgra8)?
     errdefer canvas.close()
     let y: ferritin.any.Texture = device.texture(1, 1, .R8)?
@@ -298,6 +308,8 @@ pub fn open(window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.
     let v: ferritin.any.Texture = device.texture(1, 1, .R8)?
     errdefer v.close()
     let places: ferritin.any.Texture = device.texture(1, 1, .Bgra8)?
+    errdefer places.close()
+    let surface: Vec<ferritin.any.Surface> = if std.os.target() is .Linux && window == 0 { [] } else { [device.surface(window)?] }
     let most: u64 = device.most_pixels().to_u64()
     Screen { device, how, surface, canvas, y, u, v, places, most }
 }
@@ -309,13 +321,13 @@ pub fn Screen.close(move s: Screen) needs { ferritin.any.Chip } {
     u.close()
     v.close()
     places.close()
-    surface.close()
+    for s in move surface { s.close() }
     how.close()
     device.close()
 }
 
 /// The layer that it draws on, for the window to show.
-pub fn Screen.layer(s: Screen) -> u64 { s.surface.layer() }
+pub fn Screen.layer(s: Screen) -> u64 { if s.surface.is_empty() { 0 } else { s.surface[0].layer() } }
 
 /// Makes a texture that size, unless it is already. What was in it is gone then, and it answers true.
 priv fn fit(d: ferritin.any.Device, mut t: ferritin.any.Texture, w: u64, h: u64, format: ferritin.TextureFormat) -> bool needs { ferritin.any.Chip } fails { ferritin.Error } {
@@ -399,22 +411,23 @@ priv fn Screen.draw(s: Screen, mut f: ferritin.any.Frame) needs { ferritin.any.C
 }
 
 /// Shows what has changed since last time. `scale` is how many dots stand for one. If the display has no picture to
-/// draw on just then, the next call tries again.
-pub fn Screen.send(mut s: Screen, scale: f32) needs { ferritin.any.Chip, bloodamp.mac.Api } {
-    if !s.fresh { return }
+/// draw on just then, the next call tries again. False if there was nothing to do.
+pub fn Screen.send(mut s: Screen, scale: f32) -> bool needs { ferritin.any.Chip, bloodamp.mac.Api } {
+    if !s.fresh || s.surface.is_empty() { return false }
     let (w, h) = s.canvas.size()
     if scale != s.scale || [w, h] != s.sized {
         s.scale = scale
         s.sized = [w, h]
-        s.surface.resize(w, h)
+        s.surface[0].resize(w, h)
         bloodamp.cocoa.set_scale(s.layer(), scale)
     }
     try {
-        let frame: Option<ferritin.any.Frame> = s.surface.begin(BLACK)?
+        let frame: Option<ferritin.any.Frame> = s.surface[0].begin(BLACK)?
         if move frame is .Some(f) { s.draw(mut f); f.finish()?; s.fresh = false }
         // What `put` couldn't write is still missing.
         if s.failed < TRIES { s.failed = 0 }
     } catch { ferritin.Error { .. } => s.failed += 1 }
+    true
 }
 
 priv const BLACK: ferritin.Color = ferritin.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }

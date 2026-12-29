@@ -16,4 +16,6 @@ WHAT IT NEEDS
 - Ubuntu 22.04, Debian 12, Fedora 35 or anything newer
 - PulseAudio, or PipeWire with its version of that, as most desktops have
 - For the window: an X11 desktop, or a Wayland one with Xwayland, as nearly all have, and a common TrueType font
+- If the graphics chip is to draw the window: its driver with Vulkan 1.1, and the libraries
+  libvulkan.so.1 and libxcb.so.1. Without them the processor does it.
 

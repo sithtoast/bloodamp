@@ -3,9 +3,34 @@ namespace bloodamp.desk
 
 pub linear struct Display {
     priv x: bloodamp.x11.Display, priv g: bloodamp.glass.Display, priv m: bloodamp.cocoa.Display
-    /// The graphics chip, which draws the window on macOS and Windows if there's one. Without it `m` or `g` does.
+    /// The graphics chip, which draws the window if there's one. Without it, `x`, `g` or `m` does.
     priv chip: Option<bloodamp.metal.Screen> = .None
+    priv pace: Pace = Pace {}
 }
+
+/// How often the graphics chip draws on Linux. A window that nobody sees can get as little as a picture a second there, without
+/// the program being told that it's hidden. Drawing more would keep the player waiting, which also keeps the sound ready.
+@derive(Copy)
+pub struct Pace {
+    /// The least time from one picture to the next, in billionths of a second, and when the last was done.
+    priv gap: u64 = 0
+    priv last: u64 = 0
+}
+
+/// A picture that takes this long had to wait for the display, and after one like that there's so much time until the next.
+priv const WAITED_NS: u64 = 200_000_000
+priv const REST_NS: u64 = 1_000_000_000
+
+/// Whether it's time for a picture.
+pub fn Pace.is_due(p: Pace, now: u64) -> bool { now - std.num.min(now, p.last) >= p.gap }
+/// One was drawn between these two moments. As long as they don't have to wait, the next can come sooner and sooner: two seconds
+/// after the window is back they all do, and if it isn't, one that's too early only waits for half a second.
+pub fn Pace.drew(mut p: Pace, from: u64, to: u64) {
+    p.gap = if to - from >= WAITED_NS { REST_NS } else if p.gap > REST_NS / 32 { p.gap / 2 } else { 0 }
+    p.last = to
+}
+/// Someone is at the window, so it can be seen.
+pub fn Pace.wake(mut p: Pace) { p.gap = 0 }
 
 pub fn none() -> Display { Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.none() } }
 
@@ -28,7 +53,12 @@ pub fn open(title: str, w: u64, h: u64, least_w: u64, least_h: u64, icon: [u32],
         if chip is .Some(c) { bloodamp.cocoa.use_layer(made, c.layer()) }
         return Display { x: bloodamp.x11.none(), g: bloodamp.glass.none(), m: bloodamp.cocoa.open(made, title, icon), chip }
     }
-    Display { x: bloodamp.x11.open(title, w, h, least_w, least_h, icon)?, g: bloodamp.glass.none(), m: bloodamp.cocoa.none() }
+    let x: bloodamp.x11.Display = bloodamp.x11.open(title, w, h, least_w, least_h, icon)?
+    // Tests can have a driver that draws with the processor.
+    let any: bool = std.sys.Env.var_non_empty("BLOODAMP_CHIP").is_some()
+    let chip: Option<bloodamp.metal.Screen> = try { .Some(bloodamp.metal.open_real(x.cover()?, any)?) } catch { _ => .None }
+    if chip.is_none() { x.uncover() }
+    Display { x, g: bloodamp.glass.none(), m: bloodamp.cocoa.none(), chip }
 }
 
 pub fn Display.close(move d: Display) needs { std.sys.Net, bloodamp.mac.Api, ferritin.any.Chip } {
@@ -43,10 +73,20 @@ pub fn Display.raw_fd(d: Display) -> i32 { if std.os.target() is .MacOs { d.m.ra
 pub fn Display.has_output(d: Display) -> bool { d.x.has_output() }
 /// `seen` is whether any of the window can be seen. If not, there's no need to draw, and the display could
 /// keep the player waiting for a second.
-pub fn Display.send(mut d: Display, seen: bool) needs { std.sys.Net, bloodamp.mac.Api, ferritin.any.Chip } {
+pub fn Display.send(mut d: Display, seen: bool) needs { std.sys.Net, std.sys.Clock, bloodamp.mac.Api, ferritin.any.Chip } {
     let scale: f32 = d.m.scale
     let chip: Option<bloodamp.metal.Screen> = d.take_chip()
-    if move chip is .Some(c) { if seen { c.send(scale) }; d.give_chip(c) } else if std.os.target() is .MacOs { d.m.send() } else { d.x.send() }
+    if std.os.target() is .Linux {
+        // The window has things to say without a picture too.
+        d.x.send()
+        let from: u64 = std.sys.Clock.now()
+        if move chip is .Some(c) {
+            if seen && d.x.is_fit() && d.pace.is_due(from) && c.send(scale) { d.pace.drew(from, std.sys.Clock.now()) }
+            d.give_chip(c)
+        }
+        return
+    }
+    if move chip is .Some(c) { if seen { let _ = c.send(scale) }; d.give_chip(c) } else if std.os.target() is .MacOs { d.m.send() }
 }
 pub fn Display.lost(d: Display) -> Option<str> { d.x.lost.clone() }
 
@@ -57,7 +97,12 @@ pub fn Display.dots(d: Display, x: u64) -> u64 { (x.to_f32() * d.scale() + 0.5).
 pub fn Display.wide(d: Display) -> u64 { if std.os.target() is .Windows { d.g.wide } else if std.os.target() is .MacOs { d.m.wide } else { d.x.wide } }
 pub fn Display.high(d: Display) -> u64 { if std.os.target() is .Windows { d.g.high } else if std.os.target() is .MacOs { d.m.high } else { d.x.high } }
 
-pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.events() } else if std.os.target() is .MacOs { d.m.events() } else { d.x.events() } }
+pub fn Display.events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { d.g.events() } else if std.os.target() is .MacOs { d.m.events() } else { d.x_events() } }
+priv fn Display.x_events(mut d: Display) -> Vec<bloodamp.x11.Event> needs { std.sys.Net } {
+    let all: Vec<bloodamp.x11.Event> = d.x.events()
+    for e in all { if e is .Key { .. } | .Press { .. } | .Move { .. } | .Size { .. } | .Full { .. } | .Seen { on: true } { d.pace.wake() } }
+    all
+}
 /// The text that was pasted last.
 pub fn Display.pasted(mut d: Display) -> str { if std.os.target() is .Windows { d.g.pasted() } else if std.os.target() is .MacOs { d.m.pasted() } else { d.x.pasted() } }
 /// The files that were dropped last.
@@ -77,8 +122,12 @@ pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u6
 }
 
 /// Whether the graphics chip can't go on, for a window `w` by `h`: it's larger than the chip can draw, or that went wrong. This
-/// is only so on Windows. macOS has no window for `m` to draw in once the chip has one.
-pub fn Display.is_stuck(d: Display, w: u64, h: u64) -> bool { if std.os.target() is .Windows && d.chip is .Some(c) { !c.draws(w, h + bloodamp.glass.MORE.to_u64()) } else { false } }
+/// is never so on macOS, which has no window for `m` to draw in once the chip has one.
+pub fn Display.is_stuck(d: Display, w: u64, h: u64) -> bool {
+    if std.os.target() is .MacOs { return false }
+    let more: u64 = if std.os.target() is .Windows { bloodamp.glass.MORE.to_u64() } else { 0 }
+    if d.chip is .Some(c) { !c.draws(w, h + more) } else { false }
+}
 
 /// Goes on without the graphics chip, until the next start. All of the window has to be drawn again then, the film too.
 ///

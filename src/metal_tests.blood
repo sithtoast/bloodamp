@@ -1,13 +1,13 @@
 namespace bloodamp
 
-/// Whether there's no graphics chip to test with: never on macOS, and on Windows if it has no Vulkan that Ferritin can use.
+/// Whether there's no graphics chip to test with: never on macOS, and elsewhere if there's no Vulkan that Ferritin can use. A driver
+/// that draws with the processor will do here.
 pub fn nothing_to_draw_with() -> bool needs { ferritin.any.Chip } {
     if std.os.target() is .MacOs { return false }
-    if !(std.os.target() is .Windows) { return true }
     try { ferritin.any.open()?.close(); false } catch { ferritin.Error { .. } => true }
 }
 
-/// Something to draw in on Windows, which nobody sees. The others need none.
+/// Something to draw in on Windows, which nobody sees. The others do without.
 pub fn hidden_window(w: i32, h: i32) -> u64 needs { bloodamp.win.Api } {
     if !(std.os.target() is .Windows) { return 0 }
     bloodamp.win.Api.create(0, bloodamp.win.wide("Static"), bloodamp.win.wide("A test"), 0x8000_0000, 0, 0, w, h, 0, 0, 0, 0)
@@ -168,11 +168,11 @@ test "a window that's too large for the graphics chip isn't drawn by it, nor aft
             s.put([0xffffffu32; 64], 8, 0, 0, 8, 8)
             s.failed = TRIES - 1
             assert s.draws(8, 8)
-            if std.os.target() is .MacOs { s.send(1.0); assert s.failed == 0 }
+            if std.os.target() is .MacOs { let _ = s.send(1.0); assert s.failed == 0 }
             s.failed = TRIES
             assert !s.draws(8, 8)
             // Showing what there is doesn't bring back what couldn't be written.
-            s.send(1.0)
+            let _ = s.send(1.0)
             assert !s.draws(8, 8)
         }
     }
@@ -198,7 +198,7 @@ priv fn child_fits(window: u64, on: bool) -> bool needs { bloodamp.win.Api } {
 }
 
 /// Goes through all of it in window `made`.
-priv fn go_back(made: u64) needs { std.sys.Net, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } fails { ferritin.Error } {
+priv fn go_back(made: u64) needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } fails { ferritin.Error } {
     let d: Display = Display { x: bloodamp.x11.none(), g: bloodamp.glass.open_unseen(made), m: bloodamp.cocoa.none(), chip: .Some(bloodamp.metal.open(bloodamp.glass.child(made))?) }
     defer d.close()
     assert child_fits(made, false)
@@ -249,16 +249,94 @@ test "what the display had no picture for is shown the next time" {
             let s: Screen = open(0)?
             defer s.close()
             s.put([0u32; 64], 8, 0, 0, 8, 8)
-            s.send(1.0)
+            let _ = s.send(1.0)
             assert !s.fresh
             // There's never a picture to draw on without a size, and `send` only gives it one if the canvas has another.
-            s.surface.resize(0, 0)
+            s.surface[0].resize(0, 0)
             s.put([0xffffffu32; 64], 8, 0, 0, 8, 8)
-            s.send(1.0)
+            let _ = s.send(1.0)
             assert s.fresh
-            s.surface.resize(8, 8)
-            s.send(1.0)
+            s.surface[0].resize(8, 8)
+            let _ = s.send(1.0)
             assert !s.fresh
         }
+    }
+}
+
+namespace bloodamp.desk
+
+test "a window that the display shows nothing of draws less, until someone is there" {
+    let p: Pace = Pace {}
+    let ms: u64 = 1_000_000
+    // Pictures that don't have to wait can follow each other at once, and one that takes a moment is no reason to stop.
+    p.drew(5000 * ms, 5002 * ms)
+    p.drew(5002 * ms, 5152 * ms)
+    assert p.is_due(5152 * ms)
+    p.drew(5152 * ms, 6202 * ms)
+    assert !p.is_due(7201 * ms) && p.is_due(7202 * ms)
+    // The next comes sooner, and if that was too soon, it starts over.
+    p.drew(7202 * ms, 7203 * ms)
+    assert !p.is_due(7702 * ms) && p.is_due(7703 * ms)
+    p.drew(7703 * ms, 8203 * ms)
+    assert !p.is_due(9202 * ms) && p.is_due(9203 * ms)
+    // Once none has to wait any more, it takes two seconds.
+    let now: u64 = 9203 * ms
+    let many: u64 = 0
+    while now < 11_203 * ms { if p.is_due(now) { p.drew(now, now); many += 1 }; now += ms }
+    assert many > 60 && p.is_due(now)
+    p.drew(now, now + 900 * ms)
+    p.wake()
+    assert p.is_due(now + 900 * ms)
+}
+
+namespace bloodamp.x11
+
+/// The requests that wait to be sent: what each asks, and its words after the first.
+priv fn asked(mut d: Display) -> Vec<(u8, Vec<u32>)> {
+    let out: Vec<(u8, Vec<u32>)> = []
+    loop (at: u64 = 0) {
+        if at + 4 > d.tx.len() { break }
+        let words: u64 = std.bytes.load_u16_le(d.tx, at + 2).to_u64()
+        let list: Vec<u32> = []
+        for i in 1..words { list.push(std.bytes.load_u32_le(d.tx, at + i * 4)) }
+        out.push((d.tx.byte(at), list))
+        continue(at + words * 4)
+    }
+    d.tx.clear()
+    out
+}
+
+/// Has the display say this.
+priv fn hear(mut d: Display, words: [u32; 8]) needs { std.sys.Net } {
+    for v in words { d.rx.push_u32_le(v) }
+    let _ = d.events()
+}
+
+test "on X11, the window that the graphics chip draws in follows the one around it" {
+    provide { std.sys.Host } {
+        let d: Display = Display { window: 7, size: [300, 200] }
+        // The window is now 640 by 360.
+        let news: [u32; 8] = [22, 7, 7, 0, 0, 0x0168_0280, 0, 0]
+        hear(mut d, news)
+        // Without a chip there's nothing to ask.
+        assert d.size == [640, 360] && d.is_fit() && asked(mut d).is_empty()
+        d.child = 9
+        hear(mut d, news)
+        assert d.is_fit() && asked(mut d).is_empty()
+        d.size = [300, 200]
+        hear(mut d, news)
+        let list: Vec<(u8, Vec<u32>)> = asked(mut d)
+        assert list.len() == 2 && list[0].0 == 12 && list[0].1.eq([9u32, 0xc, 640, 360]) && list[1].0 == 43
+        // The chip only draws once the display has answered the last of those.
+        assert !d.is_fit()
+        hear(mut d, [1u32 | (d.requests.to_u32() - 1) << 16, 0, 0, 0, 0, 0, 0, 0])
+        assert !d.is_fit()
+        hear(mut d, [1u32 | d.requests.to_u32() << 16, 0, 0, 0, 0, 0, 0, 0])
+        assert d.is_fit()
+        d.uncover()
+        d.uncover()
+        let last: Vec<(u8, Vec<u32>)> = asked(mut d)
+        assert last.len() == 1 && last[0].0 == 4 && last[0].1.eq([9u32])
+        d.close()
     }
 }
