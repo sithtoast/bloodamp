@@ -10,6 +10,7 @@ pub enum Decoder {
     Opus { d: korotkoff.opus.File }
     Tracker { d: bloodamp.tracker.Decoder }
     Film { d: bloodamp.film.Decoder }
+    Air { d: bloodamp.air.Decoder }
     /// Only while another function holds the real one.
     Away
 }
@@ -25,14 +26,27 @@ pub struct Song {
 /// Whether a file that starts with `d` is read as it plays, and `open` needs no more of it.
 pub fn is_streamed(d: [u8]) -> bool { bloodamp.film.is_film(d) }
 
-/// Reads and opens a file. Films read the rest of theirs as they play.
-pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+/// Reads and opens a file. Films read the rest of theirs as they play, and so does what's on the air.
+pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs, bloodamp.far.Web } fails { korotkoff.pcm.Error } {
     let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    let air: bool = false
+    bloodamp.far.Web.tune(path)
     try {
         let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
-        while std.sys.Fs.read_at(fd, data.len(), 4_194_304, mut data)? > 0 { if is_streamed(data) { break } }
+        // What's on the air is only there for as long as nobody has read past it.
+        while std.sys.Fs.read_at(fd, data.len(), if data.is_empty() && bloodamp.far.is_far(path) { bloodamp.air.PIECE } else { 4_194_304 }, mut data)? > 0 {
+            air = bloodamp.far.Web.air(path, 0).is
+            if air || is_streamed(data) { break }
+        }
     } catch { _ => fail korotkoff.pcm.Error { why: "it can't be read" } }
+    if air {
+        let d: bloodamp.air.Decoder = bloodamp.air.open(path, bloodamp.far.Web.air(path, 0).lasts)?
+        d.info.title = bloodamp.far.Web.air(path, 0).station
+        return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Air { d } }
+    }
+    let songs: u64 = if data.is_empty() { bloodamp.far.Web.songs(path).len() } else { 0 }
+    if songs > 0 { fail korotkoff.pcm.Error { why: "it's a list of $songs songs" } }
     open_as(path, std.bytes.Bytes.into_vec(move data), like)?
 }
 
@@ -102,15 +116,16 @@ pub fn Decoder.info(d: Decoder) -> korotkoff.pcm.Info {
         .Opus { d } => d.info.clone(),
         .Tracker { d } => d.info.clone(),
         .Film { d } => d.info.clone(),
+        .Air { d } => d.info.clone(),
         .Away => korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 1, channels: 1 } },
     }
 }
 
 /// The frame the next sound starts at.
-pub fn Song.pos(s: Song) -> u64 { match s.dec { .Wav { d } => d.pos, .Flac { d } => d.pos, .Mp2 { d } => d.pos, .Mp3 { d } => d.pos, .Vorbis { d } => d.pos, .Opus { d } => d.pos, .Tracker { d } => d.place(), .Film { d } => d.pos, .Away => 0 } }
+pub fn Song.pos(s: Song) -> u64 { match s.dec { .Wav { d } => d.pos, .Flac { d } => d.pos, .Mp2 { d } => d.pos, .Mp3 { d } => d.pos, .Vorbis { d } => d.pos, .Opus { d } => d.pos, .Tracker { d } => d.place(), .Film { d } => d.pos, .Air { d } => d.pos, .Away => 0 } }
 
 /// How many damaged frames have been left out.
-pub fn Song.bad(s: Song) -> u64 { match s.dec { .Wav { .. } => 0, .Flac { d } => d.bad, .Mp2 { d } => d.bad, .Mp3 { d } => d.bad, .Vorbis { d } => d.bad, .Opus { d } => d.bad, .Tracker { .. } => 0, .Film { d } => d.bad(), .Away => 0 } }
+pub fn Song.bad(s: Song) -> u64 { match s.dec { .Wav { .. } => 0, .Flac { d } => d.bad, .Mp2 { d } => d.bad, .Mp3 { d } => d.bad, .Vorbis { d } => d.bad, .Opus { d } => d.bad, .Tracker { .. } => 0, .Film { d } => d.bad(), .Air { d } => d.bad(), .Away => 0 } }
 
 /// Adds the next piece of sound to `out`, interleaved. Answers its length in frames, 0 at the end.
 pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
@@ -124,13 +139,14 @@ pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
         .Opus { d } => { n = d.next(s.data, mut out); s.dec = .Opus { d } },
         .Tracker { d } => { n = d.next(mut out); s.dec = .Tracker { d } },
         .Film { d } => { n = d.next(mut out); s.dec = .Film { d } },
+        .Air { d } => { n = d.next(mut out); s.dec = .Air { d } },
         .Away => (),
     }
     n
 }
 
-/// Moves to `frame`, or to the end if that's sooner.
-pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
+/// Moves to `frame`, or to the end if that's sooner. What's on the air only goes as far back as it's kept.
+pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs, bloodamp.far.Web } {
     match move std.mem.replace(mut s.dec, .Away) {
         .Wav { d } => { d.seek(frame); s.dec = .Wav { d } },
         .Flac { d } => { d.seek(s.data, frame); s.dec = .Flac { d } },
@@ -140,13 +156,32 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
         .Opus { d } => { d.seek(frame); s.dec = .Opus { d } },
         .Tracker { d } => { d.seek(frame); s.dec = .Tracker { d } },
         .Film { d } => { d.seek(frame); s.dec = .Film { d } },
+        .Air { d } => { d.seek(frame); s.dec = .Air { d } },
         .Away => (),
     }
 }
 
 /// Whether it still reads its file as it plays, and which parts of that are next, by their place and length.
 pub fn Song.is_film(s: Song) -> bool { s.dec is .Film { .. } }
-pub fn Song.needs(s: Song) -> Vec<(u64, u64)> { match s.dec { .Film { d } => d.needs(), _ => [] } }
+pub fn Song.needs(s: Song) -> Vec<(u64, u64)> { match s.dec { .Film { d } => d.needs(), .Air { d } => d.needs(), _ => [] } }
+
+/// Whether it's on the air, and if so, whether that's happening now, and up to which byte it was read.
+pub fn Song.is_air(s: Song) -> bool { s.dec is .Air { .. } }
+pub fn Song.is_live(s: Song) -> bool { match s.dec { .Air { d } => d.lasts == 0, _ => false } }
+pub fn Song.read_to(s: Song) -> u64 { match s.dec { .Air { d } => d.at, _ => 0 } }
+
+/// About how many billionths of a second of it have come but weren't read, if byte `end` is next to come.
+pub fn Song.ahead(s: Song, end: u64) -> u64 { match s.dec { .Air { d } => d.ahead(end), _ => 0 } }
+
+/// What the sound itself says is on, if it's on the air.
+pub fn Song.on(s: Song) -> str { match s.dec { .Air { d } => d.on.clone(), _ => "" } }
+
+/// After its end: whether it goes on from there with another kind of sound.
+pub fn Song.turn(mut s: Song) -> bool {
+    let turned: bool = false
+    match move std.mem.replace(mut s.dec, .Away) { .Air { d } => { turned = d.turn(); s.info = d.info.clone(); s.dec = .Air { d } }, o => s.dec = o }
+    turned
+}
 
 /// The pictures that go with it, if it's a film whose pictures can be shown.
 pub fn Song.shape(s: Song) -> Option<bloodamp.film.Shape> { match s.dec { .Film { d } => d.shape, _ => .None } }

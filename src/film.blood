@@ -64,7 +64,7 @@ pub struct Decoder {
 }
 
 /// What makes the sound.
-priv enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.Decoder }, Ac3 { d: korotkoff.ac3.Decoder }, Mp2 { d: korotkoff.mp2.Packets }, Mp3 { d: korotkoff.mp3.Packets }, Flac { d: korotkoff.flac.Decoder }, Dts { d: korotkoff_lgpl.dts.Decoder }, TrueHd { d: korotkoff_lgpl.truehd.Decoder }, Opus { d: korotkoff.opus.Decoder }, Silent }
+pub enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.Decoder }, Ac3 { d: korotkoff.ac3.Decoder }, Mp2 { d: korotkoff.mp2.Packets }, Mp3 { d: korotkoff.mp3.Packets }, Flac { d: korotkoff.flac.Decoder }, Dts { d: korotkoff_lgpl.dts.Decoder }, TrueHd { d: korotkoff_lgpl.truehd.Decoder }, Opus { d: korotkoff.opus.Decoder }, Alac { d: korotkoff.alac.Decoder }, Silent }
 
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
@@ -72,7 +72,7 @@ pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 priv fn named(codec: str) -> str {
     match codec {
         "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265", "V_MPEG4/ISO/ASP" => "MPEG-4", "V_VC1" => "VC-1",
-        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_TRUEHD" => "TrueHD", "A_MLP" => "MLP", "A_MPEG/L2" => "MP2",
+        "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_ALAC" => "ALAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_TRUEHD" => "TrueHD", "A_MLP" => "MLP", "A_MPEG/L2" => "MP2",
         _ => if codec.starts_with("A_AAC") { "AAC" } else if codec.starts_with("A_DTS") { "DTS" } else if codec.starts_with("A_AC3") { "AC-3" } else { codec.clone() },
     }
 }
@@ -220,31 +220,47 @@ priv fn first(mut r: bloodamp.reader.Reader, number: u64, whole: fn([u8]) -> boo
 priv fn is_mpeg(p: [u8]) -> bool { korotkoff.mp2.is_frame(p) || korotkoff.mp3.is_frame(p) }
 
 /// Sound that can be played, and what it is.
-priv struct Heard { voice: Voice, format: korotkoff.pcm.Format, name: str }
+pub struct Heard { voice: Voice, format: korotkoff.pcm.Format, name: str }
 
 /// Finds out how to play the sound of a track.
 priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+    // Some say what they are only in their packets.
+    let p: Vec<u8> = if t.packed { [] }
+        else if is_dolby(t.codec) { first(mut r, t.number, korotkoff.ac3.is_ac3) }
+        else if t.codec.starts_with("A_DTS") { first(mut r, t.number, korotkoff_lgpl.dts.is_dts) }
+        else if t.codec == "A_TRUEHD" || t.codec == "A_MLP" { first(mut r, t.number, korotkoff_lgpl.truehd.is_truehd) }
+        else if t.codec == "A_MPEG/L3" || t.codec == "A_MPEG/L2" { first(mut r, t.number, is_mpeg) }
+        else if t.codec.starts_with("A_AAC") { first(mut r, t.number, { p => !p.is_empty() }) }
+        else { [] }
+    voice_of(t, p)?
+}
+
+priv fn is_dolby(codec: str) -> bool { codec.starts_with("A_AC3") || codec == "A_EAC3" }
+
+/// The same for a track that has `p` as its first whole packet.
+pub fn voice_of(t: bloodamp.webm.Track, p: [u8]) -> Heard fails { korotkoff.pcm.Error } {
     if t.packed { fail korotkoff.pcm.Error { why: "" } }
     if t.codec == "A_VORBIS" { let v: korotkoff.vorbis.Decoder = voice(t.setup)?; return Heard { format: v.info.format, voice: .Vorbis { d: v }, name: "Vorbis" } }
     if t.codec.starts_with("A_AAC") {
         let v: korotkoff.aac.Decoder = korotkoff.aac.decoder(t.setup)?
-        return Heard { format: v.info.format, name: if v.dull { "HE-AAC without its high tones" } else { "AAC" }, voice: .Aac { d: v } }
+        // Some only say in their packets that there are high tones, or two sides.
+        let _ = v.look(p)
+        return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .Aac { d: v } }
     }
-    if t.codec.starts_with("A_AC3") || t.codec == "A_EAC3" {
-        let v: korotkoff.ac3.Decoder = korotkoff.ac3.decoder(first(mut r, t.number, korotkoff.ac3.is_ac3))?
+    if is_dolby(t.codec) {
+        let v: korotkoff.ac3.Decoder = korotkoff.ac3.decoder(p)?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .Ac3 { d: v } }
     }
     if t.codec.starts_with("A_DTS") {
-        let v: korotkoff_lgpl.dts.Decoder = korotkoff_lgpl.dts.decoder(first(mut r, t.number, korotkoff_lgpl.dts.is_dts))?
+        let v: korotkoff_lgpl.dts.Decoder = korotkoff_lgpl.dts.decoder(p)?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .Dts { d: v } }
     }
     if t.codec == "A_TRUEHD" || t.codec == "A_MLP" {
-        let v: korotkoff_lgpl.truehd.Decoder = korotkoff_lgpl.truehd.decoder(first(mut r, t.number, korotkoff_lgpl.truehd.is_truehd))?
+        let v: korotkoff_lgpl.truehd.Decoder = korotkoff_lgpl.truehd.decoder(p)?
         return Heard { format: v.info.format, name: v.info.kind.clone(), voice: .TrueHd { d: v } }
     }
     if t.codec == "A_MPEG/L3" || t.codec == "A_MPEG/L2" {
         // MP4 has one name for both, so the sound itself has to say which it is.
-        let p: Vec<u8> = first(mut r, t.number, is_mpeg)
         if korotkoff.mp2.is_frame(p) {
             let v: korotkoff.mp2.Packets = korotkoff.mp2.packets(p)?
             return Heard { format: v.info.format, name: "MP2", voice: .Mp2 { d: v } }
@@ -260,6 +276,10 @@ priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard nee
     if t.codec == "A_OPUS" {
         let v: korotkoff.opus.Decoder = if korotkoff.opus.is_head(t.setup) { korotkoff.opus.decoder(t.setup)? } else { korotkoff.opus.plain_decoder(std.num.min(t.channels, 255).to_u32())? }
         return Heard { format: v.info.format, name: "Opus", voice: .Opus { d: v } }
+    }
+    if t.codec == "A_ALAC" {
+        let v: korotkoff.alac.Decoder = korotkoff.alac.decoder(t.setup)?
+        return Heard { format: v.info.format, name: "ALAC", voice: .Alac { d: v } }
     }
     fail korotkoff.pcm.Error { why: "" }
 }
@@ -432,7 +452,8 @@ priv fn Decoder.read_along(mut d: Decoder) needs { std.sys.Fs } {
     }
 }
 
-pub fn Decoder.bad(d: Decoder) -> u64 { match d.voice { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp2 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Opus { d } => d.bad, .Silent => 0 } }
+pub fn Decoder.bad(d: Decoder) -> u64 { d.voice.bad() }
+pub fn Voice.bad(v: Voice) -> u64 { match v { .Vorbis { d } => d.bad, .Aac { d } => d.bad, .Ac3 { d } => d.bad, .Mp2 { d } => d.bad, .Mp3 { d } => d.bad, .Flac { d } => d.bad, .Dts { d } => d.bad, .TrueHd { d } => d.bad, .Opus { d } => d.bad, .Alac { d } => d.bad, .Silent => 0 } }
 
 /// The parts of the file, by their place and length, that `next` will read.
 pub fn Decoder.needs(d: Decoder) -> Vec<(u64, u64)> {
@@ -486,7 +507,7 @@ pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs
     }
 }
 
-priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
+pub fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
     match move std.mem.replace(mut v, .Silent) {
         .Vorbis { d } => { let n: u64 = d.feed(p, mut out); v = .Vorbis { d }; n },
         .Aac { d } => { let n: u64 = d.feed(p, mut out); v = .Aac { d }; n },
@@ -497,11 +518,12 @@ priv fn Voice.feed(mut v: Voice, p: [u8], mut out: Vec<f32>) -> u64 {
         .Dts { d } => { let n: u64 = d.feed(p, mut out); v = .Dts { d }; n },
         .TrueHd { d } => { let n: u64 = d.feed(p, mut out); v = .TrueHd { d }; n },
         .Opus { d } => { let n: u64 = d.feed(p, mut out); v = .Opus { d }; n },
+        .Alac { d } => { let n: u64 = d.feed(p, mut out); v = .Alac { d }; n },
         .Silent => 0,
     }
 }
 
-priv fn Voice.cut(mut v: Voice) {
+pub fn Voice.cut(mut v: Voice) {
     match move std.mem.replace(mut v, .Silent) {
         .Vorbis { d } => { d.cut(); v = .Vorbis { d } },
         .Aac { d } => { d.cut(); v = .Aac { d } },
@@ -512,6 +534,7 @@ priv fn Voice.cut(mut v: Voice) {
         .Dts { d } => { d.cut(); v = .Dts { d } },
         .TrueHd { d } => { d.cut(); v = .TrueHd { d } },
         .Opus { d } => { d.cut(); v = .Opus { d } },
+        .Alac { d } => v = .Alac { d },
         .Silent => (),
     }
 }

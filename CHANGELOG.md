@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## Not released yet
 
-- On Linux the graphics chip can draw the window too, films included, as on macOS and Windows. It needs a driver with Vulkan 1.1, `libvulkan.so.1` and `libxcb.so.1`. Without those, or if the only driver draws with the processor, everything goes on as before. So far it was only tried with such a driver, for tests, and not with a real chip.
+Apple Lossless, AAC+, playlists, radio and HLS, and the graphics chip on Linux.
+
+- Plays ALAC (Apple Lossless) in M4A, MP4, QuickTime and Matroska files, with 16 to 32 bits and up to 8 channels.
+- Plays HE-AAC (AAC+) with its high tones, in files, on the radio and in HLS, and version 2 of it in stereo. It sounded dull before.
+- Opens playlists: M3U, PLS, and the XML that Apple's Music exports. `p` in the window saves the list as one, as does Save Playlist in the File menu on macOS.
+- Plays radio stations on the web, MP3, MP2, AAC, AAC+, or Vorbis, Opus and FLAC in Ogg, and shows what they say is on. Very old SHOUTcast servers work too.
+- Goes back in a station to what was just on, for as long as that's kept in memory, and forward again.
+- Plays the sound of HLS streams, on the air or finished, and jumps anywhere in finished ones.
+- Adds the songs of a playlist on the web to the list.
+- On Linux the graphics chip can draw the window too, films included, as on macOS and Windows. It needs a driver with Vulkan 1.1, `libvulkan.so.1` and `libxcb.so.1`. Without those, or if the only driver draws with the processor, everything goes on as before. So far it was tried with one real chip, from NVIDIA.
 
 ## 0.3.1 - 2026-12-28
 

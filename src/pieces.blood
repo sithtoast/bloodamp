@@ -1,0 +1,230 @@
+/// HLS: a stream that comes in pieces, by RFC 8216. One text says which qualities there are, and for each of them another
+/// says where the pieces are. While something is on the air, that second one changes all the time.
+namespace bloodamp.pieces
+
+/// How a piece is locked: where the key is, and what else it takes, if the text says.
+@derive(Eq)
+pub struct Lock { pub url: str, pub start: Option<[u8; 16]> = .None }
+
+pub struct Piece {
+    /// Counts all pieces since the stream began.
+    pub number: u64,
+    pub url: str,
+    pub lock: Option<Lock> = .None,
+    /// Where in the file it is, and how long, if it isn't all of it.
+    pub part: Option<(u64, u64)> = .None,
+    /// How many billionths of a second it lasts.
+    pub lasts: u64 = 0,
+    /// What has to come before it, if it's MP4: the description of what's in it.
+    pub head: Option<Head> = .None,
+}
+
+@derive(Eq)
+pub struct Head { pub url: str, pub part: Option<(u64, u64)> = .None, pub lock: Option<Lock> = .None }
+
+/// Where the pieces are.
+pub struct Sheet {
+    pub pieces: Vec<Piece> = [],
+    /// How many seconds the longest piece lasts.
+    pub longest: u64 = 0,
+    /// There won't be any more.
+    pub done: bool = false,
+    /// Why they can't be played, or "".
+    pub why: str = "",
+}
+
+/// Whether this text only says which qualities there are.
+pub fn is_choice(text: str) -> bool { text.contains("#EXT-X-STREAM-INF") }
+
+/// What a line says of `name`, as in NAME=value,OTHER="in quotes, perhaps".
+pub fn told(line: str, name: str) -> str {
+    let at: u64 = (line.find(":") ?? line.len()) + 1
+    while at < line.len() {
+        let end: u64 = at
+        let quoted: bool = false
+        while end < line.len() && (quoted || line.byte(end) != ',') { if line.byte(end) == '"' { quoted = !quoted }; end += 1 }
+        let one: str = line[at..end].trim().clone()
+        let is: u64 = one.find("=") ?? one.len()
+        if is < one.len() && one[..is].trim() == name {
+            let value: str = one[is + 1..].trim().clone()
+            return if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") { value[1..value.len() - 1].clone() } else { value }
+        }
+        at = end + 1
+    }
+    ""
+}
+
+priv fn number(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text.trim())?) } catch { _ => .None } }
+
+/// The address of what's best to listen to: sound without pictures if there is some, and else the smallest pictures that have it.
+pub fn choose(text: str) -> Option<str> {
+    let best: Option<(u64, str)> = .None
+    let info: str = ""
+    for l in text.lines() {
+        let line: str = l.trim()
+        if line.starts_with("#EXT-X-STREAM-INF:") { info = line; continue }
+        if line.is_empty() || line.starts_with("#") || info.is_empty() { continue }
+        let codecs: str = told(info, "CODECS")
+        let speed: u64 = std.num.min(number(told(info, "BANDWIDTH")) ?? 0, 0xffff_ffff)
+        let seen: bool = !told(info, "RESOLUTION").is_empty() || codecs.contains("avc") || codecs.contains("hvc") || codecs.contains("hev")
+        let url: str = line
+        if seen && !told(info, "AUDIO").is_empty() { if sound_of(text, told(info, "AUDIO")) is .Some(u) { url = u } }
+        let worth: u64 = (if seen { 0xffff_ffff - speed } else { (2 << 32) + speed }) + 1
+        if !(best is .Some(b) && b.0 >= worth) { best = .Some((worth, url)) }
+        info = ""
+    }
+    if best is .Some(b) { .Some(b.1.clone()) } else { .None }
+}
+
+/// Where the sound of `group` is, if it's apart from the pictures. The one that's meant for all comes first.
+priv fn sound_of(text: str, group: str) -> Option<str> {
+    let found: Option<str> = .None
+    for l in text.lines() {
+        let line: str = l.trim()
+        if !line.starts_with("#EXT-X-MEDIA:") || told(line, "TYPE") != "AUDIO" || told(line, "GROUP-ID") != group { continue }
+        let url: str = told(line, "URI")
+        if !url.is_empty() && (found.is_none() || told(line, "DEFAULT") == "YES") { found = .Some(url) }
+    }
+    found
+}
+
+pub fn read(text: str) -> Sheet {
+    let s: Sheet = Sheet {}
+    let next: u64 = 0
+    let lock: Option<Lock> = .None
+    let part: Option<(u64, u64)> = .None
+    let after: u64 = 0
+    let head: Option<Head> = .None
+    let lasts: u64 = 0
+    for l in text.lines() {
+        let line: str = l.trim()
+        if line.starts_with("#EXT-X-TARGETDURATION:") { s.longest = std.num.min(number(line[22..]) ?? 0, 600) }
+        else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { next = std.num.min(number(line[22..]) ?? 0, 1 << 60) }
+        else if line.starts_with("#EXT-X-ENDLIST") { s.done = true }
+        else if line.starts_with("#EXT-X-MAP:") {
+            let where: str = told(line, "BYTERANGE")
+            head = .Some(Head { url: told(line, "URI"), part: if where.is_empty() { .None } else { range(where, 0) }, lock: lock.clone() })
+        }
+        else if line.starts_with("#EXTINF:") {
+            let long: f64 = std.num.parse_f64(line[8..line.find(",") ?? line.len()].trim()) ?? 0.0
+            lasts = if long > 0.0 && long < 100_000.0 { (long * 1.0e9).to_u64() } else { 0 }
+        }
+        else if line.starts_with("#EXT-X-KEY:") {
+            let how: str = told(line, "METHOD")
+            if how == "NONE" { lock = .None }
+            else if how == "AES-128" && (told(line, "KEYFORMAT").is_empty() || told(line, "KEYFORMAT") == "identity") { lock = .Some(Lock { url: told(line, "URI"), start: start_of(told(line, "IV")) }) }
+            else { s.why = "it's locked" }
+        }
+        else if line.starts_with("#EXT-X-BYTERANGE:") {
+            if range(line[17..], after) is .Some(w) { part = .Some(w); after = w.0 + w.1 }
+        }
+        else if !line.is_empty() && !line.starts_with("#") {
+            s.pieces.push(Piece { number: next, url: line, lock: lock.clone(), part, lasts, head: head.clone() })
+            next += 1
+            part = .None
+            lasts = 0
+        }
+    }
+    s
+}
+
+/// Where something is in a file and how long it is, from "length@start". Without a start it's at `after`.
+priv fn range(said: str, after: u64) -> Option<(u64, u64)> {
+    let at: u64 = said.find("@") ?? said.len()
+    let n: u64 = number(said[..at]) ?? 0
+    let from: u64 = if at < said.len() { number(said[at + 1..]) ?? 0 } else { after }
+    if n > 0 && n < 1 << 40 && from < 1 << 60 { .Some((from, n)) } else { .None }
+}
+
+/// Sixteen bytes, written as 0x and up to 32 digits.
+priv fn start_of(text: str) -> Option<[u8; 16]> {
+    if text.len() < 3 || text.len() > 34 || !(text.starts_with("0x") || text.starts_with("0X")) { return .None }
+    let digits: str = text[2..].clone()
+    while digits.len() < 32 { digits = "0$digits" }
+    let d: Vec<u8> = []
+    let _ = d.push_hex_decoded(digits) ?? 0
+    if d.len() != 16 { return .None }
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = d[i] }
+    .Some(out)
+}
+
+/// Twice as much, in the field that AES counts in.
+@overflow(wrap)
+priv fn twice(x: u32) -> u32 { ((x << 1) ^ (if x & 128 != 0 { 0x11b } else { 0 })) & 255 }
+
+priv fn times(a: u32, b: u32) -> u32 {
+    let (x, y, out) = (a, b, 0u32)
+    for _ in 0..8u64 { if y & 1 == 1 { out ^= x }; x = twice(x); y >>= 1 }
+    out
+}
+
+/// AES's table: what each byte becomes.
+priv fn boxes() -> [u8; 256] {
+    let t: [u8; 256] = [0; 256]
+    // Goes through all numbers but 0, and at the same time backwards.
+    let (p, q) = (1u32, 1u32)
+    loop {
+        p = p ^ twice(p)
+        q = q ^ (q << 1)
+        q = q ^ (q << 2)
+        q = (q ^ (q << 4)) & 255
+        if q & 128 != 0 { q ^= 9 }
+        let x: u32 = q ^ (q << 1 | q >> 7) ^ (q << 2 | q >> 6) ^ (q << 3 | q >> 5) ^ (q << 4 | q >> 4)
+        t[p.to_u64()] = ((x ^ 0x63) & 255).to_u8()
+        if p == 1 { break }
+    }
+    t[0] = 0x63
+    t
+}
+
+/// Unlocks `d` with AES-128, each block of which was mixed with the one before. Nothing, if the key can't be right.
+pub fn unlock(d: [u8], key: [u8], start: [u8; 16]) -> Option<Vec<u8>> {
+    if key.len() != 16 || d.is_empty() || d.len() % 16 != 0 { return .None }
+    let to: [u8; 256] = boxes()
+    let back: [u8; 256] = [0; 256]
+    for i in 0..256u64 { back[to[i].to_u64()] = i.to_u8() }
+    let by: [[u8; 256]; 4] = [[0; 256]; 4]
+    for (k, m) in [(0u64, 14u32), (1, 11), (2, 13), (3, 9)] { for i in 0..256u64 { by[k][i] = times(i.to_u32(), m).to_u8() } }
+    // Eleven keys out of the one.
+    let keys: [u8; 176] = [0; 176]
+    for i in 0..16u64 { keys[i] = key[i] }
+    let round: u32 = 1
+    for i in 4..44u64 {
+        let t: [u8; 4] = [keys[i * 4 - 4], keys[i * 4 - 3], keys[i * 4 - 2], keys[i * 4 - 1]]
+        if i % 4 == 0 {
+            t = [to[t[1].to_u64()] ^ round.to_u8(), to[t[2].to_u64()], to[t[3].to_u64()], to[t[0].to_u64()]]
+            round = twice(round)
+        }
+        for k in 0..4u64 { keys[i * 4 + k] = keys[i * 4 - 16 + k] ^ t[k] }
+    }
+    let out: Vec<u8> = []
+    out.reserve(d.len())
+    let last: [u8; 16] = start
+    for b in 0..d.len() / 16 {
+        let s: [u8; 16] = [0; 16]
+        for i in 0..16u64 { s[i] = d[b * 16 + i] ^ keys[160 + i] }
+        for r in 0..10u64 {
+            let u: [u8; 16] = [0; 16]
+            for i in 0..16u64 { u[(i + i % 4 * 4) % 16] = s[i] }
+            let k: u64 = (9 - r) * 16
+            for i in 0..16u64 { u[i] = back[u[i].to_u64()] ^ keys[k + i] }
+            if r < 9 {
+                for c in 0..4u64 {
+                    let (w, x, y, z) = (u[c * 4].to_u64(), u[c * 4 + 1].to_u64(), u[c * 4 + 2].to_u64(), u[c * 4 + 3].to_u64())
+                    s[c * 4] = by[0][w] ^ by[1][x] ^ by[2][y] ^ by[3][z]
+                    s[c * 4 + 1] = by[3][w] ^ by[0][x] ^ by[1][y] ^ by[2][z]
+                    s[c * 4 + 2] = by[2][w] ^ by[3][x] ^ by[0][y] ^ by[1][z]
+                    s[c * 4 + 3] = by[1][w] ^ by[2][x] ^ by[3][y] ^ by[0][z]
+                }
+            } else { s = u }
+        }
+        for i in 0..16u64 { out.push(s[i] ^ last[i]); last[i] = d[b * 16 + i] }
+    }
+    // The end is filled up with bytes that say how many they are.
+    let fill: u64 = out[out.len() - 1].to_u64()
+    if fill == 0 || fill > 16 { return .None }
+    for i in 1..=fill { if out[out.len() - i].to_u64() != fill { return .None } }
+    out.truncate(out.len() - fill)
+    .Some(out)
+}

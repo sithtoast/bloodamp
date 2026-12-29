@@ -34,6 +34,8 @@ priv const KEY_V: u32 = 118
 priv const KEY_U: u32 = 117
 /// What this is.
 priv const KEY_I: u32 = 105
+/// Saves the list as a playlist.
+priv const KEY_P: u32 = 112
 
 /// A song in the list.
 pub struct Row {
@@ -50,6 +52,8 @@ pub struct View {
     pub song: u64 = 0,
     pub at_ms: u64 = 0,
     pub long_ms: u64 = 0,
+    /// It's happening now, and `long_ms` is all of it so far.
+    pub live: bool = false,
     pub playing: bool = false,
     pub volume: u32 = 0,
     /// What there is to read on a film's picture.
@@ -127,6 +131,8 @@ pub linear struct Window {
     priv home: str = "",
     /// Files and folders that were picked or dropped, to be played.
     priv wanted: Vec<str> = [],
+    /// Where to save the list, once that was said.
+    priv save_to: str = "",
     /// Files are being dragged over the window.
     priv dragged: bool = false,
     /// Something that went wrong, and until when to say so.
@@ -183,6 +189,9 @@ pub fn Window.has_waiting(w: Window, text: str) -> bool { w.waiting == text }
 
 /// What has been picked or dropped since last time.
 pub fn Window.take_wanted(mut w: Window) -> Vec<str> { std.mem.replace(mut w.wanted, []) }
+
+/// Where the list should be saved, or "". It's only told once.
+pub fn Window.take_save(mut w: Window) -> str { std.mem.replace(mut w.save_to, "") }
 
 /// A film's picture takes up the whole window.
 priv fn Window.is_filled(w: Window) -> bool { w.film.is_some() && w.filled }
@@ -397,6 +406,7 @@ priv fn Window.take_key(mut w: Window, sym: u32, v: View, mut out: Vec<bloodamp.
     if sym == KEY_O { w.browse(v.path) }
     else if sym == KEY_U { let only: bool = !w.browser.on; w.browse(v.path); w.type_address(only) }
     else if sym == KEY_I { w.show_about(true) }
+    else if sym == KEY_P { if w.rows.is_empty() { w.say("There's no list to save yet") } else { w.browse(v.path); w.ask_name() } }
     else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
     else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
     else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
@@ -670,7 +680,7 @@ priv fn Window.draw_time(mut w: Window, v: View, l: Layout) {
     let base: f32 = l.time + 4.0 * u
     let _ = w.text.write_even(mut w.c, bloodamp.screen.clock(at / 1000), l.left, base, 12.0 * u, TEXT)
     if v.long_ms > 0 {
-        let long: str = bloodamp.screen.clock(v.long_ms / 1000)
+        let long: str = if v.live { "-${bloodamp.screen.clock((v.long_ms - std.num.min(at, v.long_ms)) / 1000)}" } else { bloodamp.screen.clock(v.long_ms / 1000) }
         let wide: f32 = w.text.width_even(long, 12.0 * u)
         let _ = w.text.write_even(mut w.c, long, l.right - wide, base, 12.0 * u, DIM)
     }

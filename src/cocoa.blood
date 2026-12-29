@@ -285,6 +285,8 @@ priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     }
     key_entry(file, "Open…", 'o', "o")
     key_entry(file, "Open Web Address…", 'u', "u")
+    divide(file)
+    key_entry(file, "Save Playlist…", 'p', "s")
     let _ = entry(edit, "Paste", c"paste:", "v")
     // All with Command, since keys on their own can be part of an address. The arrows are characters of Apple's.
     key_entry(play, "Play", ' ', "p")

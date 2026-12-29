@@ -10,7 +10,8 @@ KEYS
 Only in the window:
   o                browse for files
   u                type a web address, or the path of a folder to go to. Ctrl+V, or Command+V on a Mac, plays a web address
-                   that was copied.
+                   that was copied. That can be a radio station's too.
+  p                save the list as a playlist
   i                which version this is
   f, double click  full screen for a film, and back. Esc leaves it too.
   s                the next subtitles, or none

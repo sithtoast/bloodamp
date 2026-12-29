@@ -31,6 +31,8 @@ pub struct Done {
     /// The song, or else why it can't be played.
     pub song: Option<bloodamp.song.Song> = .None,
     pub why: str = "",
+    /// What's in it, if it's a list.
+    pub songs: Vec<bloodamp.lists.Entry> = [],
     /// Why what was picked can't be had, if it can't.
     pub refused: Option<str> = .None,
 }
@@ -59,9 +61,10 @@ priv fn run(move j: Job) -> Done needs { bloodamp.mac.Api, bloodamp.far.Web, std
             if p.0 { try { s.choose_voice(p.1)? } catch { korotkoff.pcm.Error { why } => out.refused = .Some(why) } }
             else { s.choose_words(if p.1 == bloodamp.tracks.OFF { .None } else { .Some(p.1) }) }
         }
-        if ms > 0 || s.pos() > 0 { s.seek(ms * s.info.format.rate.to_u64() / 1000) }
+        // What's happening now can only be heard from now on.
+        if (ms > 0 || s.pos() > 0) && !s.is_live() { s.seek(ms * s.info.format.rate.to_u64() / 1000) }
         out.song = .Some(s)
-    } catch { korotkoff.pcm.Error { why } => out.why = bloodamp.far.reason(path, why) }
+    } catch { korotkoff.pcm.Error { why } => { out.why = bloodamp.far.reason(path, why); out.songs = bloodamp.far.Web.songs(path) } }
     out
 }
 

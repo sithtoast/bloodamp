@@ -1,0 +1,275 @@
+namespace bloodamp.air
+
+/// Silent MP3 with 128 kbps, stereo: at 44,100 Hz, or 48,000.
+priv fn quiet(n: u64, faster: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        out.push_bytes([0xff, 0xfb, if faster { 0x94 } else { 0x90 }, 0])
+        for _ in 0..(if faster { 380u64 } else { 413 }) { out.push(0) }
+    }
+    out
+}
+
+/// `d` in a transport stream, `each` bytes of it at a time, after its two tables.
+priv fn pack(d: [u8], kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    packet(mut out, 0, true, [0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0, 0, 0, 0, 0])
+    packet(mut out, 256, true, [0, 2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 1, 0xf0, 0, kind, 0xe1, 1, 0xf0, 0, 0, 0, 0, 0])
+    let at: u64 = 0
+    while at < d.len() {
+        let first: bool = at % 1500 == 0
+        let part: Vec<u8> = if first { [0, 0, 1, 0xc0, 0, 0, 0x80, 0, 0] } else { [] }
+        let n: u64 = std.num.min(std.num.min(150, 1500 - at % 1500), d.len() - at)
+        part.push_bytes(d[at..at + n])
+        packet(mut out, 257, first, part)
+        at += n
+    }
+    out
+}
+
+priv fn packet(mut out: Vec<u8>, id: u64, first: bool, d: [u8]) {
+    out.push_bytes([0x47, (if first { 64u8 } else { 0 }) | (id >> 8).to_u8(), (id & 255).to_u8()])
+    let room: u64 = 184 - d.len()
+    if room == 0 || id != 257 { out.push(0x10) } else { out.push(0x30); out.push((room - 1).to_u8()); for i in 1..room { out.push(if i == 1 { 0 } else { 0xff }) } }
+    out.push_bytes(d)
+    if id != 257 { for _ in 0..room { out.push(0xff) } }
+}
+
+/// All of the sound in `d`: how many frames, and how often it changed to another kind.
+priv fn heard(d: [u8]) -> (u64, u64) needs { std.sys.Fs } fails { korotkoff.pcm.Error, std.sys.IoError } {
+    std.sys.Fs.write("/a", d.to_vec())?
+    let a: Decoder = open("/a", 0)?
+    let out: Vec<f32> = []
+    let (n, turns) = (0u64, 0u64)
+    loop { let k: u64 = a.next(mut out); n += k; if k == 0 { if a.turn() { turns += 1 } else { break } } }
+    assert out.len() == n * 2
+    (n, turns)
+}
+
+test "sound is found in a stream, wherever it starts" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = quiet(40, false)
+        assert heard(d)? == (40 * 1152, 0)
+        // In the middle of a frame, and with a tag before one.
+        assert heard(d[100..])? == (39 * 1152, 0)
+        let tagged: Vec<u8> = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 3, 0xff, 0xfb, 0x90]
+        tagged.push_bytes(d)
+        assert heard(tagged)? == (40 * 1152, 0)
+    }
+}
+
+test "sound is taken out of a transport stream" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        assert heard(pack(quiet(40, false), 3))? == (40 * 1152, 0)
+        let why: str = try { let _ = heard(pack(quiet(40, false), 0x81))?; "" } catch { korotkoff.pcm.Error { why } => why, _ => "?" }
+        assert why.contains("AC-3")
+    }
+}
+
+test "a stream goes on when its sound changes" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = quiet(20, false)
+        d.push_bytes(quiet(30, true))
+        std.sys.Fs.write("/a", d)?
+        let a: Decoder = open("/a", 0)?
+        let out: Vec<f32> = []
+        while a.next(mut out) > 0 {}
+        assert a.info.format.rate == 44100 && a.pos == 20 * 1152 && a.turn() && a.info.format.rate == 48000 && a.pos == 20 * 1152 * 480 / 441
+        assert heard(d)? == (50 * 1152, 1)
+    }
+}
+
+test "what isn't sound is refused" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        for d in [b"OggS and so on, for a while".to_vec(), b"fLaC, and then nothing that makes sense".to_vec(), b"nothing at all".to_vec(), std.Vec.filled(5000, 0xffu8), std.Vec.filled(5000, 0x47u8)] {
+            let refused: bool = try { let _ = heard(d)?; false } catch { korotkoff.pcm.Error { .. } => true, _ => false }
+            assert refused
+        }
+    }
+}
+
+priv fn boxed(name: str, d: [u8]) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_u32_be((d.len() + 8).to_u32())
+    out.push_str(name)
+    out.push_bytes(d)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn joined(parts: [Vec<u8>]) -> Vec<u8> { let out: Vec<u8> = []; for p in parts { out.push_bytes(p) }; out }
+
+/// The description of a stream of MP3 in pieces of MP4, and a piece with `n` frames of it.
+priv fn describe(rate: u8) -> Vec<u8> {
+    let entry: Vec<u8> = std.Vec.filled(28, 0u8)
+    entry[17] = 2
+    entry[19] = 16
+    entry[24] = 0xbb
+    entry[25] = rate
+    let sizes: Vec<u8> = joined([boxed("stsd", joined([[0, 0, 0, 0, 0, 0, 0, 1], boxed(".mp3", entry)]))])
+    let media: Vec<u8> = joined([
+        boxed("mdhd", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xbb, 0x80, 0, 0, 0, 0, 0x55, 0xc4, 0, 0]),
+        boxed("hdlr", joined([[0, 0, 0, 0, 0, 0, 0, 0], b"soun".to_vec(), std.Vec.filled(13, 0u8)])),
+        boxed("minf", boxed("stbl", sizes)),
+    ])
+    let head: Vec<u8> = std.Vec.filled(84, 0u8)
+    head[15] = 7
+    joined([boxed("ftyp", b"iso5\0\0\0\0iso5".to_vec()), boxed("moov", boxed("trak", joined([boxed("tkhd", head), boxed("mdia", media)])))])
+}
+
+priv fn piece(n: u8, sound: [u8]) -> Vec<u8> {
+    let each: u64 = sound.len() / n.to_u64()
+    let sizes: std.bytes.Bytes = std.bytes.Bytes.new()
+    sizes.push_bytes([0, 0, 2, 1, 0, 0, 0, n])
+    // The sound starts after this box and the next one's head.
+    sizes.push_u32_be(8 + 8 + 16 + 8 + 12 + n.to_u32() * 4 + 8)
+    for _ in 0..n { sizes.push_u32_be(each.to_u32()) }
+    let run: Vec<u8> = joined([boxed("tfhd", [0, 2, 0, 0, 0, 0, 0, 7]), boxed("trun", std.bytes.Bytes.into_vec(move sizes))])
+    joined([boxed("styp", b"msdh".to_vec()), boxed("moof", boxed("traf", run)), boxed("mdat", sound)])
+}
+
+test "sound is taken out of pieces of MP4" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = joined([describe(0x80), piece(9, quiet(9, true)), piece(5, quiet(5, true))])
+        assert heard(d)? == (14 * 1152, 0)
+        // Each piece can come with the same description again.
+        assert heard(joined([d.clone(), describe(0x80), piece(3, quiet(3, true))]))? == (17 * 1152, 0)
+        // Anything can be broken.
+        for i in 0..d.len() / 7 { let x: Vec<u8> = d.clone(); x[i * 7] ^= 0xa5; let _ = heard(x) ?? (0, 0) }
+        for i in 0..40u64 { let _ = heard(d[..d.len() * i / 40]) ?? (0, 0) }
+    }
+}
+
+/// A page of Ogg with these packets.
+priv fn page(serial: u32, number: u32, flags: u8, packets: [Vec<u8>]) -> Vec<u8> {
+    let (sizes, all): (Vec<u8>, Vec<u8>) = ([], [])
+    for p in packets { for _ in 0..p.len() / 255 { sizes.push(255) }; sizes.push((p.len() % 255).to_u8()); all.push_bytes(p) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("OggS")
+    out.push_bytes([0, flags, 0, 0, 0, 0, 0, 0, 0, 0])
+    out.push_u32_le(serial)
+    out.push_u32_le(number)
+    out.push_u32_le(0)
+    out.push_bytes([sizes.len().to_u8()])
+    out.push_bytes(sizes)
+    out.push_bytes(all)
+    let d: Vec<u8> = std.bytes.Bytes.into_vec(move out)
+    let sum: u32 = sum(d)
+    for i in 0..4u64 { d[22 + i] = (sum >> (i * 8).to_u32() & 255).to_u8() }
+    d
+}
+
+@overflow(wrap)
+priv fn sum(d: [u8]) -> u32 {
+    let sum: u32 = 0
+    for x in d { sum ^= x.to_u32() << 24; for _ in 0..8u64 { sum = if sum & 0x8000_0000 != 0 { sum << 1 ^ 0x04c1_1db7 } else { sum << 1 } } }
+    sum
+}
+
+/// A song in Opus with `n` packets of silence, each a fiftieth of a second.
+priv fn song(serial: u32, title: str, n: u32) -> Vec<u8> {
+    let said: std.bytes.Bytes = std.bytes.Bytes.new()
+    said.push_str("OpusTags")
+    said.push_u32_le(0)
+    said.push_u32_le(1)
+    said.push_u32_le((title.len() + 6).to_u32())
+    said.push_str("TITLE=$title")
+    let out: Vec<u8> = joined([page(serial, 0, 2, [joined([b"OpusHead".to_vec(), [1, 2, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]])]), page(serial, 1, 0, [std.bytes.Bytes.into_vec(move said)])])
+    for i in 0..n { out.push_bytes(page(serial, i + 2, if i + 1 == n { 4 } else { 0 }, [[0xfc, 0xff, 0xfe]])) }
+    out
+}
+
+test "Ogg stations say what's on between their songs" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let d: Vec<u8> = joined([song(5, "One", 10), song(6, "Two", 20)])
+        assert heard(d)? == (30 * 960, 1)
+        // Listening starts anywhere, and damaged pages are left out.
+        let x: Vec<u8> = joined([song(5, "One", 10), song(6, "Two", 20)])
+        x[x.len() - 1] ^= 1
+        assert heard(x)? == (29 * 960, 1)
+        let why: str = try { let _ = heard(d[200..400])?; "" } catch { korotkoff.pcm.Error { .. } => "no", _ => "?" }
+        assert why == "no"
+        std.sys.Fs.write("/a", d)?
+        let a: Decoder = open("/a", 0)?
+        let out: Vec<f32> = []
+        assert a.on == "One" && a.info.kind == "Opus"
+        while a.next(mut out) > 0 {}
+        assert a.on == "One" && a.turn() && a.on == "Two" && a.pos == 10 * 960
+        for i in 0..d.len() / 11 { let x: Vec<u8> = d.clone(); x[i * 11] ^= 0xa5; let _ = heard(x) ?? (0, 0) }
+    }
+}
+
+/// A stream of which everything from byte `floor` up to `end` is kept, or that can be had from each of its pieces, which are `each` bytes and seconds.
+layer Kept(floor: u64, end: u64, each: (u64, u64)): bloodamp.far.Web needs { bloodamp.far.Web } {
+    fn kept(url: str) -> (u64, u64) { (floor, end) }
+    fn go(url: str, to: u64) -> Option<(u64, u64)> { if each.0 == 0 { .None } else { .Some((to / 1_000_000_000 / each.1 * each.0, to / 1_000_000_000 / each.1 * each.1 * 1_000_000_000)) } }
+    ..
+}
+
+test "what was heard on the air can be heard again" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.far.None } {
+        // Ten seconds of MP3 at 48 kHz come to 160,000 bytes.
+        let d: Vec<u8> = quiet(417, true)
+        std.sys.Fs.write("/a", d)?
+        let a: Decoder = open("/a", 0)?
+        let out: Vec<f32> = []
+        while a.pos < 48000 * 4 { let _ = a.next(mut out) }
+        assert a.ahead(d.len()) / 100_000_000 == 59
+        provide { Kept(0, d.len(), (0, 0)) } {
+            a.seek(48000 * 2)
+            out.clear()
+            assert a.next(mut out) > 0 && a.pos > 48000 * 2 && a.pos <= 48000 * 2 + 1152 && out.len() / 2 == a.pos - 48000 * 2
+            // Not closer than four seconds to the end.
+            a.seek(48000 * 20)
+            let _ = a.next(mut out)
+            assert a.pos > 48000 * 59 / 10 && a.pos < 48000 * 62 / 10
+            a.seek(0)
+            let _ = a.next(mut out)
+            assert a.pos == 1152
+        }
+        // What's gone is gone.
+        provide { Kept(50_000, d.len(), (0, 0)) } {
+            a.seek(0)
+            let _ = a.next(mut out)
+            assert a.pos > 48000 * 3 && a.pos < 48000 * 43 / 10
+        }
+    }
+}
+
+test "going back brings back the song that was on, and what it's called" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.far.None } {
+        let d: Vec<u8> = joined([song(5, "One", 100), song(6, "Two", 100)])
+        std.sys.Fs.write("/a", d)?
+        let a: Decoder = open("/a", 0)?
+        let out: Vec<f32> = []
+        loop { if a.next(mut out) == 0 && !a.turn() { break } }
+        assert a.on == "Two" && a.pos == 200 * 960
+        provide { Kept(0, d.len(), (0, 0)) } {
+            a.seek(48000)
+            assert a.next(mut out) == 0 && a.turn() && a.on == "One"
+            out.clear()
+            assert a.next(mut out) > 0 && a.pos > 48000 && a.pos <= 48960
+            loop { if a.next(mut out) == 0 && !a.turn() { break } }
+            assert a.on == "Two" && a.pos == 200 * 960
+            a.seek(48000 * 3)
+            assert a.next(mut out) == 960 && a.on == "Two" && a.pos > 48000 * 3 && a.pos <= 48000 * 3 + 960
+        }
+    }
+}
+
+test "a stream with an end can be gone through at will" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.far.None } {
+        // A thousand frames in pieces of 125, which last three seconds.
+        let d: Vec<u8> = quiet(1000, true)
+        std.sys.Fs.write("/a", d)?
+        let a: Decoder = open("/a", 24_000_000_000)?
+        assert a.info.frames == 24 * 48000
+        provide { Kept(0, 0, (125 * 384, 3)) } {
+            for to in [48000 * 10u64, 5, 48000 * 3, 48000 * 24 - 100] {
+                a.seek(to)
+                let out: Vec<f32> = []
+                while a.next(mut out) > 0 {}
+                assert out.len() / 2 == 48000 * 24 - to && a.pos == 48000 * 24
+            }
+        }
+    }
+}

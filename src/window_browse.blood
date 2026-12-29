@@ -22,6 +22,9 @@ pub struct Browser {
     pub marked: bool = false,
     pub only: bool = false,
     pub caret: u64 = 0,
+    /// It's open to save the list: what's typed is a name for that. `sure` is the file that it was said is there already.
+    pub saving: bool = false,
+    pub sure: str = "",
 }
 
 /// Where things are, in dots.
@@ -48,6 +51,7 @@ pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloo
         if !dir.is_empty() && w.look_in(dir, "") { break }
     }
     w.browser.on = true
+    w.stop_saving()
     w.show_menu(false)
     w.over = .Nothing
     w.held = .Nothing
@@ -58,10 +62,44 @@ pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloo
 pub fn Window.stop_browsing(mut w: Window) {
     w.browser.on = false
     w.browser.typing = false
+    w.stop_saving()
     w.over = .Nothing
     w.held = .Nothing
     w.bare = false
     w.changed = true
+}
+
+/// Asks for a folder and a name to save the list in.
+pub fn Window.ask_name(mut w: Window) {
+    if !w.browser.on { return }
+    w.browser.saving = true
+    w.browser.address = "Playlist"
+    w.type_address(true)
+}
+
+/// What was typed for a name is no address.
+priv fn Window.stop_saving(mut w: Window) {
+    if w.browser.saving { w.browser.address = ""; w.browser.caret = 0; w.browser.marked = false }
+    w.browser.saving = false
+    w.browser.sure = ""
+}
+
+/// Has the list saved under the name that's typed, in the folder in view.
+priv fn Window.save_here(mut w: Window) needs { std.sys.Fs } {
+    let name: str = w.browser.address.trim().clone()
+    if name.is_empty() { w.say("It needs a name"); w.type_address(true); return }
+    if name.contains("/") || name.contains("\\") || name.starts_with(".") { w.say("A name can't start with a dot, or have a slash in it"); w.type_address(true); return }
+    if w.browser.dir == bloodamp.browse.ROOT && std.os.target() is .Windows { w.say("Pick a folder for it first"); return }
+    if !bloodamp.has_ending(name, [".m3u8", ".m3u"]) { name = "$name.m3u8" }
+    let to: str = std.path.join_in(std.path.host_flavor(), w.browser.dir, name)
+    if bloodamp.browse.is_dir(to) { w.say("There's a folder called $name here"); return }
+    if w.browser.sure != to && bloodamp.browse.is_there(to) {
+        w.browser.sure = to
+        w.say("There's a $name here already. Save again to replace it")
+        return
+    }
+    w.save_to = to
+    w.stop_browsing()
 }
 
 /// Has the keys go into the address at the top of the browser. `only` if that's all the browser is open for.
@@ -124,6 +162,7 @@ priv fn Window.address_key(mut w: Window, sym: u32) -> bool needs { bloodamp.win
     else if sym == bloodamp.x11.END { w.browser.caret = b.len() }
     else if sym == bloodamp.x11.ESCAPE { if w.browser.only { w.stop_browsing() } else { w.browser.typing = false } }
     else if sym == bloodamp.x11.ENTER || sym == bloodamp.x11.PAD_ENTER {
+        if w.browser.saving { w.save_here(); return true }
         if b.trim().is_empty() { return true }
         w.open_typed(b)
         return true
@@ -151,7 +190,8 @@ priv fn Window.open_typed(mut w: Window, text: str) needs { bloodamp.win.Api, bl
 }
 
 /// Where the address is typed: from the left to the right.
-priv fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.text.width("Open", 18.0 * s.u) + 14.0 * s.u, s.right - 38.0 * s.u) }
+priv fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.text.width(w.shelf_title(), 18.0 * s.u) + 14.0 * s.u, s.right - 38.0 * s.u) }
+priv fn Window.shelf_title(w: Window) -> str { if w.browser.saving { "Save" } else { "Open" } }
 
 priv fn Window.draw_address(mut w: Window, s: Shelf) {
     let u: f32 = s.u
@@ -162,7 +202,7 @@ priv fn Window.draw_address(mut w: Window, s: Shelf) {
     let from: f32 = l + 10.0 * u
     let room: f32 = r - 10.0 * u - from
     if text.is_empty() {
-        let hint: str = w.text.fit("A web address, or a folder", 13.0 * u, room)
+        let hint: str = w.text.fit(if w.browser.saving { "A name for the playlist" } else { "A web address, or a folder" }, 13.0 * u, room)
         let _ = w.text.write(mut w.c, hint, from, 32.5 * u, 13.0 * u, if on { FAINT } else { DIM })
     }
     // What's around the caret, if there's no room for all of it.
@@ -191,7 +231,7 @@ priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { blood
     w.browser.scroll = 0.0
     w.browser.at = .None
     for i in 0..w.browser.items.len() {
-        if !w.browser.items[i].folder { w.browser.files += 1 }
+        if !w.browser.items[i].folder && !w.browser.items[i].list { w.browser.files += 1 }
         if !name.is_empty() && w.browser.items[i].name == name { w.pick(i) }
     }
     true
@@ -247,7 +287,7 @@ priv fn Window.chips(w: Window, s: Shelf) -> Vec<(f32, f32)> {
 
 /// Where the button that plays the whole folder starts.
 priv fn Window.all_from(w: Window, s: Shelf) -> f32 { s.right - w.text.width(w.all_text(), 12.0 * s.u) - 24.0 * s.u }
-priv fn Window.all_text(w: Window) -> str { if w.browser.files == 1 { "Play it" } else { "Play all ${w.browser.files}" } }
+priv fn Window.all_text(w: Window) -> str { if w.browser.saving { "Save here" } else if w.browser.files == 1 { "Play it" } else { "Play all ${w.browser.files}" } }
 
 pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
     let s: Shelf = w.shelf()
@@ -263,7 +303,7 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
         return .Nothing
     }
     if (y - s.path).abs() <= 14.0 * u { return if x >= s.left - 4.0 * u && x < s.right { .Up } else { .Nothing } }
-    if y >= s.end { return if w.browser.files > 0 && x >= w.all_from(s) && x < s.right && (y - s.end - 24.0 * u).abs() <= 15.0 * u { .All } else { .Nothing } }
+    if y >= s.end { return if (w.browser.files > 0 || w.browser.saving) && x >= w.all_from(s) && x < s.right && (y - s.end - 24.0 * u).abs() <= 15.0 * u { .All } else { .Nothing } }
     if y < s.list { return .Nothing }
     if x >= s.right && x < s.right + 14.0 * u && w.shelf_handle(s).is_some() { return .Rail }
     let n: u64 = std.f32.max((y - s.list + w.browser.scroll) / s.row, 0.0).to_u64()
@@ -274,21 +314,24 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
 priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if n >= w.browser.items.len() { return }
     let it: bloodamp.browse.Item = w.browser.items[n].clone()
-    if it.folder { w.go_to(it.path, "") } else { w.wanted = [it.path]; w.stop_browsing() }
+    if it.folder { w.go_to(it.path, "") }
+    // The name of a list that's there can be used again, or for one that's much like it.
+    else if w.browser.saving { if it.list { w.browser.address = it.name.clone(); w.type_address(true); w.browser.marked = false } }
+    else { w.wanted = [it.path]; w.stop_browsing() }
 }
 
 pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
     let spot: Spot = w.shelf_spot(x, y)
-    if spot == .Address { if !w.browser.typing { w.type_address(false) } else { w.browser.marked = false } } else { w.browser.typing = false }
+    if spot == .Address { if !w.browser.typing { w.type_address(false) } else { w.browser.marked = false } } else { w.browser.typing = w.browser.saving }
     match spot {
         .Shut => w.stop_browsing(),
         .Place { n } => { let to: str = w.browser.places[n].path.clone(); w.go_to(to, "") },
         .Up => w.go_up(),
         .Item { n } => w.take_item(n),
-        .All => {
+        .All => if w.browser.saving { w.save_here() } else {
             let all: Vec<str> = []
-            for it in w.browser.items { if !it.folder { all.push(it.path.clone()) } }
+            for it in w.browser.items { if !it.folder && !it.list { all.push(it.path.clone()) } }
             w.wanted = all
             w.stop_browsing()
         },
@@ -393,6 +436,7 @@ pub fn Window.draw_browser(mut w: Window) {
         let folder: bool = w.browser.items[i].folder
         let color: u32 = if on { TEXT } else { DIM }
         if folder { w.draw_folder(x, mid, u, if on { BRIGHT } else { BLOOD }) }
+        else if w.browser.items[i].list { for k in 0..3u64 { w.c.round(x - 7.0 * u, mid + (k.to_f32() * 5.0 - 6.0) * u, (if k == 2 { 9.0 } else { 14.0 }) * u, 2.0 * u, 1.0 * u, color) } }
         else if w.browser.items[i].film {
             w.c.round(x - 8.0 * u, mid - 6.0 * u, 16.0 * u, 12.0 * u, 2.0 * u, color)
             w.c.polygon([(x - 2.5 * u, mid - 3.5 * u), (x + 3.5 * u, mid), (x - 2.5 * u, mid + 3.5 * u)], GROUND)
@@ -417,7 +461,7 @@ pub fn Window.draw_browser(mut w: Window) {
         w.c.round(s.right + 4.0 * u, h.0 + 2.0 * u, 5.0 * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
     }
 
-    let _ = w.text.write(mut w.c, "Open", s.left, 34.0 * u, 18.0 * u, TEXT)
+    let _ = w.text.write(mut w.c, w.shelf_title(), s.left, 34.0 * u, 18.0 * u, TEXT)
     w.draw_address(s)
     let x: f32 = s.right - 12.0 * u
     let y: f32 = 28.0 * u
@@ -452,11 +496,13 @@ pub fn Window.draw_browser(mut w: Window) {
     let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from)
     let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { DIM })
 
-    let folders: u64 = w.browser.items.len() - w.browser.files
+    let folders: u64 = 0
+    let lists: u64 = 0
+    for it in w.browser.items { if it.folder { folders += 1 } else if it.list { lists += 1 } }
     let base: f32 = s.end + 28.0 * u
-    let count: str = "${many(folders, "folder")}, ${many(w.browser.files, "file")}"
+    let count: str = "${many(folders, "folder")}, ${many(w.browser.files, "file")}${if lists > 0 { ", ${many(lists, "playlist")}" } else { "" }}"
     let _ = w.text.write(mut w.c, count, s.left, base, 12.0 * u, DIM)
-    if w.browser.files > 0 {
+    if w.browser.files > 0 || w.browser.saving {
         let x: f32 = w.all_from(s)
         w.c.round(x, s.end + 10.0 * u, s.right - x, 28.0 * u, 14.0 * u, if w.over == .All { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD })
         let _ = w.text.write(mut w.c, w.all_text(), x + 12.0 * u, base, 12.0 * u, 0xffffff)

@@ -7,8 +7,8 @@ pub const FILMS: [str; 5] = [".webm", ".mkv", ".mp4", ".m4v", ".mov"]
 /// Folders inside folders are followed this far down.
 priv const DEEPEST: u64 = 16
 
-/// A folder, or a file that has the name of a song or a film.
-pub struct Item { pub name: str, pub path: str, pub folder: bool = false, pub film: bool = false }
+/// A folder, or a file that has the name of a song, a film or a list of those.
+pub struct Item { pub name: str, pub path: str, pub folder: bool = false, pub film: bool = false, pub list: bool = false }
 
 /// A folder worth going to straight away.
 pub struct Place { pub name: str, pub path: str }
@@ -19,6 +19,9 @@ priv fn at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
 }
 
 pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { if at(path) is .Some(s) { s.kind is .Dir } else { false } }
+
+/// Whether there's anything at `path`.
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { at(path).is_some() }
 
 /// What everything on this machine is in. Windows has no such folder, but its drives are listed as if it had.
 pub const ROOT: str = "/"
@@ -51,6 +54,7 @@ pub fn list(dir: str) -> Vec<Item> needs { std.sys.Fs, bloodamp.win.Api } fails 
         // Windows has many links for old programs, like "My Music" in Documents, and most of them can't be opened.
         if e.kind is .Dir || (e.kind is .Symlink && !(std.os.target() is .Windows) && is_dir(path)) { folders.push(Item { name: e.name.clone(), path, folder: true }) }
         else if film || bloodamp.has_ending(e.name, MUSIC) { files.push(Item { name: e.name.clone(), path, film }) }
+        else if bloodamp.has_ending(e.name, bloodamp.lists.LISTS) { files.push(Item { name: e.name.clone(), path, list: true }) }
     }
     folders.sort_by { a, b => order(a.name, b.name) }
     files.sort_by { a, b => order(a.name, b.name) }
@@ -170,11 +174,16 @@ pub fn from_uris(text: str) -> Vec<str> {
     out
 }
 
-/// `above` are the folders that this one is in. One of them again means that a link leads back up.
+/// `above` are the folders and lists that this one is in. One of them again means that a link leads back up, or that a list has
+/// itself in it.
 priv struct Step { path: str, depth: u64, folder: bool, above: Vec<std.sys.FileId> = [] }
 
-/// Finds what there is to play in some files and folders, and the folders inside those, a folder at a time.
-pub struct Search { priv left: Vec<Step> = [] }
+/// Finds what there is to play in some files, lists and folders, and the folders inside those, one of them at a time.
+pub struct Search {
+    priv left: Vec<Step> = [],
+    /// What lists call the web addresses in them, which mostly say little by themselves.
+    pub titles: Map<str, str> = Map.new<str, str>(),
+}
 
 pub fn search(paths: [str]) -> Search needs { std.sys.Fs } {
     let s: Search = Search {}
@@ -189,16 +198,30 @@ pub fn search(paths: [str]) -> Search needs { std.sys.Fs } {
 pub fn Search.step(mut s: Search, mut out: Vec<str>) -> bool needs { bloodamp.win.Api, std.sys.Fs } {
     if s.left.is_empty() { return false }
     let now: Step = s.left.pop() ?? Step { path: "", depth: 0, folder: false }
-    if !now.folder { out.push(now.path); return true }
+    let listed: bool = !now.folder && bloodamp.lists.is_list(now.path)
+    if !now.folder && !listed { out.push(now.path); return true }
     if now.depth > DEEPEST { return true }
     let above: Vec<std.sys.FileId> = now.above.clone()
     if at(now.path) is .Some(s) && s.file_id() is .Some(id) {
         for a in above { if a == id { return true } }
         above.push(id)
     }
+    if listed {
+        // What isn't a list after all may be a song, and else it's said what's wrong with it.
+        let .Some(l) = bloodamp.lists.read(now.path) else { out.push(now.path); return true }
+        for i in 0..l.len() {
+            let e: bloodamp.lists.Entry = l[l.len() - 1 - i].clone()
+            let far: bool = bloodamp.far.is_far(e.path)
+            if far && !e.title.is_empty() { s.titles.insert(e.path.clone(), e.title.clone()) }
+            s.left.push(Step { path: e.path.clone(), depth: now.depth + 1, folder: !far && is_dir(e.path), above: above.clone() })
+        }
+        return true
+    }
     let items: Vec<Item> = list(now.path) ?? []
     for i in 0..items.len() {
         let it: Item = items[items.len() - 1 - i].clone()
+        // The songs in a list are mostly in the folder too.
+        if it.list { continue }
         s.left.push(Step { path: it.path, depth: now.depth + 1, folder: it.folder, above: if it.folder { above.clone() } else { [] } })
     }
     true
