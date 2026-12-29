@@ -21,9 +21,9 @@ priv fn grain(n: u64, mut seed: u64) -> Vec<u8> {
     out
 }
 
-priv fn grainy(w: u64, h: u64, mut seed: u64) -> bloodamp.vp8.Picture {
+priv fn grainy(w: u64, h: u64, mut seed: u64) -> angiogram.h264.Picture {
     let half: u64 = ((w + 1) / 2) * ((h + 1) / 2)
-    bloodamp.vp8.Picture { w, h, y: grain(w * h, mut seed), u: grain(half, mut seed), v: grain(half, mut seed) }
+    angiogram.h264.Picture { w, h, y: grain(w * h, mut seed), u: grain(half, mut seed), v: grain(half, mut seed) }
 }
 
 test "the graphics chip gives a film the same dots as the processor" {
@@ -43,7 +43,7 @@ test "the graphics chip gives a film the same dots as the processor" {
                 (101, 67, 50, 33, 0, 0, 101, 67), (203, 131, 41, 29, 0, 0, 203, 131), (403, 259, 37, 23, 0, 0, 403, 259), (643, 515, 31, 27, 0, 0, 643, 515),
                 (1200, 900, 3, 2, 0, 0, 1200, 900), (160, 120, 211, 97, 8, 6, 144, 90), (321, 243, 60, 44, 11, 7, 290, 220), (1, 1, 9, 5, 0, 0, 1, 1), (2, 3, 1, 1, 0, 0, 2, 3),
             ] {
-                let p: bloodamp.vp8.Picture = grainy(w, h, mut seed)
+                let p: angiogram.h264.Picture = grainy(w, h, mut seed)
                 for (recipe, full) in [(601u32, false), (601, true), (709, false), (709, true)] {
                     let f: bloodamp.film.Shape = bloodamp.film.Shape { x, y, w: some_w, h: some_h, wide: some_w.to_f32(), high: some_h.to_f32(), recipe, full }
                     let to: bloodamp.paint.Box = bloodamp.paint.Box { x: 5, y: 3, w: to_w, h: to_h }
@@ -81,7 +81,7 @@ test "what's drawn over a film looks the same on the graphics chip" {
             defer chip.close()
             let hand: bloodamp.paint.Painter = bloodamp.paint.painter()
             let seed: u64 = 3
-            let p: bloodamp.vp8.Picture = grainy(80, 60, mut seed)
+            let p: angiogram.h264.Picture = grainy(80, 60, mut seed)
             let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 80, h: 60, wide: 80.0, high: 60.0 }
             let to: bloodamp.paint.Box = bloodamp.paint.Box { w: 120, h: 90 }
             let a: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
@@ -123,7 +123,7 @@ test "the graphics chip only takes what changed, and the next picture" {
             assert chip.look()?.len() == 63
             // One with too little in it isn't drawn.
             let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 4, h: 4 }
-            assert !chip.film(bloodamp.vp8.Picture { w: 4, h: 4, y: [0u8; 16].to_vec() }, [1, 1], f, bloodamp.paint.Box { w: 4, h: 4 })
+            assert !chip.film(angiogram.h264.Picture { w: 4, h: 4, y: [0u8; 16].to_vec() }, [1, 1], f, bloodamp.paint.Box { w: 4, h: 4 })
         }
     }
 }
@@ -143,7 +143,7 @@ test "a window that's larger than the canvas is black there" {
             // The film's box goes past the canvas too, as it does when the canvas has become smaller.
             c.fill(12, 5, 8, 5, bloodamp.canvas.THROUGH)
             s.put(c.px, 20, 0, 0, 20, 10)
-            let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: 2, h: 2, y: [255u8, 255, 255, 255], u: [128u8], v: [128u8] }
+            let p: angiogram.h264.Picture = angiogram.h264.Picture { w: 2, h: 2, y: [255u8, 255, 255, 255], u: [128u8], v: [128u8] }
             assert s.film(p, [1, 1], bloodamp.film.Shape { w: 2, h: 2, wide: 2.0, high: 2.0, full: true }, bloodamp.paint.Box { x: 12, y: 5, w: 30, h: 30 })
             let got: Vec<u32> = s.look_at(50, 40)?
             for i in 0..got.len() { assert got[i] == (if i % 50 < 20 && i / 50 < 10 { 0xffffff } else { 0 }) }
@@ -207,7 +207,7 @@ priv fn go_back(made: u64) needs { std.sys.Net, std.sys.Clock, bloodamp.win.Api,
     for (w, h) in [(700u64, 500u64), (450, 400)] { d.resize(w, h); assert child_fits(made, true) }
     let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
     c.resize(450, 400)
-    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: 2, h: 2, y: [255u8, 255, 255, 255], u: [128u8], v: [128u8] }
+    let p: angiogram.h264.Picture = angiogram.h264.Picture { w: 2, h: 2, y: [255u8, 255, 255, 255], u: [128u8], v: [128u8] }
     let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 2, h: 2, wide: 2.0, high: 2.0 }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { w: 450, h: 400 }
     d.put(c.px, 450, 0, 0, 450, 400)

@@ -149,17 +149,17 @@ test "kinds of AAC are told apart" {
     for x in out { assert x == 0.0 }
 }
 
-priv fn six() -> bloodamp.vp8.Picture { bloodamp.vp8.Picture { w: 3, h: 2, y: [1u8, 2, 3, 4, 5, 6], u: [7u8, 8], v: [9u8, 10] } }
+priv fn six() -> angiogram.h264.Picture { angiogram.h264.Picture { w: 3, h: 2, y: [1u8, 2, 3, 4, 5, 6], u: [7u8, 8], v: [9u8, 10] } }
 
 test "pictures from a phone held upright are turned" {
     let room: Vec<u8> = []
-    let a: bloodamp.vp8.Picture = six()
+    let a: angiogram.h264.Picture = six()
     bloodamp.reel.turn(mut a, 1, mut room)
     assert a.w == 2 && a.h == 3 && a.y == [4u8, 1, 5, 2, 6, 3] && a.u == [7u8, 8]
-    let b: bloodamp.vp8.Picture = six()
+    let b: angiogram.h264.Picture = six()
     bloodamp.reel.turn(mut b, 2, mut room)
     assert b.w == 3 && b.y == [6u8, 5, 4, 3, 2, 1] && b.v == [10u8, 9]
-    let c: bloodamp.vp8.Picture = six()
+    let c: angiogram.h264.Picture = six()
     bloodamp.reel.turn(mut c, 3, mut room)
     assert c.w == 2 && c.y == [3u8, 6, 2, 5, 1, 4]
 }

@@ -50,7 +50,7 @@ files = [f for f in files if not os.path.basename(f).lower().startswith(tuple(x.
 with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     # The decoder and a small program around it, as a project of its own.
     tool = os.path.join(tmp, "frames")
-    wrong = alone.build(tmp, tool, PROGRAM, [], ".Fs, .Env, .Stdio")
+    wrong = alone.build(tmp, tool, PROGRAM, ".Fs, .Env, .Stdio, .Scheduler")
     if wrong: sys.exit(wrong)
     if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 

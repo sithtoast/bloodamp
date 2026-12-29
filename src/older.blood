@@ -170,13 +170,13 @@ pub fn Decoder.end(mut d: Decoder) {
 }
 
 /// The next picture that's done, if there's one, and when it's shown.
-pub fn Decoder.picture(mut d: Decoder, mut p: bloodamp.vp8.Picture) -> Option<u64> { d.weaver.picture(mut p) }
+pub fn Decoder.picture(mut d: Decoder, mut p: angiogram.h264.Picture) -> Option<u64> { d.weaver.picture(mut p) }
 
 /// Angiogram gives these pictures as `Nv12`: all brightness, and then both colours of a dot next to each other.
-priv fn planes(b: std.bytes.Bytes, w: u64, h: u64) -> bloodamp.vp8.Picture {
+priv fn planes(b: std.bytes.Bytes, w: u64, h: u64) -> angiogram.h264.Picture {
     let n: u64 = w * h
     let c: u64 = (w + 1) / 2 * ((h + 1) / 2)
-    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w, h, y: std.Vec.filled(n, 0u8), u: std.Vec.filled(c, 0u8), v: std.Vec.filled(c, 0u8) }
+    let p: angiogram.h264.Picture = angiogram.h264.Picture { w, h, y: std.Vec.filled(n, 0u8), u: std.Vec.filled(c, 0u8), v: std.Vec.filled(c, 0u8) }
     if b.len() < n + c * 2 { return p }
     p.y.clear()
     p.y.push_bytes(b.view_range(0, n))

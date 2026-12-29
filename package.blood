@@ -6,11 +6,11 @@ Package {
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
     deps: [
-        // Decodes H.264, MPEG-4 and VC-1, on every system.
-        Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", rev: "2b6d76c9c5db5ca694e82485704d82c6c960e4d6" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] },
+        // Decodes all pictures, on every system. H.265, VP9 and AV1 use all processor cores, which is what `.Scheduler` is for.
+        Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.5.1" }, allow_ffi: true, caps: [.Scheduler], allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"] },
         // Decode sound. DTS and TrueHD are apart from the rest for their licence.
-        Dep { name: "korotkoff", source: .Git { url: "https://github.com/sithtoast/korotkoff.git", tag: "v0.3.0" } },
-        Dep { name: "korotkoff_lgpl", source: .Git { url: "https://github.com/sithtoast/korotkoff-lgpl.git", tag: "v0.1.1" } },
+        Dep { name: "korotkoff", source: .Git { url: "https://github.com/sithtoast/korotkoff.git", tag: "v0.4.0" } },
+        Dep { name: "korotkoff_lgpl", source: .Git { url: "https://github.com/sithtoast/korotkoff-lgpl.git", tag: "v0.1.2" } },
         // Draws the window with the graphics chip.
         Dep { name: "ferritin", source: .Git { url: "https://github.com/sithtoast/ferritin", tag: "v0.3.4" }, allow_ffi: true, allow_callbacks: ["ferritin_window_closing"] },
         // Fetches what's opened by its address on the web.

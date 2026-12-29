@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     tool = os.path.join(tmp, "sound")
     if os.environ.get("USE_TOOL"): shutil.copy(os.environ["USE_TOOL"], tool)
     else:
-        wrong = alone.build(tmp, tool, PROGRAM, [], ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
+        wrong = alone.build(tmp, tool, PROGRAM, ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
         if wrong: sys.exit(wrong)
         if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 

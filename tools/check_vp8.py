@@ -12,15 +12,15 @@ pub fn main() -> u8 {
         let a: Vec<str> = std.os.args()
         if a.len() != 2 { std.sys.Stdio.eprintln("frames IN.ivf OUT.yuv"); return 2 }
         let d: Vec<u8> = std.sys.Fs.read(a[0]) ?? []
-        let v: bloodamp.vp8.Decoder = bloodamp.vp8.decoder()
-        let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+        let v: angiogram.vp8.Decoder = angiogram.vp8.decoder()
+        let p: angiogram.h264.Picture = angiogram.h264.Picture {}
         let out: Vec<u8> = []
         let at: u64 = 32
         while at + 12 <= d.len() {
             let to: u64 = std.num.min(at + 12 + std.bytes.load_u32_le(d, at).to_u64(), d.len())
             let packet: [u8] = d[at + 12..to]
             let _ = v.decode(packet)
-            if bloodamp.vp8.is_shown(packet) || packet.is_empty() {
+            if angiogram.vp8.is_shown(packet) || packet.is_empty() {
                 v.picture(mut p)
                 out.push_bytes(p.y)
                 out.push_bytes(p.u)
@@ -39,7 +39,7 @@ if not files: sys.exit(__doc__)
 with tempfile.TemporaryDirectory() as tmp:
     # The decoder and a small program around it, as a project of its own.
     tool = os.path.join(tmp, "frames")
-    wrong = alone.build(tmp, tool, PROGRAM, ["vp8*"], ".Fs, .Env, .Stdio")
+    wrong = alone.build(tmp, tool, PROGRAM, ".Fs, .Env, .Stdio, .Scheduler")
     if wrong: sys.exit(wrong)
 
     def check(path):

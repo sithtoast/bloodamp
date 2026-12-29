@@ -23,7 +23,7 @@ priv fn sum(x: [u8]) -> u32 {
     b << 16 | a
 }
 
-priv fn take(mut v: bloodamp.h265.Decoder, mut out: Vec<u8>, quiet: bool) needs { std.sys.Host, std.tasks.Tasks } {
+priv fn take(mut v: angiogram.h265.Decoder, mut out: Vec<u8>, quiet: bool) needs { std.sys.Host, std.tasks.Tasks } {
     loop {
         out.clear()
         if !v.exactly(mut out) { break }
@@ -36,7 +36,7 @@ pub fn main() -> u8 {
         let a: Vec<str> = std.os.args()
         if a.len() < 1 { std.sys.Stdio.eprintln("sums IN.bit [quiet]"); return 2 }
         let d: Vec<u8> = std.sys.Fs.read(a[0]) ?? []
-        let v: bloodamp.h265.Decoder = bloodamp.h265.decoder()
+        let v: angiogram.h265.Decoder = angiogram.h265.decoder()
         let out: Vec<u8> = []
         let from: u64 = 0
         let i: u64 = 0
@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     tool = os.path.join(tmp, "sums")
     if os.environ.get("USE_TOOL"): shutil.copy(os.environ["USE_TOOL"], tool)
     else:
-        wrong = alone.build(tmp, tool, PROGRAM, ["vp8*", "h265*"], ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
+        wrong = alone.build(tmp, tool, PROGRAM, ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
         if wrong: sys.exit(wrong)
         if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 

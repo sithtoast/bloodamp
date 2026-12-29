@@ -29,7 +29,7 @@ pub fn main() -> u8 {
             defer news.release()
             let bell: std.sys.Waker = wait.waker()?
             let event: u64 = wait.event()
-            for _ in 0..bloodamp.reel.PICTURES { let _ = asks.send(.Back { p: bloodamp.vp8.Picture {} }) }
+            for _ in 0..bloodamp.reel.PICTURES { let _ = asks.send(.Back { p: angiogram.h264.Picture {} }) }
             let _ = asks.send(.Open { path: a[0].clone(), turn: 1, at: at * 1_000_000 })
             scope {
                 let t: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.reel.work(asks, news, bell, event) }

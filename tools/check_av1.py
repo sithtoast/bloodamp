@@ -9,9 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 # Decodes packets that each start with how long they are, and writes each picture after its size.
 PROGRAM = """namespace bloodamp
 
-priv fn take(mut v: bloodamp.av1.Decoder, mut out: Vec<u8>, quiet: bool) needs { std.sys.Host, std.tasks.Tasks } {
+priv fn take(mut v: angiogram.av1.Decoder, mut out: Vec<u8>, quiet: bool) needs { std.sys.Host, std.tasks.Tasks } {
     // Only to see how long it takes, they're made as the player does.
-    let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+    let p: angiogram.h264.Picture = angiogram.h264.Picture {}
     while quiet { if v.picture(mut p).is_none() { return } }
     loop {
         out.clear()
@@ -26,7 +26,7 @@ pub fn main() -> u8 {
         let a: Vec<str> = std.os.args()
         if a.len() < 1 { std.sys.Stdio.eprintln("pictures PACKETS [quiet]"); return 2 }
         let d: Vec<u8> = std.sys.Fs.read(a[0]) ?? []
-        let v: bloodamp.av1.Decoder = bloodamp.av1.decoder(2, 2)
+        let v: angiogram.av1.Decoder = angiogram.av1.decoder(2, 2)
         let out: Vec<u8> = []
         let at: u64 = 0
         while at + 4 <= d.len() {
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     tool = os.path.join(tmp, "pictures")
     if os.environ.get("USE_TOOL"): shutil.copy(os.environ["USE_TOOL"], tool)
     else:
-        wrong = alone.build(tmp, tool, PROGRAM, ["vp8*", "vp9*", "av1*", "h265*"], ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
+        wrong = alone.build(tmp, tool, PROGRAM, ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
         if wrong: sys.exit(wrong)
         if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 

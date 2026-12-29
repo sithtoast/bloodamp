@@ -507,7 +507,7 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 }
 
 /// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
-pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: angiogram.h264.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     if !w.x.is_open() { return }
     if w.x.is_stuck(w.c.w, w.c.h) { w.x.leave_chip(); w.stale = true; w.bare = false; w.wrote = .None }
     w.playing = v.playing
@@ -544,7 +544,7 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
 }
 
 /// A film's picture in all of the window, with the controls on it if they're wanted.
-priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
+priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     let .Some(f) = w.film else { return }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
@@ -590,7 +590,7 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
 
 /// Has the display draw a film's picture under the canvas at `to`, which lets it through there. If it doesn't do that, the
 /// picture goes on the canvas, and this answers false.
-priv fn Window.lay_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip, std.tasks.Tasks } {
+priv fn Window.lay_film(mut w: Window, v: View, p: angiogram.h264.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip, std.tasks.Tasks } {
     if !w.x.film(p, v.picture, f, to) { w.painter.paint(mut w.c, p, f, to); return false }
     w.c.fill(to.x.to_i64(), to.y.to_i64(), to.w.to_i64(), to.h.to_i64(), bloodamp.canvas.THROUGH)
     true

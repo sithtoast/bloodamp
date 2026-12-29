@@ -41,8 +41,8 @@ test "a film's pictures come out as libvpx makes them" {
         std.sys.Fs.write("/a.webm", tiny_film())?
         let r: bloodamp.webm.Reader = bloodamp.webm.open("/a.webm")?
         assert r.kind == "WebM" && r.tracks.len() == 1 && r.tracks[0].codec == "V_VP8"
-        let v: bloodamp.vp8.Decoder = bloodamp.vp8.decoder()
-        let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
+        let v: angiogram.vp8.Decoder = angiogram.vp8.decoder()
+        let p: angiogram.h264.Picture = angiogram.h264.Picture {}
         let d: Vec<u8> = []
         let h: u64 = 0xcbf2_9ce4_8422_2325
         let n: u64 = 0
@@ -154,7 +154,7 @@ test "white, black and red look like it at any size" {
         c.resize(40, 40)
         let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 33, h: 21, wide: 33.0, high: 21.0 }
         for t in [(235u8, 128u8, 128u8, 0xffffffu32), (16, 128, 128, 0), (81, 90, 240, 0xff0000)] {
-            let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: 33, h: 21, y: std.Vec.filled(33 * 21, t.0), u: std.Vec.filled(17 * 11, t.1), v: std.Vec.filled(17 * 11, t.2) }
+            let p: angiogram.h264.Picture = angiogram.h264.Picture { w: 33, h: 21, y: std.Vec.filled(33 * 21, t.0), u: std.Vec.filled(17 * 11, t.1), v: std.Vec.filled(17 * 11, t.2) }
             for size in [1u64, 5, 16, 33, 40] {
                 a.paint(mut c, p, f, bloodamp.paint.Box { w: size, h: size })
                 for shift in [0u32, 8, 16] {

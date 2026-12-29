@@ -25,7 +25,7 @@ pub struct Show {
 
 pub fn new() -> Show {
     let s: Show = Show {}
-    for _ in 0..bloodamp.reel.PICTURES { s.asks.push(.Back { p: bloodamp.vp8.Picture {} }) }
+    for _ in 0..bloodamp.reel.PICTURES { s.asks.push(.Back { p: angiogram.h264.Picture {} }) }
     s
 }
 

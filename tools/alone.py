@@ -1,14 +1,12 @@
-"""Makes a decoder and a small program around it a project of its own, for the check scripts."""
-import glob, os, re, shutil, subprocess
+"""Makes a small program around the decoders in the packages a project of its own, for the check scripts."""
+import os, re, subprocess
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-def build(tmp, tool, program, parts, caps):
-    """Builds `program` with the files in src that `parts` name, and what package.blood depends on. Answers what Blood said if that failed."""
+def build(tmp, tool, program, caps):
+    """Builds `program` with what package.blood depends on. Answers what Blood said if that failed."""
     src = os.path.join(tmp, "src")
     os.mkdir(src)
-    for part in parts:
-        for path in glob.glob(os.path.join(ROOT, "src", part + ".blood")): shutil.copy(path, src)
     with open(os.path.join(src, "main.blood"), "w") as f: f.write(program)
     with open(os.path.join(ROOT, "package.blood")) as f: deps = re.search(r"^    deps: \[\n.*?^    \],?\n", f.read(), re.S | re.M).group(0)
     # Blood's own packages are for the web, which decoders have no use for.
