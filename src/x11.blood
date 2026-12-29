@@ -241,6 +241,9 @@ priv fn Display.answer_to(mut d: Display, want: u64) -> Vec<u8> needs { std.sys.
     }
 }
 
+/// Whether a key does nothing by itself, like Shift, Caps Lock or AltGr: `sym` is one of X11's names for those.
+pub fn is_silent(sym: u32) -> bool { sym >= 0xffe1 && sym <= 0xffee || sym >= 0xfe01 && sym <= 0xfe13 || sym == 0xff7e || sym == 0xff7f || sym == 0xff14 }
+
 priv fn Display.act(mut d: Display, p: [u8]) {
     let x: i64 = std.bytes.load_i16_le(p, 24).to_i64()
     let y: i64 = std.bytes.load_i16_le(p, 26).to_i64()
@@ -252,6 +255,7 @@ priv fn Display.act(mut d: Display, p: [u8]) {
             let at: u64 = if code >= d.first_key { (code - d.first_key) * d.per_key } else { d.keys.len() }
             if at + d.per_key <= d.keys.len() && d.per_key > 0 {
                 let sym: u32 = d.keys[at + shift]
+                if is_silent(d.keys[at]) { return }
                 // Ctrl and Alt make it somebody else's key.
                 if (p[28] & 12) == 0 { d.events.push(.Key { sym: if sym == 0 { d.keys[at] } else { sym } }) }
                 else if (p[28] & 12) == 4 && d.keys[at] == KEY_V { d.ask_copied(std.bytes.load_u32_le(p, 4)) }

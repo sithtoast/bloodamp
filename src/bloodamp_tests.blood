@@ -172,6 +172,12 @@ test "a window has the whole screen when it covers all of it" {
     assert !bloodamp.glass.covers(bloodamp.win.Rect { left: 0, top: 0, right: 1920, bottom: 1080 }, all)
 }
 
+test "keys that do nothing by themselves are told from the others" {
+    // Shift on both sides, Ctrl, Caps Lock, Alt, Super, AltGr, Num Lock and Scroll Lock.
+    for sym in [0xffe1u32, 0xffe2, 0xffe3, 0xffe5, 0xffe9, 0xffeb, 0xfe03, 0xff7f, 0xff14] { assert bloodamp.x11.is_silent(sym) }
+    for sym in [32u32, 65, 126, 0xe4, bloodamp.x11.HOME, bloodamp.x11.ESCAPE, bloodamp.x11.ENTER, bloodamp.x11.BACKSPACE, bloodamp.x11.DOWN, 0xffbe, 0xffff] { assert !bloodamp.x11.is_silent(sym) }
+}
+
 test "displays are found by name" {
     assert bloodamp.x11.number(":0")? == 0 && bloodamp.x11.number(":12.1")? == 12 && bloodamp.x11.number("unix:3")? == 3
     let refused: bool = try { let _ = bloodamp.x11.number("far.example:0")?; false } catch { bloodamp.x11.Error { .. } => true }

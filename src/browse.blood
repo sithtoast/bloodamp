@@ -13,7 +13,12 @@ pub struct Item { pub name: str, pub path: str, pub folder: bool = false, pub fi
 /// A folder worth going to straight away.
 pub struct Place { pub name: str, pub path: str }
 
-pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false } }
+/// What's at `path`, or where a link there leads to.
+priv fn at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?) } catch { _ => .None }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { if at(path) is .Some(s) { s.kind is .Dir } else { false } }
 
 /// What everything on this machine is in. Windows has no such folder, but its drives are listed as if it had.
 pub const ROOT: str = "/"
@@ -43,7 +48,8 @@ pub fn list(dir: str) -> Vec<Item> needs { std.sys.Fs, bloodamp.win.Api } fails 
         if e.name.starts_with(".") || e.name.starts_with("$") && std.os.target() is .Windows { continue }
         let path: str = within(dir, e.name)
         let film: bool = bloodamp.has_ending(e.name, FILMS)
-        if e.kind is .Dir || (e.kind is .Symlink && is_dir(path)) { folders.push(Item { name: e.name.clone(), path, folder: true }) }
+        // Windows has many links for old programs, like "My Music" in Documents, and most of them can't be opened.
+        if e.kind is .Dir || (e.kind is .Symlink && !(std.os.target() is .Windows) && is_dir(path)) { folders.push(Item { name: e.name.clone(), path, folder: true }) }
         else if film || bloodamp.has_ending(e.name, MUSIC) { files.push(Item { name: e.name.clone(), path, film }) }
     }
     folders.sort_by { a, b => order(a.name, b.name) }
@@ -103,7 +109,7 @@ pub fn typed(text: str, dir: str, home: str) -> Option<str> needs { std.sys.Fs }
     else if std.os.target() is .Windows && t.len() == 2 && t.byte(1) == ':' { t = "$t\\" }
     else if !std.path.is_abs_in(std.path.host_flavor(), t) { t = within(dir, t) }
     let path: str = absolute(t)
-    try { let _ = std.sys.Fs.stat(path)?; .Some(path) } catch { _ => .None }
+    if at(path).is_some() { .Some(path) } else { .None }
 }
 
 /// The folder that `path` is in. The root is in none.
@@ -164,7 +170,8 @@ pub fn from_uris(text: str) -> Vec<str> {
     out
 }
 
-priv struct Step { path: str, depth: u64, folder: bool }
+/// `above` are the folders that this one is in. One of them again means that a link leads back up.
+priv struct Step { path: str, depth: u64, folder: bool, above: Vec<std.sys.FileId> = [] }
 
 /// Finds what there is to play in some files and folders, and the folders inside those, a folder at a time.
 pub struct Search { priv left: Vec<Step> = [] }
@@ -184,10 +191,15 @@ pub fn Search.step(mut s: Search, mut out: Vec<str>) -> bool needs { bloodamp.wi
     let now: Step = s.left.pop() ?? Step { path: "", depth: 0, folder: false }
     if !now.folder { out.push(now.path); return true }
     if now.depth > DEEPEST { return true }
+    let above: Vec<std.sys.FileId> = now.above.clone()
+    if at(now.path) is .Some(s) && s.file_id() is .Some(id) {
+        for a in above { if a == id { return true } }
+        above.push(id)
+    }
     let items: Vec<Item> = list(now.path) ?? []
     for i in 0..items.len() {
         let it: Item = items[items.len() - 1 - i].clone()
-        s.left.push(Step { path: it.path, depth: now.depth + 1, folder: it.folder })
+        s.left.push(Step { path: it.path, depth: now.depth + 1, folder: it.folder, above: if it.folder { above.clone() } else { [] } })
     }
     true
 }

@@ -65,3 +65,22 @@ test "a path that's typed is found from the folder in view, from home and from t
         assert bloodamp.browse.typed("~", "/m", "").is_none()
     }
 }
+
+test "a link to a folder is a folder, and one that leads back up isn't followed forever" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        for d in ["/m/Zoo", "/far/Old", "/one"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["/m/Zoo/a.mp3", "/far/b.mp3", "/far/Old/c.mp3", "/one/d.mp3"] { std.sys.Fs.write(f, b"x")? }
+        for (to, link) in [("/far", "/m/Linked"), ("/none", "/m/Lost"), ("/m", "/m/Zoo/Up"), ("/m/Zoo", "/m/Zoo/Self"), ("/one/d.mp3", "/m/song.mp3"), ("/m", "/far/Old/Back")] { std.sys.Fs.symlink(to, link)? }
+        assert bloodamp.browse.is_dir("/m/Linked") && !bloodamp.browse.is_dir("/m/Lost") && !bloodamp.browse.is_dir("/m/song.mp3")
+        assert bloodamp.browse.typed("Linked", "/m", "").is_some() && bloodamp.browse.typed("Linked/Old", "/m", "").is_some() && bloodamp.browse.typed("Lost", "/m", "").is_none()
+        // On Windows they aren't in the list, but can be opened by their path.
+        if std.os.target() is .Windows { assert bloodamp.browse.list("/m")?.len() == 2; return }
+        let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list("/m")?
+        assert l.len() == 3 && l[0].name == "Linked" && l[0].folder && l[1].name == "Zoo" && l[1].folder && l[2].name == "song.mp3" && !l[2].folder
+        assert bloodamp.browse.list(l[0].path)?.len() == 2
+        let s: bloodamp.browse.Search = bloodamp.browse.search(["/m"])
+        let out: Vec<str> = []
+        while s.step(mut out) {}
+        assert out == ["/m/Linked/Old/c.mp3", "/m/Linked/b.mp3", "/m/Zoo/a.mp3", "/m/song.mp3"]
+    }
+}
