@@ -24,7 +24,13 @@ test "pieces are read with their numbers, places and locks" {
     assert s.pieces[0].number == 7 && s.pieces[0].url == "a" && s.pieces[0].lock.is_none() && s.pieces[0].part.is_none()
     assert s.pieces[1].part == .Some((50, 100)) && s.pieces[2].part == .Some((150, 10)) && s.pieces[3].number == 10 && s.pieces[3].lock.is_none()
     if s.pieces[2].lock is .Some(l) { assert l.url == "k"; if l.start is .Some(b) { assert b[15] == 0x1f && b[0] == 0 } else { assert false } } else { assert false }
-    assert !read("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\na\n").why.is_empty() && !read("#EXT-X-MAP:URI=\"i\"\na\n").why.is_empty()
+    assert !read("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\na\n").why.is_empty()
+}
+
+test "pieces say how long they last, and what comes before them" {
+    let s: Sheet = read("#EXTM3U\n#EXT-X-MAP:URI=\"i\",BYTERANGE=\"70@5\"\n#EXTINF:9.5,A title, perhaps\na\n#EXT-X-MAP:URI=\"j\"\n#EXTINF:-1\nb\n#EXTINF:nonsense,\nc\nd\n")
+    assert s.why.is_empty() && s.pieces.len() == 4 && s.pieces[0].lasts == 9_500_000_000 && s.pieces[1].lasts == 0 && s.pieces[2].lasts == 0
+    assert s.pieces[0].head == .Some(Head { url: "i", part: .Some((5, 70)) }) && s.pieces[3].head == .Some(Head { url: "j" })
 }
 
 test "locked pieces are opened with their key" {

@@ -29,9 +29,11 @@ priv const LEAST_CUSHION: u64 = 524_288
 priv const MOST_CUSHION: u64 = 33_554_432
 /// The same for a station, which sends no faster than it's heard.
 priv const LEAST_AIR: u64 = 8192
+/// Closer than this to what a station sends now, there's no going forward.
+priv const CLOSE_MS: u64 = 6000
 /// How long it looks through folders at a time, and the most files a list can have.
 priv const SEARCH_NS: u64 = 20_000_000
-priv const MOST_FILES: u64 = 50_000
+pub const MOST_FILES: u64 = 50_000
 
 /// From frame `at` of the stream on, song number `song` is playing from its frame `pos`.
 @derive(Copy)
@@ -125,8 +127,11 @@ priv struct Player {
     dry: bool = false,
     short: Option<u64> = .None,
     cut: bool = false,
-    /// What the station that's being heard says is on.
+    /// What the station that's being heard says is on, and how many billionths of a second more of it have come than were decoded.
     on_air: str = "",
+    ahead: u64 = 0,
+    /// Lists on the web whose songs are in this one now.
+    unfolded: std.Map<str, bool> = std.Map.new<str, bool>(),
 }
 
 /// Plays `files`, in a window or the terminal. Answers how many couldn't be.
@@ -267,7 +272,7 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
     p.go(mut out, mut screen, 0, start * 1000)?
     if p.files.is_empty() { win.browse("") }
     while !p.over {
-        loop { match done.try_recv() { .Ok(d) => p.hear(d, mut out, mut screen)?, .Err(_) => break } }
+        loop { match done.try_recv() { .Ok(d) => p.hear(d, mut out, mut screen, mut win)?, .Err(_) => break } }
         p.fill(mut out, mut screen)?
         let busy: bool = p.read_ahead(out.wanted() == 0) || p.search.is_some()
         p.find_more(mut out, mut screen, mut win)?
@@ -321,6 +326,7 @@ priv fn Player.take(mut p: Player, move d: bloodamp.scout.Done, mut screen: bloo
     let bloodamp.scout.Done { n, song, why, .. } = move d
     p.learned.push(n)
     p.on_air = ""
+    p.ahead = 0
     match move song {
         .Some(s) => {
             p.infos[n] = .Some(s.info.clone())
@@ -341,8 +347,9 @@ priv fn Player.take(mut p: Player, move d: bloodamp.scout.Done, mut screen: bloo
 /// What was chosen so far, for a film that's being opened.
 priv fn Player.choices(p: Player) -> bloodamp.scout.Choices { bloodamp.scout.Choices { words: p.windowed, like: p.like.clone(), chosen: p.chosen, added: p.added.clone() } }
 
-/// Whether the song being decoded is on the air.
+/// Whether the song being decoded is on the air, and whether that's happening now.
 priv fn Player.is_air(p: Player) -> bool { p.song is .Some(s) && s.is_air() }
+priv fn Player.is_live(p: Player) -> bool { p.song is .Some(s) && s.is_live() }
 
 /// Whether song `n` is on the web.
 priv fn Player.is_far(p: Player, n: u64) -> bool { p.far && n < p.files.len() && bloodamp.far.is_far(p.files[n]) }
@@ -394,12 +401,72 @@ priv fn Player.order(mut p: Player) needs { bloodamp.far.Web } {
     p.jobs.push(bloodamp.scout.Job { n: w.song, path: p.files[w.song].clone(), ms: w.ms, song, pick: w.pick, choices: p.choices() })
 }
 
+/// Puts the songs of a list on the web where the list itself was. False if they're all here already.
+priv fn Player.unfold(mut p: Player, n: u64, songs: Vec<bloodamp.lists.Entry>, mut win: bloodamp.window.Window) -> bool {
+    let was: str = p.files[n].clone()
+    p.unfolded.insert(was.clone(), true)
+    let fresh: Vec<bloodamp.lists.Entry> = []
+    for e in songs {
+        // A list can have itself in it, or another that has it.
+        if p.places.contains_str(e.path) || p.unfolded.contains_str(e.path) || p.files.len() + fresh.len() > MOST_FILES { continue }
+        p.places.insert(e.path.clone(), n)
+        fresh.push(e.clone())
+    }
+    if fresh.is_empty() { return false }
+    let more: u64 = fresh.len() - 1
+    let (files, infos, shapes, rows): (Vec<str>, Vec<Option<korotkoff.pcm.Info>>, Vec<Option<bloodamp.film.Shape>>, Vec<bloodamp.window.Row>) = ([], [], [], [])
+    for i in 0..p.files.len() {
+        if i != n {
+            files.push(p.files[i].clone())
+            infos.push(std.mem.replace(mut p.infos[i], .None))
+            shapes.push(p.shapes[i])
+            rows.push(std.mem.replace(mut win.rows[i], bloodamp.window.Row { name: "" }))
+            continue
+        }
+        for e in fresh {
+            files.push(e.path.clone())
+            infos.push(.None)
+            shapes.push(.None)
+            if !e.title.is_empty() { p.titles.insert(e.path.clone(), e.title.clone()) }
+            rows.push(bloodamp.window.Row { name: if e.title.is_empty() { name(e.path) } else { korotkoff.tags.clean(e.title) } })
+        }
+    }
+    p.files = files
+    p.infos = infos
+    p.shapes = shapes
+    win.rows = rows
+    let _ = p.places.remove(was) ?? 0
+    for i in 0..p.files.len() { p.places.insert(p.files[i].clone(), i) }
+    // Everything after it has another number now.
+    if p.number > n { p.number += more }
+    if p.tried > n { p.tried += more }
+    for i in 0..p.parts.len() { if p.parts[i].song > n { p.parts[i].song += more } }
+    for i in 0..p.learned.len() { if p.learned[i] > n { p.learned[i] += more } }
+    for i in 0..p.added.len() { if p.added[i].0 > n { p.added[i].0 += more } }
+    if p.next is .Some(l) && l.song > n { p.next = .None }
+    if p.tail is .Some(t) && t.song > n { p.tail = .None }
+    if p.chosen is .Some(c) && c.0 > n { p.chosen = .Some((c.0 + more, c.1, c.2)) }
+    if p.wish is .Some(w) && w.song > n { p.wish = .Some(Wish { song: w.song + more, ms: w.ms, jumps: w.jumps, pick: w.pick, since: w.since }) }
+    if p.show.song is .Some(on) && on > n { p.show.song = .Some(on + more) }
+    p.named = .None
+    true
+}
+
 /// The scout is back.
-priv fn Player.hear(mut p: Player, move d: bloodamp.scout.Done, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen)
+priv fn Player.hear(mut p: Player, move d: bloodamp.scout.Done, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window)
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let .Some(e) = p.errand else { return }
     p.errand = .None
+    if !d.songs.is_empty() {
+        let n: u64 = d.n
+        let songs: Vec<bloodamp.lists.Entry> = d.songs.clone()
+        if p.unfold(n, songs, mut win) {
+            if p.wish is .Some(w) { if w.song == n { p.wish = .None; p.go_on(mut out, mut screen, n, 0, true)? } else { p.order() } }
+            return
+        }
+        d.why = "everything in that list is here already"
+    }
     let .Some(w) = p.wish else {
         // It was the next song.
         if !e.stale { p.ready = .Some(d) }
@@ -493,7 +560,7 @@ priv fn Player.read_piece(mut p: Player) -> bool needs { std.sys.Fs } {
 
 /// Starts on the next file near the end of this one, if there's `time`. True if there's more to read.
 priv fn Player.read_ahead(mut p: Player, time: bool) -> bool needs { std.sys.Fs } {
-    if !time || p.ending || p.idle || p.wish.is_some() || p.is_air() || p.number + 1 >= p.files.len() { return false }
+    if !time || p.ending || p.idle || p.wish.is_some() || p.is_live() || p.number + 1 >= p.files.len() { return false }
     if p.is_far(p.number + 1) {
         let n: u64 = p.number + 1
         if p.errand.is_some() || p.ready is .Some(d) && d.n == n { return false }
@@ -563,9 +630,10 @@ priv fn Player.fill(mut p: Player, mut out: bloodamp.sound.Server, mut screen: b
 priv fn Player.turn(mut p: Player) -> Option<bool> {
     let taken: Option<bloodamp.song.Song> = std.mem.replace(mut p.song, .None)
     let .Some(s) = taken else { return .None }
+    let was: str = s.info.kind.clone()
     let turned: bool = s.turn()
     let same: bool = s.info.format == p.format
-    if turned { p.infos[p.number] = .Some(s.info.clone()) }
+    if turned { p.infos[p.number] = .Some(s.info.clone()); if s.info.kind != was { p.named = .None } }
     p.song = .Some(s)
     if turned { .Some(same) } else { .None }
 }
@@ -574,7 +642,10 @@ priv fn Player.turn(mut p: Player) -> Option<bool> {
 priv fn Player.listen(mut p: Player) needs { bloodamp.far.Web } {
     let .Some(s) = p.song else { return }
     if !s.is_air() { return }
-    let on: str = bloodamp.far.Web.air(p.files[p.number], s.read_to()).title
+    let url: str = p.files[p.number].clone()
+    p.ahead = if s.is_live() { s.ahead(bloodamp.far.Web.kept(url).1) } else { 0 }
+    let on: str = bloodamp.far.Web.air(url, s.read_to()).title
+    if on.is_empty() { on = s.on() }
     if on != p.on_air { p.on_air = on; p.named = .None }
 }
 
@@ -665,6 +736,24 @@ priv fn Player.go_on(mut p: Player, mut out: bloodamp.sound.Server, mut screen: 
     s.seek(ms * s.info.format.rate.to_u64() / 1000)
     p.song = .Some(s)
     p.begin(mut out, jumps)?
+}
+
+/// Goes to another place in what's on the air. All there is to wait for is the sound itself.
+priv fn Player.jump(mut p: Player, mut out: bloodamp.sound.Server, ms: u64)
+    needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Fs, std.sys.Net, std.sys.Clock } fails { bloodamp.pulse.Error }
+{
+    let taken: Option<bloodamp.song.Song> = std.mem.replace(mut p.song, .None)
+    let .Some(s) = taken else { return }
+    s.seek(ms * s.info.format.rate.to_u64() / 1000)
+    p.song = .Some(s)
+    p.begin(mut out, true)?
+}
+
+/// How far what's heard is behind what has come from a station, in thousandths of a second.
+priv fn Player.behind(p: Player, out: bloodamp.sound.Server) -> u64 needs { std.sys.Clock } {
+    if !p.is_live() || p.wish.is_some() || p.idle { return 0 }
+    let heard: u64 = out.heard_now()
+    p.ahead / 1_000_000 + (out.given() - std.num.min(heard, out.given())) * 1000 / std.num.max(p.format.rate.to_u64(), 1)
 }
 
 /// Plays on from where the song that's open is now.
@@ -836,10 +925,17 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
     if p.over { return }
     let (song, frame) = p.heard(out)
     let second: u64 = if p.wish is .Some(w) { w.ms / 1000 } else { frame / std.num.max(p.format.rate.to_u64(), 1) }
-    // There's nowhere to jump to on the radio.
-    let air: bool = p.is_air() && p.number == song && !p.idle && p.wish.is_none()
+    let air: bool = p.is_air() && p.number == song && !p.idle && p.wish.is_none() && !p.cut
+    let live: bool = air && p.is_live()
+    let new: bool = live && p.behind(out) < CLOSE_MS
     match k {
-        .Start | .Back | .Forward | .Seek { .. } if air => (),
+        // On the radio, that's as far as it's kept, and nobody can hear what's still to come.
+        .Start if air => p.jump(mut out, 0)?,
+        .Back if air => p.jump(mut out, (second - std.num.min(second, JUMP_SECONDS)) * 1000)?,
+        .Forward if new => p.remark = "This is live, so there's no more of it yet",
+        .Forward if air => p.jump(mut out, (second + JUMP_SECONDS) * 1000)?,
+        .Seek { ms } if new && ms > second * 1000 => (),
+        .Seek { ms } if air => p.jump(mut out, ms)?,
         .Quit => p.over = true,
         // With nothing playing, the list starts over.
         .Pause if p.idle => p.go(mut out, mut screen, 0, 0)?,
@@ -851,11 +947,11 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
         // Like most players: first back to the start, then to the song before.
         .Previous => {
             let to: u64 = song
-            if second < 3 || air {
+            if second < 3 || live {
                 // Files that couldn't be played said nothing about themselves.
                 for i in 0..song { if p.infos[i].is_some() { to = i } }
             }
-            if !(air && to == song) { p.go(mut out, mut screen, to, 0)? }
+            if !(live && to == song) { p.go(mut out, mut screen, to, 0)? }
         },
         .Start => p.go(mut out, mut screen, song, 0)?,
         .Back => p.go(mut out, mut screen, song, (second - std.num.min(second, JUMP_SECONDS)) * 1000)?,
@@ -905,10 +1001,11 @@ priv fn Player.show(mut p: Player, out: bloodamp.sound.Server, mut screen: blood
     let rate: u64 = info.format.rate.to_u64()
     let at: u64 = if p.wish is .Some(w) { w.ms * rate / 1000 } else { frame }
     let now: u64 = if info.frames > 0 { std.num.min(at, info.frames) } else { at }
+    let behind: u64 = p.behind(out)
     let mark: str = if p.paused { "⏸" } else { "▶" }
-    let times: str = if info.frames > 0 { "${bloodamp.screen.clock(now / rate)} / ${bloodamp.screen.clock(info.frames / rate)}" } else { bloodamp.screen.clock(now / rate) }
+    let times: str = if info.frames > 0 { "${bloodamp.screen.clock(now / rate)} / ${bloodamp.screen.clock(info.frames / rate)}" } else if behind > 0 { "${bloodamp.screen.clock(now / rate)} -${bloodamp.screen.clock(behind / 1000)}" } else { bloodamp.screen.clock(now / rate) }
     let wide: u64 = screen.columns()
-    let line: str = if wide >= 60 { "$mark  $times  ${bloodamp.screen.bar(now, info.frames, std.num.min(wide - 34, 60))}  ${p.volume}%" } else { "$mark $times" }
+    let line: str = if wide >= 60 { "$mark  $times  ${bloodamp.screen.bar(now, if behind > 0 { now + behind * rate / 1000 } else { info.frames }, std.num.min(wide - 34, 60))}  ${p.volume}%" } else { "$mark $times" }
     screen.status(line)
 }
 
@@ -1004,6 +1101,8 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     if !p.on_air.is_empty() && song == p.number { v.detail = "${v.title}, ${v.detail}"; v.title = p.on_air.clone() }
     v.long_ms = info.frames * 1000 / rate
     v.at_ms = if p.wish is .Some(w) { w.ms } else { if info.frames > 0 { std.num.min(frame, info.frames) } else { frame } * 1000 / rate }
+    let behind: u64 = if song == p.number { p.behind(out) } else { 0 }
+    if behind > 0 { v.live = true; v.long_ms = v.at_ms + behind }
     v.words = p.said(out).0
     if p.song is .Some(s) && p.number == song { v.choices = s.choices(); v.sound = s.sound_name() }
     else if p.tail is .Some(t) && t.song == song && !p.idle { v.choices = t.choices.clone(); v.sound = t.sound.clone() }

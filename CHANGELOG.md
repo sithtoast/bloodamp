@@ -6,8 +6,10 @@ Apple Lossless, playlists, radio and HLS.
 
 - Plays ALAC (Apple Lossless) in M4A, MP4, QuickTime and Matroska files, with 16 to 32 bits and up to 8 channels.
 - Opens playlists: M3U, PLS, and the XML that Apple's Music exports. `p` in the window saves the list as one, as does Save Playlist in the File menu on macOS.
-- Plays radio stations on the web, MP3, MP2 or AAC, and shows what they say is on.
-- Plays the sound of HLS streams, on the air or finished, if their pieces aren't MP4.
+- Plays radio stations on the web, MP3, MP2, AAC, or Vorbis, Opus and FLAC in Ogg, and shows what they say is on. Very old SHOUTcast servers work too.
+- Goes back in a station to what was just on, for as long as that's kept in memory, and forward again.
+- Plays the sound of HLS streams, on the air or finished, and jumps anywhere in finished ones.
+- Adds the songs of a playlist on the web to the list.
 
 ## 0.3.1 - 2026-12-28
 

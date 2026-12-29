@@ -98,9 +98,23 @@ priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Ap
     if !c.wav.is_empty() && songs.len() > 1 { std.sys.Stdio.eprintln("bloodamp: --wav takes one song"); return 2 }
     if c.info || !c.wav.is_empty() {
         let failed: u8 = 0
-        for path in songs {
+        let known: std.Map<str, bool> = std.Map.new<str, bool>()
+        for p in songs { known.insert(p.clone(), true) }
+        let i: u64 = 0
+        while i < songs.len() {
+            let path: str = songs[i].clone()
+            i += 1
             try { if c.info { show(path)? } else { save(path, c.wav, c.start)? } } catch {
-                korotkoff.pcm.Error { why } => { std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why"); failed = 1 },
+                korotkoff.pcm.Error { why } => {
+                    // A list on the web only shows that it's one when it's opened.
+                    let more: Vec<bloodamp.lists.Entry> = if c.info { bloodamp.far.Web.songs(path) } else { [] }
+                    if !more.is_empty() {
+                        for e in more { if songs.len() < bloodamp.player.MOST_FILES && !known.contains_str(e.path) { known.insert(e.path.clone(), true); songs.push(e.path.clone()) } }
+                        continue
+                    }
+                    std.sys.Stdio.eprintln("bloodamp: ${bloodamp.player.name(path)}: $why")
+                    failed = 1
+                }
             }
         }
         return failed

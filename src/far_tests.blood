@@ -106,15 +106,48 @@ test "a stream only grows, and what was heard is let go" {
     f.mark(0, 0)
     assert f.wants() == .Some(0)
     for i in 0..40u64 { f.add(some(i * 100_000, 100_000)); f.mark(i * 100_000, (i + 1) * 100_000) }
-    assert f.end == 4_000_000 && f.wants() == .Some(4_000_000) && f.kept < PART * 3
+    // A station's sound stays for a while, since it can't be had again.
+    assert f.end == 4_000_000 && f.wants() == .Some(4_000_000) && f.kept == 4_000_000 && f.floor == 0
+    f.cuts = [(0, 0), (1, 5), (2, 9)]
+    f.add([])
+    assert f.kept < PART * 3 && f.floor > 0
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     assert f.take(3_900_000, 1000, mut out) == 1000 && out.byte(5) == (3_900_005u64 % 251).to_u8()
     f.titles = [(0, "a"), (10, "b")]
     assert f.title(9) == "a" && f.title(10) == "b"
 }
 
+test "someone can jump to any piece, and what's fetched then goes on the end" {
+    let f: Far = far(1, "http://a/b")
+    f.air = true
+    assert f.go(3).is_none()
+    let pieces: Vec<bloodamp.pieces.Piece> = []
+    for i in 0..5u64 { pieces.push(bloodamp.pieces.Piece { number: 10 + i, url: "", lasts: 1000 }) }
+    f.learn(pieces)
+    assert f.lasts == 5000
+    f.add(some(0, 1000))
+    f.size = .Some(1000)
+    assert f.go(2500) == .Some((PART, 2000)) && f.last == .Some(11) && f.era == 1 && f.size.is_none() && f.wants() == .Some(PART)
+    f.add(some(0, 1000))
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert f.take(0, 10, mut out) == 0 && f.take(PART, 1000, mut out) == 1000 && out.byte(7) == 7
+    assert f.go(0) == .Some((PART * 2, 0)) && f.last.is_none() && f.go(1 << 50) == .Some((PART * 2, 4000)) && f.last == .Some(13)
+    // Without knowing how long pieces are, there's no telling where to go.
+    let g: Far = far(2, "http://a/c")
+    g.learn([bloodamp.pieces.Piece { number: 0, url: "" }])
+    assert g.go(0).is_none()
+}
+
 test "lists on the web are told from sound" {
     assert is_list("audio/x-mpegurl", "http://a/b") && is_list("application/vnd.apple.mpegurl; charset=x", "http://a") && is_list("Audio/X-Scpls", "http://a")
     assert is_list("text/plain", "http://a/b.m3u8?c=d") && is_list("", "http://a/b.PLS#x")
     assert !is_list("audio/mpeg", "http://a/b.m3u") && !is_list("text/plain", "http://a/b?c=d.m3u") && !is_list("audio/mpeg", "http://a/b.mp3")
+}
+
+test "answers of odd servers are put right" {
+    let said: fn(str) -> str = { d => std.text.from_utf8_lossy(tidy(std.bytes.of_str(d)) ?? b"fine".to_vec()) }
+    assert said("ICY 200 OK\r\nicy-name:A\r\n\r\nsound") == "HTTP/1.0 200 OK\r\nicy-name:A\r\n\r\nsound"
+    assert said("HTTP/1.1 200 OK\nA: b\r\nTransfer-Encoding: identity\r\nC: d\r\n\r\nsound") == "HTTP/1.1 200 OK\r\nA: b\r\nC: d\r\n\r\nsound"
+    assert said("HTTP/1.1 200 OK\nA: b\r\n\r\n\r\nTransfer-Encoding: identity\r\n") == "HTTP/1.1 200 OK\r\nA: b\r\n\r\n\r\nTransfer-Encoding: identity\r\n"
+    for fine in ["HTTP/1.1 200 OK\r\nA: b\r\n\r\nsound", "HTTP/1.1 200 OK", "", "\n", "sound\nand more sound", "ICY 200"] { assert said(fine) == "fine" }
 }

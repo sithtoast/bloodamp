@@ -41,10 +41,12 @@ pub fn load(path: str, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs, b
         }
     } catch { _ => fail korotkoff.pcm.Error { why: "it can't be read" } }
     if air {
-        let d: bloodamp.air.Decoder = bloodamp.air.open(path)?
+        let d: bloodamp.air.Decoder = bloodamp.air.open(path, bloodamp.far.Web.air(path, 0).lasts)?
         d.info.title = bloodamp.far.Web.air(path, 0).station
         return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Air { d } }
     }
+    let songs: u64 = if data.is_empty() { bloodamp.far.Web.songs(path).len() } else { 0 }
+    if songs > 0 { fail korotkoff.pcm.Error { why: "it's a list of $songs songs" } }
     open_as(path, std.bytes.Bytes.into_vec(move data), like)?
 }
 
@@ -143,8 +145,8 @@ pub fn Song.next(mut s: Song, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
     n
 }
 
-/// Moves to `frame`, or to the end if that's sooner.
-pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
+/// Moves to `frame`, or to the end if that's sooner. What's on the air only goes as far back as it's kept.
+pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs, bloodamp.far.Web } {
     match move std.mem.replace(mut s.dec, .Away) {
         .Wav { d } => { d.seek(frame); s.dec = .Wav { d } },
         .Flac { d } => { d.seek(s.data, frame); s.dec = .Flac { d } },
@@ -154,7 +156,7 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
         .Opus { d } => { d.seek(frame); s.dec = .Opus { d } },
         .Tracker { d } => { d.seek(frame); s.dec = .Tracker { d } },
         .Film { d } => { d.seek(frame); s.dec = .Film { d } },
-        .Air { d } => s.dec = .Air { d },
+        .Air { d } => { d.seek(frame); s.dec = .Air { d } },
         .Away => (),
     }
 }
@@ -163,9 +165,16 @@ pub fn Song.seek(mut s: Song, frame: u64) needs { std.sys.Fs } {
 pub fn Song.is_film(s: Song) -> bool { s.dec is .Film { .. } }
 pub fn Song.needs(s: Song) -> Vec<(u64, u64)> { match s.dec { .Film { d } => d.needs(), .Air { d } => d.needs(), _ => [] } }
 
-/// Whether it's on the air, so that nobody can jump in it, and up to which byte that was read.
+/// Whether it's on the air, and if so, whether that's happening now, and up to which byte it was read.
 pub fn Song.is_air(s: Song) -> bool { s.dec is .Air { .. } }
+pub fn Song.is_live(s: Song) -> bool { match s.dec { .Air { d } => d.lasts == 0, _ => false } }
 pub fn Song.read_to(s: Song) -> u64 { match s.dec { .Air { d } => d.at, _ => 0 } }
+
+/// About how many billionths of a second of it have come but weren't read, if byte `end` is next to come.
+pub fn Song.ahead(s: Song, end: u64) -> u64 { match s.dec { .Air { d } => d.ahead(end), _ => 0 } }
+
+/// What the sound itself says is on, if it's on the air.
+pub fn Song.on(s: Song) -> str { match s.dec { .Air { d } => d.on.clone(), _ => "" } }
 
 /// After its end: whether it goes on from there with another kind of sound.
 pub fn Song.turn(mut s: Song) -> bool {

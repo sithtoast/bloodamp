@@ -10,7 +10,7 @@ It plays:
 - Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
 - M4A: AAC or Apple Lossless (ALAC) sound on its own
 - Playlists: M3U and PLS, and what Apple's Music writes when it exports a playlist or the library as XML
-- Radio stations on the web, and streams in pieces (HLS)
+- Radio stations on the web, and streams in pieces (HLS), of which you can hear again what was just on
 
 A file is recognized by what's in it, whatever its name. Folders are searched for the usual endings.
 
@@ -67,9 +67,11 @@ An address has to be that of the file itself, starting with `https://` or `http:
 
 Fetching is done by Blood's own packages, so that's all Blood too. They're young, and their encryption hasn't been checked by outside experts: don't rely on it for anything secret. They only know TLS 1.3 and IPv4, so some older servers can't be reached.
 
-The address of a radio station plays too, or that of the `.pls` or `.m3u` file that most stations offer, of which Bloodamp takes the first server that works. The window shows what the station says is on. Pause holds it for up to an hour or so, and goes on from where you were. There's no jumping on the radio: `0` and the arrows to the left and right do nothing, and choosing the station again goes back to what's on now.
+The address of a radio station plays too, or that of the `.pls` or `.m3u` file that most stations offer. If that has one station on several servers, Bloodamp takes the first that works. If it has several songs or stations, they're all added to the list. Stations can send MP3, MP2, AAC, or Vorbis, Opus or FLAC in Ogg, and the window shows what they say is on.
 
-HLS streams (`.m3u8`) play as sound, whether they're on the air or finished. If one has several qualities, it takes the best without pictures, or else the sound of the smallest film. They can't be jumped in either.
+What a station sent stays in memory for a while: about an hour of one with 128 kbps, and less of one with more. So you can go back in it with the arrow keys or the bar, and `0` goes to the start of what's there. The time on the right says how far behind you are, and you can go forward again until only a few seconds are left. Pause holds it for about as long, and goes on from where you were. Choosing the station again goes back to what's on now.
+
+HLS streams (`.m3u8`) play as sound, whether they're on the air or finished. If one has several qualities, it takes the best without pictures, or else the sound of the smallest film. In a finished one you can jump anywhere, and one that's on the air is like a station.
 
 ## Other options
 
@@ -110,8 +112,8 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 ## What it doesn't do yet
 
-- From the web: pages such as YouTube's, addresses that need a password, and subtitles. Of streams in pieces, DASH, HLS whose pieces are MP4, and the pictures in any HLS.
-- Radio stations that send Ogg or FLAC, and very old SHOUTcast servers, which don't answer as web servers do. A playlist on the web plays as one song: the first in it that works.
+- From the web: pages such as YouTube's, addresses that need a password, and subtitles. Of streams in pieces, DASH, and the pictures in HLS.
+- Radio stations that send FLAC without Ogg around it.
 - An equalizer
 - The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac), though stations that send the same are.
 - Bare files of the sound that films have (.ac3, .eac3, .dts, .thd)
@@ -148,7 +150,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
 - `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
-- `src/air.blood`: the sound of radio stations and HLS, read as it's played. `pieces.blood` reads what an HLS stream says about its pieces, and unlocks them.
+- `src/air.blood`: the sound of radio stations and HLS, read as it's played. `pieces.blood` reads what an HLS stream says about its pieces, and unlocks them, and `pages.blood` takes Ogg apart as it comes.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles. `window_badges.blood` draws the labels beside a film's controls.
 - `src/about.blood`: the version, and those of the packages. A test fails if `package.blood` or `package.lock` says otherwise. `window_about.blood` shows them, and `trinity.blood` draws the packages' sign.
 - H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.

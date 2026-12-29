@@ -681,3 +681,93 @@ pub fn Reader.next(mut r: Reader, number: u64, mut out: Vec<u8>) -> Option<i64> 
     r.key = p.key
     .Some(when(r.lists[i], p.time + p.shift.to_i64()))
 }
+
+/// The most that a description can take in a film that comes bit by bit, and a packet of its sound.
+priv const FLOW_MOST: u64 = 16_777_216
+priv const END: u64 = 1 << 62
+
+/// An MP4 file that comes bit by bit and may never end, as streams have it. Only its first sound is taken out.
+pub struct Flow {
+    priv reader: Reader = Reader { path: "", size: END },
+    priv sound: Option<u64> = .None,
+    /// What has come but isn't done with, how much of its start is, and where in the stream it starts.
+    priv raw: Vec<u8> = [],
+    priv used: u64 = 0,
+    priv at: u64 = 0,
+    /// Up to here there's nothing but packets.
+    priv until: u64 = 0,
+}
+
+pub fn flow() -> Flow { Flow {} }
+
+/// Whether a stream that starts with `d` is one of those.
+pub fn flows(d: [u8]) -> bool { d.len() >= 8 && (match std.bytes.load_u32_be(d, 4) { FTYP | MOOV | MOOF | 0x73747970 | 0x73696478 => true, _ => false }) }
+
+/// Goes on at byte `at` of the stream. `head` is what came with the sound that's there.
+pub fn Flow.go(mut f: Flow, head: [u8], at: u64) {
+    f = Flow { at }
+    f.feed(head, mut [])
+    f.at = at
+    f.until = 0
+    f.raw.clear()
+    f.used = 0
+}
+
+/// Takes in what comes next, and adds what's in it to `out`.
+pub fn Flow.feed(mut f: Flow, d: [u8], mut out: Vec<bloodamp.air.Bit>) {
+    f.raw.push_bytes(d)
+    while f.step(mut out) {}
+    if f.used > 65536 { let rest: Vec<u8> = f.raw[f.used..].to_vec(); f.at += f.used; f.raw = rest; f.used = 0 }
+}
+
+/// Goes past the next thing in the stream. False if more has to come for that.
+priv fn Flow.step(mut f: Flow, mut out: Vec<bloodamp.air.Bit>) -> bool {
+    let have: u64 = f.raw.len() - f.used
+    let here: u64 = f.at + f.used
+    if here < f.until {
+        let to: u64 = f.until
+        if f.sound is .Some(i) && f.reader.lists[i].next < f.reader.lists[i].packets.len() {
+            let p: Packet = f.reader.lists[i].packets[f.reader.lists[i].next]
+            let size: u64 = p.size.to_u64()
+            if p.at < here || size > FLOW_MOST { f.reader.lists[i].next += 1; return true }
+            if p.at == here {
+                if have < size { return false }
+                out.push(.Packet { data: f.raw[f.used..f.used + size].to_vec() })
+                f.used += size
+                f.reader.lists[i].next += 1
+                return true
+            }
+            to = std.num.min(to, p.at)
+        }
+        f.used += std.num.min(to - here, have)
+        return have > 0
+    }
+    if have < 16 { return false }
+    let d: [u8] = f.raw[f.used..]
+    let size: u64 = std.bytes.load_u32_be(d, 0).to_u64()
+    let id: u32 = std.bytes.load_u32_be(d, 4)
+    let head: u64 = if size == 1 { 16 } else { 8 }
+    if size == 1 { size = std.bytes.load_u64_be(d, 8) }
+    if size == 0 { size = END - here }
+    // After damage it goes on where something starts that makes sense.
+    let named: bool = true
+    for i in 4..8u64 { if d[i] < 32 || d[i] > 126 { named = false } }
+    if !named || size < head || size > END - here { f.used += 1; return true }
+    if (id != MOOV && id != MOOF) || size > FLOW_MOST { f.until = here + size; return true }
+    if have < size { return false }
+    let e: [u8] = d[head..size]
+    if id == MOOV {
+        f.reader = Reader { path: "", size: END }
+        f.reader.learn(e)
+        f.sound = .None
+        for i in 0..f.reader.tracks.len() { if f.sound.is_none() && f.reader.tracks[i].kind == 2 { f.sound = .Some(i) } }
+        if f.sound is .Some(i) { out.push(.Track { t: f.reader.tracks[i].clone(), title: "", from: here, head: d[..size].to_vec() }) }
+    }
+    else {
+        for i in 0..f.reader.lists.len() { f.reader.lists[i].packets.clear(); f.reader.lists[i].next = 0 }
+        f.reader.learn_piece(e, here)
+        if f.sound.is_some() { out.push(.Start { at: here }) }
+    }
+    f.used += size
+    true
+}

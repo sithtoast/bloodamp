@@ -83,3 +83,14 @@ test "a list is opened for what's in it, and a folder isn't searched for lists" 
         assert l.len() == 5 && l[1].name == "a.mp3" && !l[1].list && l[2].list
     }
 }
+
+priv fn same(l: [(str, str)]) -> bool { let all: Vec<bloodamp.lists.Entry> = []; for (path, title) in l { all.push(bloodamp.lists.Entry { path: path.clone(), title: title.clone() }) }; bloodamp.lists.is_one(all) }
+
+test "one station on several servers is told from several songs" {
+    assert same([("http://ice1.a.com/groove", "SomaFM: Groove (#1): chilled"), ("http://ice2.a.com/groove", "SomaFM: Groove (#2): chilled")])
+    assert same([("http://1.2.3.4:80/", "(#1 - 10/500) Some Radio"), ("http://5.6.7.8:80/", "(#2 - 0/500) Some Radio")])
+    assert same([("http://a.com:80/x?y", ""), ("http://b.com/x?y", "")]) && same([("http://a.com:8000", ""), ("http://a.com:8002", "")])
+    assert !same([("http://a.com/1.mp3", ""), ("http://a.com/2.mp3", "")]) && !same([("http://a.com/x?1", ""), ("http://b.com/x?2", "")])
+    assert !same([("http://a.com/", "One Radio"), ("http://b.com/", "Another")]) && same([("http://a.com/", "(#1"), ("http://b.com/", "(#2")])
+    assert !same([]) && !same([("http://a.com/x", ""), ("http://a.com/x", "")])
+}

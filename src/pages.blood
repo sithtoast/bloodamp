@@ -1,0 +1,156 @@
+/// Ogg that comes bit by bit and may never end, as radio stations send it. It's Vorbis, Opus or FLAC. With every
+/// song a new stream can start, which says what that song is.
+namespace bloodamp.pages
+
+/// The most that a packet can hold.
+priv const MOST: u64 = 16_777_216
+
+@derive(Copy, Eq)
+priv enum Kind { Vorbis, Opus, Flac }
+
+pub struct Flow {
+    /// What has come but isn't done with, how much of its start is, and where it starts.
+    priv raw: Vec<u8> = [],
+    priv used: u64 = 0,
+    priv at: u64 = 0,
+    /// For checking pages.
+    priv table: Vec<u32> = [],
+    /// The stream that has the sound, what that is, and which page of it is next.
+    priv serial: Option<u32> = .None,
+    priv kind: Kind = .Vorbis,
+    priv next: Option<u32> = .None,
+    /// The packets it starts with, the pages they came on, and whether all have come.
+    priv heads: Vec<Vec<u8>> = [],
+    priv head: Vec<u8> = [],
+    priv from: u64 = 0,
+    priv ready: bool = false,
+    /// The start of a packet that goes on on the next page.
+    priv part: Vec<u8> = [],
+    priv open: bool = false,
+    /// How many pages were damaged.
+    pub bad: u64 = 0,
+}
+
+pub fn flow() -> Flow { Flow {} }
+
+/// Goes on at byte `at` of the stream. `head` is what came with the sound that's there.
+pub fn Flow.go(mut f: Flow, head: [u8], at: u64) {
+    let bad: u64 = f.bad
+    f = Flow { bad }
+    f.feed(head, mut [])
+    f.raw.clear()
+    f.used = 0
+    f.at = at
+    f.next = .None
+}
+
+/// Takes in what comes next, and adds what's in it to `out`.
+pub fn Flow.feed(mut f: Flow, d: [u8], mut out: Vec<bloodamp.air.Bit>) {
+    f.raw.push_bytes(d)
+    while f.step(mut out) {}
+    if f.used > 65536 { let rest: Vec<u8> = f.raw[f.used..].to_vec(); f.at += f.used; f.raw = rest; f.used = 0 }
+}
+
+@overflow(wrap)
+priv fn Flow.sum(mut f: Flow, d: [u8]) -> u32 {
+    if f.table.is_empty() {
+        for i in 0..256u32 { let x: u32 = i << 24; for _ in 0..8u64 { x = if x & 0x8000_0000 != 0 { x << 1 ^ 0x04c1_1db7 } else { x << 1 } }; f.table.push(x) }
+    }
+    let sum: u32 = 0
+    // The sum itself counts as nothing.
+    for i in 0..d.len() { sum = sum << 8 ^ f.table[(sum >> 24).to_u64() ^ (if i >= 22 && i < 26 { 0u64 } else { d[i].to_u64() })] }
+    sum
+}
+
+/// Goes past the next page. False if more has to come for that.
+priv fn Flow.step(mut f: Flow, mut out: Vec<bloodamp.air.Bit>) -> bool {
+    let have: u64 = f.raw.len() - f.used
+    if have < 27 { return false }
+    if !(f.raw[f.used..f.used + 4].eq(b"OggS") && f.raw[f.used + 4] == 0) { f.used += 1; return true }
+    let start: u64 = 27 + f.raw[f.used + 26].to_u64()
+    if have < start { return false }
+    let end: u64 = start
+    for i in 27..start { end += f.raw[f.used + i].to_u64() }
+    if have < end { return false }
+    let d: Vec<u8> = f.raw[f.used..f.used + end].to_vec()
+    if f.sum(d) != std.bytes.load_u32_le(d, 22) { f.bad += 1; f.used += 1; return true }
+    f.take(d, start, f.at + f.used, mut out)
+    f.used += end
+    true
+}
+
+/// Takes in a page whose contents start at `start`, and which is at `here` in the stream.
+priv fn Flow.take(mut f: Flow, d: [u8], start: u64, here: u64, mut out: Vec<bloodamp.air.Bit>) {
+    let flags: u8 = d[5]
+    let serial: u32 = std.bytes.load_u32_le(d, 14)
+    let number: u32 = std.bytes.load_u32_le(d, 18)
+    if flags & 2 != 0 {
+        let p: [u8] = d[start..]
+        let kind: Option<Kind> = if korotkoff.ogg.is_vorbis(p) { .Some(.Vorbis) } else if korotkoff.opus.is_head(p) { .Some(.Opus) } else if korotkoff.ogg.is_flac(p) && p.len() >= 51 { .Some(.Flac) } else { .None }
+        // If several start together, it's the first.
+        if kind is .Some(k) && (f.ready || f.heads.len() != 1) {
+            f.serial = .Some(serial)
+            f.kind = k
+            f.heads.clear()
+            f.head.clear()
+            f.from = here
+            f.ready = false
+            f.next = .None
+            f.open = false
+        }
+    }
+    if !(f.serial is .Some(s) && s == serial) { return }
+    if !(f.next is .Some(n) && n == number) { f.open = false }
+    f.next = .Some(if number == 0xffff_ffff { 0 } else { number + 1 })
+    let goes_on: bool = flags & 1 != 0
+    if f.ready { if !goes_on { out.push(.Start { at: here }) } } else { f.head.push_bytes(d) }
+    // The end of something whose start is missing is of no use.
+    let whole: bool = !goes_on || f.open
+    if !goes_on || !f.open { f.part.clear() }
+    let at: u64 = start
+    for i in 27..start {
+        let n: u64 = d[i].to_u64()
+        if whole && f.part.len() < MOST { f.part.push_bytes(d[at..at + n]) }
+        at += n
+        if n < 255 {
+            if whole && !f.part.is_empty() { let p: Vec<u8> = std.mem.replace(mut f.part, []); f.packet(p, mut out) }
+            f.part.clear()
+            whole = true
+        }
+    }
+    f.open = whole && start > 27 && d[start - 1] == 255
+}
+
+priv fn Flow.packet(mut f: Flow, move p: Vec<u8>, mut out: Vec<bloodamp.air.Bit>) {
+    if f.ready { out.push(.Packet { data: p }); return }
+    // FLAC doesn't always say how many there are before the sound.
+    let sound: bool = f.kind == .Flac && !f.heads.is_empty() && p[0] == 0xff
+    if !sound { f.heads.push(p.clone()) }
+    let count: u64 = f.heads.len()
+    let done: bool = match f.kind { .Vorbis => count == 3, .Opus => count == 2, .Flac => sound || (if count == 1 { p[13] } else { p[0] }) & 128 != 0 }
+    if !done { return }
+    f.ready = true
+    let info: korotkoff.pcm.Info = korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 0, channels: 0 } }
+    let t: bloodamp.webm.Track = bloodamp.webm.Track { kind: 2 }
+    match f.kind {
+        .Vorbis => {
+            t.codec = "A_VORBIS"
+            // The three as Matroska has them: how many more than one, how long each but the last is, and then all.
+            t.setup.push(2)
+            for i in 0..2u64 { for _ in 0..f.heads[i].len() / 255 { t.setup.push(255) }; t.setup.push((f.heads[i].len() % 255).to_u8()) }
+            for h in f.heads { t.setup.push_bytes(h) }
+            if f.heads[1].len() > 7 { korotkoff.tags.read_vorbis(f.heads[1][7..], mut info) }
+        },
+        .Opus => { t.codec = "A_OPUS"; t.setup = f.heads[0].clone(); if f.heads[1].len() > 8 { korotkoff.tags.read_vorbis(f.heads[1][8..], mut info) } },
+        .Flac => {
+            t.codec = "A_FLAC"
+            // Only what the sound is, marked as all there is.
+            t.setup = f.heads[0][9..51].to_vec()
+            t.setup[4] = 128
+            for i in 1..f.heads.len() { let h: Vec<u8> = f.heads[i].clone(); if h[0] & 127 == 4 && h.len() > 4 { korotkoff.tags.read_vorbis(h[4..], mut info) } }
+        },
+    }
+    let title: str = if info.title.is_empty() || info.artist.is_empty() { info.title.clone() } else { "${info.artist} - ${info.title}" }
+    out.push(.Track { t, title, from: f.from, head: f.head.clone() })
+    if sound { out.push(.Packet { data: p }) }
+}

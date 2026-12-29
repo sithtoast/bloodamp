@@ -1,7 +1,8 @@
 /// Sound that's on the air: a radio station, or the pieces of a stream one after the other. It's MP3, MP2 or AAC, frame after
-/// frame, on its own or among other things in an MPEG transport stream.
+/// frame, on its own or among other things in an MPEG transport stream, or packets of any kind in Ogg or in pieces of MP4.
 ///
-/// It's read as it's played, from a file that may never end. There's no way back in it, and no telling how long it is.
+/// It's read as it's played, from a file that may never end. Where in it which moment is only shows as it's read, so that's
+/// written down for those who want to hear something again.
 namespace bloodamp.air
 
 /// How much is read at once. A radio station with 32 kbps takes a quarter of a second for that.
@@ -9,8 +10,23 @@ pub const PIECE: u64 = 1024
 /// How far it looks for something that it can play, and how much it reads for one frame before there's silence instead.
 priv const FAR: u64 = 262_144
 priv const GAP: u64 = 131_072
+/// The same for MP4 and Ogg, where there can be pictures before the sound.
+priv const FAR_PACKED: u64 = 67_108_864
+/// How often it's written down where it is, and how close to what's happening now anyone can jump.
+priv const EACH: u64 = 1_000_000_000
+priv const CLOSE: u64 = 4_000_000_000
 
-priv enum Voice { Mp3 { d: korotkoff.mp3.Packets }, Mp2 { d: korotkoff.mp2.Packets }, Aac { d: korotkoff.aac.Decoder }, Silent }
+/// What's found in a stream of packets: that one can start here, that sound starts and what it is, or a packet of it.
+/// `head` is all that has to be known of the sound to go on with it elsewhere, and `from` is where that was.
+pub enum Bit { Start { at: u64 }, Track { t: bloodamp.webm.Track, title: str, from: u64, head: Vec<u8> }, Packet { data: Vec<u8> } }
+
+/// What the sound comes in.
+@derive(Copy, Eq)
+priv enum Form { Unknown, Bare, Packed, Mp4, Ogg }
+
+/// Sound that started at byte `from`.
+priv struct Link { from: u64, t: bloodamp.webm.Track, title: str, head: Vec<u8> }
+
 @derive(Copy, Eq)
 priv enum Kind { Mp3, Mp2, Aac }
 
@@ -28,13 +44,14 @@ pub struct Decoder {
     priv data: Vec<u8> = [],
     priv used: u64 = 0,
     priv skip: u64 = 0,
-    /// Whether it's a transport stream, and the numbers of its table and its sound there.
-    priv packed: Option<bool> = .None,
+    priv form: Form = .Unknown,
+    /// The numbers of a transport stream's table and of its sound.
     priv table: u64 = 0xffff,
     priv sound: u64 = 0xffff,
     /// What else has the sound, if it can't be played.
     priv other: str = "",
-    priv voice: Voice = .Silent,
+    priv voice: bloodamp.film.Voice = .Silent,
+    priv kind: Kind = .Mp3,
     /// How the frames start that belong to the voice.
     priv mark: [u8; 2] = [0; 2],
     /// The last frame was followed by another.
@@ -47,6 +64,23 @@ pub struct Decoder {
     priv since: u64 = 0,
     pub pos: u64 = 0,
     priv missed: u64 = 0,
+    /// For MP4 and Ogg: what takes them apart, what was found, and how much of that is done with.
+    priv mp4: bloodamp.mp4.Flow = bloodamp.mp4.flow(),
+    priv ogg: bloodamp.pages.Flow = bloodamp.pages.flow(),
+    priv bits: Vec<Bit> = [],
+    priv done: u64 = 0,
+    /// What the sound itself says is on.
+    pub on: str = "",
+    /// All sounds so far, if they come in packets, and which it is now.
+    priv links: Vec<Link> = [],
+    priv link: u64 = 0,
+    /// Moments, in billionths of a second, and the bytes they're at.
+    priv trail: Vec<(u64, u64)> = [],
+    /// How long it is in billionths of a second, or 0 if it's happening now.
+    pub lasts: u64 = 0,
+    /// Up to where to leave out what's heard on the way, unless byte `stop` comes first.
+    priv goal: u64 = 0,
+    priv stop: u64 = 0,
 }
 
 /// Bytes in a frame of MP3, or 0 if none starts here. One that doesn't say how long it is counts as none.
@@ -75,24 +109,124 @@ priv fn frame(d: [u8]) -> Option<Frame> {
 /// What has to be the same in all frames of one sound.
 priv fn mark(d: [u8], kind: Kind) -> [u8; 2] { if kind == .Aac { [d[2] & 0xfd, d[3] & 0xc0] } else { [d[1] & 0xfe, d[2] & 0x0c] } }
 
-/// Finds out what it is. Waits for as much as that takes.
-pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
-    let d: Decoder = Decoder { path: path.clone(), info: korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 0, channels: 0 } } }
+/// Finds out what it is. Waits for as much as that takes. `lasts` is how long it is, if that's known.
+pub fn open(path: str, lasts: u64) -> Decoder needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+    let d: Decoder = Decoder { path: path.clone(), lasts, info: korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 0, channels: 0 } } }
     loop {
-        if d.find() is .Some(f) { d.start(f)?; return d }
-        if d.packed is .Some(p) && !p && d.data.len() >= 4 && (d.data[..4].eq(b"OggS") || d.data[..4].eq(b"fLaC")) { d.other = if d.data[0] == 'O' { "Ogg" } else { "FLAC" } }
-        if d.over || d.at >= FAR || !d.other.is_empty() && d.sound == 0xffff {
+        if d.in_packets() { if d.starts() { d.begin()?; return d } }
+        else if d.find() is .Some(f) { d.start(f)?; return d }
+        if d.form == .Bare && d.data.len() >= 4 && d.data[..4].eq(b"fLaC") { d.other = "FLAC" }
+        if d.over || d.at >= (if d.in_packets() { FAR_PACKED } else { FAR }) || !d.other.is_empty() && d.sound == 0xffff {
             fail korotkoff.pcm.Error { why: if d.at == 0 { "it can't be read" } else if d.other.is_empty() { "it isn't a kind of stream Bloodamp knows" } else { "its sound is ${d.other}, which Bloodamp can't play yet in a stream" } }
         }
         d.read()
     }
 }
 
+priv fn Decoder.in_packets(d: Decoder) -> bool { d.form == .Mp4 || d.form == .Ogg }
+
+/// Whether another sound is next, and its first packet is there too.
+priv fn Decoder.starts(mut d: Decoder) -> bool {
+    while d.done < d.bits.len() {
+        match d.bits[d.done] { .Track { .. } => break, .Start { .. } => d.done += 1, .Packet { .. } => return false }
+    }
+    for i in d.done + 1..d.bits.len() { if d.bits[i] is .Packet { .. } { return true } }
+    false
+}
+
+/// Goes over to the sound that's next.
+priv fn Decoder.begin(mut d: Decoder) fails { korotkoff.pcm.Error } {
+    let first: Vec<u8> = []
+    let last: u64 = d.done
+    for i in d.done + 1..d.bits.len() { match d.bits[i] { .Packet { data } => { first = data.clone(); break }, .Track { .. } => last = i, .Start { .. } => () } }
+    let was: Bit = std.mem.replace(mut d.bits[last], .Start { at: 0 })
+    d.done = last + 1
+    let .Track { t, title, from, head } = move was else { return }
+    let h: bloodamp.film.Heard = try { bloodamp.film.voice_of(t, first)? } catch {
+        korotkoff.pcm.Error { why } => fail korotkoff.pcm.Error { why: if why.is_empty() { "it's a kind of sound that Bloodamp can't play yet in a stream" } else { why } },
+    }
+    let bloodamp.film.Heard { voice, format, name } = move h
+    let _ = korotkoff.pcm.check(format)?
+    d.voice = voice
+    let layout: str = if format.channels == 1 { "mono" } else if format.channels == 2 { "stereo" } else { "${format.channels} channels" }
+    d.info = korotkoff.pcm.Info { kind: name, format, title: d.info.title.clone(), artist: d.info.artist.clone(), note: "${format.rate} Hz, $layout" }
+    d.info.frames = d.frame(d.lasts)
+    d.on = title.clone()
+    // Going back brings up what's written down already.
+    for i in 0..d.links.len() { if d.links[i].from == from { d.link = i; return } }
+    d.links.push(Link { from, t, title, head })
+    d.link = d.links.len() - 1
+}
+
+/// The frame at a moment, and the other way round.
+priv fn Decoder.frame(d: Decoder, ns: u64) -> u64 { (ns.to_f64() / 1.0e9 * d.info.format.rate.to_f64() + 0.5).to_u64() }
+priv fn Decoder.moment(d: Decoder) -> u64 { (d.pos.to_f64() / d.info.format.rate.to_f64() * 1.0e9).to_u64() }
+
+/// Writes down that what comes next is at `byte`, where reading can start.
+priv fn Decoder.note(mut d: Decoder, byte: u64) {
+    if d.lasts > 0 || d.voice is .Silent { return }
+    let now: u64 = d.moment()
+    if d.trail.is_empty() || now >= d.trail[d.trail.len() - 1].0 + EACH && byte > d.trail[d.trail.len() - 1].1 { d.trail.push((now, byte)) }
+}
+
+/// About how many billionths of a second there are from where it is now to byte `end`.
+pub fn Decoder.ahead(d: Decoder, end: u64) -> u64 {
+    if d.trail.is_empty() || end <= d.at { return 0 }
+    let (from, to): ((u64, u64), (u64, u64)) = (d.trail[d.trail.len() - std.num.min(d.trail.len(), 60)], d.trail[d.trail.len() - 1])
+    if to.1 == from.1 { return 0 }
+    ((end - d.at).to_f64() / (to.1 - from.1).to_f64() * (to.0 - from.0).to_f64()).to_u64()
+}
+
+/// Goes to `frame`, or as close to it as what's kept allows.
+pub fn Decoder.seek(mut d: Decoder, frame: u64) needs { bloodamp.far.Web } {
+    let to: u64 = (frame.to_f64() / d.info.format.rate.to_f64() * 1.0e9).to_u64()
+    if d.lasts > 0 {
+        let .Some(w) = bloodamp.far.Web.go(d.path, to) else { return }
+        d.cut(w.0)
+        d.pos = d.frame(w.1)
+        d.goal = std.num.min(frame, d.info.frames)
+        d.stop = 0xffff_ffff_ffff_ffff
+        return
+    }
+    let (floor, end) = bloodamp.far.Web.kept(d.path)
+    let best: Option<(u64, u64)> = .None
+    for t in d.trail { if t.1 >= floor && (best.is_none() || t.0 <= to) { best = .Some(t) } }
+    let .Some(b) = best else { return }
+    // It's quicker to go on from here if that's on the way.
+    if frame < d.pos || b.1 > d.at { d.cut(b.1); d.pos = d.frame(b.0) }
+    d.goal = frame
+    let left: u64 = d.ahead(end)
+    d.stop = if left == 0 { d.at } else { d.at + ((end - std.num.min(end, d.at)).to_f64() * (left - std.num.min(left, CLOSE)).to_f64() / left.to_f64()).to_u64() }
+}
+
+/// Forgets what was read, to go on at byte `at`.
+priv fn Decoder.cut(mut d: Decoder, at: u64) {
+    d.at = at
+    d.raw.clear()
+    d.data.clear()
+    d.used = 0
+    d.skip = 0
+    d.sure = false
+    d.over = false
+    d.turned = false
+    d.since = 0
+    d.voice.cut()
+    if !d.in_packets() { return }
+    // Another sound may have been found already, but not heard.
+    d.bits.clear()
+    d.done = 0
+    let i: u64 = d.link
+    if d.lasts == 0 { for k in 0..d.links.len() { if k == 0 || d.links[k].from <= at { i = k } } }
+    let head: Vec<u8> = d.links[i].head.clone()
+    if d.form == .Mp4 { d.mp4.go(head, at) } else { d.ogg.go(head, at) }
+    if i != d.link { d.bits.push(.Track { t: d.links[i].t.clone(), title: d.links[i].title.clone(), from: d.links[i].from, head }) }
+}
+
 /// Gets ready for frames like the one that's next.
 priv fn Decoder.start(mut d: Decoder, f: Frame) fails { korotkoff.pcm.Error } {
     let p: [u8] = d.data[d.used..d.used + f.size]
     let kbps: u32 = 0
-    let (voice, info): (Voice, korotkoff.pcm.Info) = match f.kind {
+    let (voice, info): (bloodamp.film.Voice, korotkoff.pcm.Info) = match f.kind {
         .Mp3 => { let v: korotkoff.mp3.Packets = korotkoff.mp3.packets(p)?; let i: korotkoff.pcm.Info = v.info.clone(); (.Mp3 { d: v }, i) },
         .Mp2 => { let v: korotkoff.mp2.Packets = korotkoff.mp2.packets(p)?; let i: korotkoff.pcm.Info = v.info.clone(); (.Mp2 { d: v }, i) },
         .Aac => {
@@ -111,12 +245,13 @@ priv fn Decoder.start(mut d: Decoder, f: Frame) fails { korotkoff.pcm.Error } {
     let each: u64 = match f.kind { .Aac => 1024, .Mp2 => 1152, .Mp3 => if p[1] & 8 != 0 { 1152 } else { 576 } }
     if frames > 0 { kbps = std.num.min((bytes * 8 * info.format.rate.to_u64() / (frames * each) + 500) / 1000, 100_000).to_u32() }
     d.mark = mark(p, f.kind)
+    d.kind = f.kind
     d.voice = voice
     // What it's called stays.
     let (title, artist): (str, str) = (d.info.title.clone(), d.info.artist.clone())
     d.info = info
     d.info.kbps = kbps
-    d.info.frames = 0
+    d.info.frames = d.frame(d.lasts)
     d.info.title = title
     d.info.artist = artist
 }
@@ -128,9 +263,13 @@ pub fn Decoder.turn(mut d: Decoder) -> bool {
     d.voice = .Silent
     d.sure = false
     let was: u64 = d.info.format.rate.to_u64()
-    let .Some(f) = d.find() else { return false }
-    try { d.start(f)? } catch { korotkoff.pcm.Error { .. } => return false }
+    if d.in_packets() { try { d.begin()? } catch { korotkoff.pcm.Error { .. } => return false } }
+    else {
+        let .Some(f) = d.find() else { return false }
+        try { d.start(f)? } catch { korotkoff.pcm.Error { .. } => return false }
+    }
     d.pos = d.pos * d.info.format.rate.to_u64() / was
+    d.goal = d.goal * d.info.format.rate.to_u64() / was
     true
 }
 
@@ -151,19 +290,25 @@ priv fn Decoder.read(mut d: Decoder) needs { std.sys.Fs } {
 /// Takes in what was read.
 priv fn Decoder.take(mut d: Decoder, came: [u8]) {
     if d.used > 65536 { let rest: Vec<u8> = d.data[d.used..].to_vec(); d.data = rest; d.used = 0 }
-    if d.packed is .Some(p) && !p { d.data.push_bytes(came); return }
+    if d.form == .Bare { d.data.push_bytes(came); return }
     d.raw.push_bytes(came)
-    if d.packed.is_none() {
+    if d.form == .Unknown {
         if d.raw.len() < 189 { return }
-        let packed: bool = d.raw[0] == 0x47 && d.raw[188] == 0x47
-        d.packed = .Some(packed)
-        if !packed { d.data.push_bytes(d.raw); d.raw.clear(); return }
+        d.form = if d.raw[0] == 0x47 && d.raw[188] == 0x47 { .Packed } else if bloodamp.mp4.flows(d.raw) { .Mp4 } else if korotkoff.ogg.is_ogg(d.raw) { .Ogg } else { .Bare }
     }
+    if d.form != .Packed {
+        let all: Vec<u8> = std.mem.replace(mut d.raw, [])
+        if d.done >= d.bits.len() { d.bits.clear(); d.done = 0 }
+        match d.form { .Mp4 => d.mp4.feed(all, mut d.bits), .Ogg => d.ogg.feed(all, mut d.bits), _ => d.data.push_bytes(all) }
+        return
+    }
+    let from: u64 = d.at - d.raw.len()
     let at: u64 = 0
     while at + 188 <= d.raw.len() {
         // After damage it goes on where packets start again.
         if d.raw[at] != 0x47 { at += 1; continue }
         let p: Vec<u8> = d.raw[at..at + 188].to_vec()
+        if p[1] & 0x5f == 0x40 | (d.sound >> 8).to_u8() && p[2] == (d.sound & 255).to_u8() { d.note(from + at) }
         d.unpack(p)
         at += 188
     }
@@ -229,7 +374,7 @@ priv fn Decoder.find(mut d: Decoder) -> Option<Frame> {
             continue
         }
         let known: bool = !(d.voice is .Silent)
-        if frame(p) is .Some(f) && (!known || mark(p, f.kind) == d.mark && f.kind == d.kind()) {
+        if frame(p) is .Some(f) && (!known || mark(p, f.kind) == d.mark && f.kind == d.kind) {
             // The same bytes can be there by chance, but not twice at the right distance.
             if d.sure && f.size <= left { return .Some(f) }
             if left < f.size + 7 && !d.over { return .None }
@@ -262,32 +407,55 @@ priv fn row(d: [u8], f: Frame) -> Row {
     if at + g.size <= d.len() { .Yes } else { .Unknown }
 }
 
-priv fn Decoder.kind(d: Decoder) -> Kind { match d.voice { .Mp2 { .. } => .Mp2, .Aac { .. } => .Aac, _ => .Mp3 } }
+/// The next packet of the sound. Nothing, if more has to be read for that, or another sound comes first.
+priv fn Decoder.packet(mut d: Decoder) -> Option<Vec<u8>> {
+    if !d.in_packets() {
+        let .Some(f) = d.find() else { return .None }
+        d.note(d.at - (d.data.len() - d.used))
+        let p: Vec<u8> = d.data[d.used + f.head..d.used + f.size].to_vec()
+        d.used += f.size
+        return .Some(p)
+    }
+    while d.done < d.bits.len() {
+        // In MP4 each piece can say again what the sound is.
+        let again: bool = d.form == .Mp4 && !d.links.is_empty() && !(d.voice is .Silent) && (match d.bits[d.done] { .Track { t, .. } => t.codec == d.links[d.link].t.codec && t.setup == d.links[d.link].t.setup, _ => false })
+        if !again && d.bits[d.done] is .Track { .. } { d.turned = d.starts(); return .None }
+        let b: Bit = std.mem.replace(mut d.bits[d.done], .Start { at: 0 })
+        d.done += 1
+        match move b { .Start { at } => if at > 0 { d.note(at) }, .Packet { data } => return .Some(data), .Track { .. } => () }
+    }
+    .None
+}
 
 /// Adds the next piece of sound to `out`. Answers its length in frames, 0 at the end, or where another kind starts.
 pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs } {
     let read: u64 = 0
+    let channels: u64 = d.info.format.channels.to_u64()
     loop {
         if d.turned { return 0 }
-        if d.find() is .Some(f) {
+        if d.packet() is .Some(p) {
             d.gap = std.num.min(std.num.max(d.gap, read), GAP)
             d.since = 0
-            let p: Vec<u8> = d.data[d.used + f.head..d.used + f.size].to_vec()
-            d.used += f.size
-            let n: u64 = match move std.mem.replace(mut d.voice, .Silent) {
-                .Mp3 { d: v } => { let n: u64 = v.feed(p, mut out); d.voice = .Mp3 { d: v }; n },
-                .Mp2 { d: v } => { let n: u64 = v.feed(p, mut out); d.voice = .Mp2 { d: v }; n },
-                .Aac { d: v } => { let n: u64 = v.feed(p, mut out); d.voice = .Aac { d: v }; n },
-                .Silent => 0,
-            }
+            let from: u64 = out.len()
+            let n: u64 = d.voice.feed(p, mut out)
             if n == 0 { continue }
             d.pos += n
+            if d.pos <= d.goal { out.truncate(from); read = 0; continue }
+            // The rest of one that was only wanted in part.
+            if d.goal + n > d.pos {
+                n = d.pos - d.goal
+                let rest: Vec<f32> = out[out.len() - n * channels..].to_vec()
+                out.truncate(from)
+                for x in rest { out.push(x) }
+            }
+            d.goal = 0
             return n
         }
         if d.turned { continue }
-        if d.over || d.since > FAR * 8 { return 0 }
+        if d.over || d.since > (if d.in_packets() { FAR_PACKED } else { FAR * 8 }) { return 0 }
+        if d.at >= d.stop { d.goal = 0 }
         // Whoever plays it has other things to do, too.
-        if read >= GAP { for _ in 0..1024 * d.info.format.channels.to_u64() { out.push(0.0) }; d.pos += 1024; return 1024 }
+        if read >= GAP && d.goal == 0 { for _ in 0..1024 * channels { out.push(0.0) }; d.pos += 1024; return 1024 }
         let from: u64 = d.at
         d.read()
         read += d.at - from
@@ -295,7 +463,7 @@ pub fn Decoder.next(mut d: Decoder, mut out: Vec<f32>) -> u64 needs { std.sys.Fs
 }
 
 /// The part of the file, by its place and length, that `next` may read.
-pub fn Decoder.needs(d: Decoder) -> Vec<(u64, u64)> { if d.over { [] } else { [(d.at, std.num.max(PIECE * 4, d.gap * 2))] } }
+pub fn Decoder.needs(d: Decoder) -> Vec<(u64, u64)> { if d.over || d.turned || d.done < d.bits.len() && d.bits[d.bits.len() - 1] is .Packet { .. } { [] } else { [(d.at, std.num.max(PIECE * 4, d.gap * 2))] } }
 
 /// How many times something damaged was left out.
-pub fn Decoder.bad(d: Decoder) -> u64 { d.missed + match d.voice { .Mp3 { d } => d.bad, .Mp2 { d } => d.bad, .Aac { d } => d.bad, .Silent => 0 } }
+pub fn Decoder.bad(d: Decoder) -> u64 { d.missed + d.ogg.bad + d.voice.bad() }

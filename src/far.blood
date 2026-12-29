@@ -4,8 +4,9 @@
 /// happens in the background: first what someone waits for, and then what comes after what was read last. Only a
 /// part of a long film is in memory at a time.
 ///
-/// A radio station, or a stream in pieces, is a file too. It grows at its end for as long as someone listens, nobody can
-/// jump in it, and what was read is gone.
+/// A radio station, or a stream in pieces, is a file too. It grows at its end for as long as someone listens. What was read
+/// stays for a while, so that it can be heard again. If all pieces are known, anyone can jump: what comes from there goes
+/// on the end of the file too.
 namespace bloodamp.far
 
 /// A file is kept in parts this long.
@@ -30,6 +31,8 @@ priv const UNSAID: u64 = 167_772_160
 /// The most that a list or a key can hold, and a piece of a stream.
 priv const LIST: u64 = 4_194_304
 priv const PIECE: u64 = 67_108_864
+/// How much of what was heard is kept of something that's on the air: about an hour of a radio station.
+priv const HEARD: u64 = 67_108_864
 /// How many pieces before the newest it starts with when something is on the air, as others do.
 priv const BEHIND: u64 = 3
 /// Numbers for open files that the system never gives.
@@ -76,11 +79,19 @@ pub struct Far {
     /// What the station is called, and what it said was on from which byte on.
     priv station: str = "",
     priv titles: Vec<(u64, str)> = [],
+    /// The number of each piece and when it starts in billionths of a second, if there won't be any more, and when the last one ends.
+    priv cuts: Vec<(u64, u64)> = [],
+    priv lasts: u64 = 0,
+    /// Counts up when someone jumps.
+    priv era: u64 = 0,
+    /// The songs in it, if it's a list of those.
+    priv songs: Vec<bloodamp.lists.Entry> = [],
 }
 
-/// What's known of something that comes as it's played: whether it does, whether that's now, who sends it, and what's on.
+/// What's known of something that comes as it's played: whether it does, whether that's now, how many billionths of a second
+/// it lasts if not, who sends it, and what's on.
 @derive(Eq)
-pub struct Air { pub is: bool = false, pub live: bool = false, pub station: str = "", pub title: str = "" }
+pub struct Air { pub is: bool = false, pub live: bool = false, pub lasts: u64 = 0, pub station: str = "", pub title: str = "" }
 
 pub struct State { priv files: Vec<Far> = [], priv open: Vec<(i32, u64)> = [], priv count: u64 = 0, priv stop: bool = false, priv busy: u64 = 0 }
 
@@ -210,12 +221,33 @@ pub fn Far.put(mut f: Far, at: u64, d: [u8]) {
     }
 }
 
-/// Adds what has come to something that's on the air, and lets go of what was heard.
+/// Adds what has come to something that's on the air, and lets go of what was heard long ago. If it can be had again, that's
+/// right away.
 pub fn Far.add(mut f: Far, d: [u8]) {
     f.put(f.end, d)
     f.end += d.len()
     let read: u64 = if f.marks.is_empty() { 0 } else { f.marks[f.marks.len() - 1] }
-    while f.floor + PART * 2 <= read { if f.parts.remove(f.floor / PART) is .Some(q) { f.kept -= q.data.len() }; f.floor += PART }
+    let keep: u64 = if f.cuts.is_empty() { HEARD } else { PART * 2 }
+    while f.floor + keep <= read { if f.parts.remove(f.floor / PART) is .Some(q) { f.kept -= q.data.len() }; f.floor += PART }
+}
+
+/// Goes on with the piece that has the moment `to`. Answers from which byte on that will be there, and when it starts.
+pub fn Far.go(mut f: Far, to: u64) -> Option<(u64, u64)> {
+    if f.cuts.is_empty() { return .None }
+    let k: u64 = 0
+    for i in 0..f.cuts.len() { if f.cuts[i].1 <= to { k = i } }
+    f.era += 1
+    f.last = if k == 0 { .None } else { .Some(f.cuts[k - 1].0) }
+    f.parts.clear()
+    f.kept = 0
+    // A part only grows from its start.
+    f.end = (f.end + PART - 1) / PART * PART
+    f.floor = f.end
+    f.marks = [f.end]
+    f.waits.clear()
+    f.short = .None
+    f.size = .None
+    .Some((f.end, f.cuts[k].1))
 }
 
 /// What's on at byte `at`, as the station said.
@@ -377,6 +409,12 @@ pub shareable service Web {
     fn air(url: str, at: u64) -> Air
     /// If it does, starts it anew for whoever opens it next.
     fn tune(url: str)
+    /// Goes to a moment in it, in billionths of a second, if it has an end. Answers at which byte that goes on, and from when.
+    fn go(url: str, to: u64) -> Option<(u64, u64)>
+    /// Which bytes of it are kept: from the first up to the second.
+    fn kept(url: str) -> (u64, u64)
+    /// The songs at that address, if it's a list of them.
+    fn songs(url: str) -> Vec<bloodamp.lists.Entry>
     /// Forgets all files but these and those that are open.
     fn keep(urls: [str])
     /// Forgets all, and fetches no more.
@@ -391,6 +429,9 @@ pub layer Live(move state: std.sync.Shared<std.sync.Mutex<State>>, move work: st
     fn skip(url: str) { let s: Store = hold(state, work); defer s.close(); s.skip(url) }
     fn air(url: str, at: u64) -> Air { let s: Store = hold(state, work); defer s.close(); s.air(url, at) }
     fn tune(url: str) { let s: Store = hold(state, work); defer s.close(); s.tune(url) }
+    fn go(url: str, to: u64) -> Option<(u64, u64)> { let s: Store = hold(state, work); defer s.close(); s.go(url, to) }
+    fn kept(url: str) -> (u64, u64) { let s: Store = hold(state, work); defer s.close(); s.kept(url) }
+    fn songs(url: str) -> Vec<bloodamp.lists.Entry> { let s: Store = hold(state, work); defer s.close(); s.songs(url) }
     fn keep(urls: [str]) { let s: Store = hold(state, work); defer s.close(); s.keep(urls) }
     fn stop() { let s: Store = hold(state, work); defer s.close(); s.stop() }
 }
@@ -412,10 +453,19 @@ priv fn Store.retry(s: Store, url: str) {
 priv fn Store.skip(s: Store, url: str) { s.state.with_mutex { t => if t.find(url) is .Some(i) { t.files[i].skips += 1; t.files[i].waits.clear(); t.files[i].marks.clear(); t.files[i].short = .None } } }
 
 priv fn Store.air(s: Store, url: str, at: u64) -> Air {
-    s.state.with_mutex { t => if t.find(url) is .Some(i) && t.files[i].air { Air { is: true, live: t.files[i].live, station: t.files[i].station.clone(), title: t.files[i].title(at) } } else { Air {} } }
+    s.state.with_mutex { t => if t.find(url) is .Some(i) && t.files[i].air { Air { is: true, live: t.files[i].live, lasts: t.files[i].lasts, station: t.files[i].station.clone(), title: t.files[i].title(at) } } else { Air {} } }
 }
 
 priv fn Store.tune(s: Store, url: str) { s.state.with_mutex { t => if t.find(url) is .Some(i) && t.files[i].air { let id: u64 = t.files[i].id; t.files.retain { f => f.id != id } } } }
+
+priv fn Store.go(s: Store, url: str, to: u64) -> Option<(u64, u64)> {
+    let where: Option<(u64, u64)> = s.state.with_mutex { t => if t.find(url) is .Some(i) { t.files[i].go(to) } else { .None } }
+    s.wake()
+    where
+}
+
+priv fn Store.kept(s: Store, url: str) -> (u64, u64) { s.state.with_mutex { t => if t.find(url) is .Some(i) { (t.files[i].floor, t.files[i].end) } else { (0, 0) } } }
+priv fn Store.songs(s: Store, url: str) -> Vec<bloodamp.lists.Entry> { s.state.with_mutex { t => if t.find(url) is .Some(i) { t.files[i].songs.clone() } else { [] } } }
 
 priv fn Store.keep(s: Store, urls: [str]) {
     s.state.with_mutex { t =>
@@ -452,6 +502,9 @@ pub layer None: Web {
     fn skip(url: str) {}
     fn air(url: str, at: u64) -> Air { Air {} }
     fn tune(url: str) {}
+    fn go(url: str, to: u64) -> Option<(u64, u64)> { .None }
+    fn kept(url: str) -> (u64, u64) { (0, 0) }
+    fn songs(url: str) -> Vec<bloodamp.lists.Entry> { [] }
     fn keep(urls: [str]) {}
     fn stop() {}
 }
@@ -461,6 +514,44 @@ pub layer None: Web {
 priv enum Task { Stop, Nothing, Fetch { id: u64 } }
 @derive(Copy)
 priv enum Want { Gone, Nothing, At { p: u64 } }
+
+/// The oldest radio servers answer with "ICY 200 OK", and some newer ones end that line as nothing on the web should, or say
+/// that what follows is packed in no way at all. So that's put into words that everyone understands. Nothing if it's fine.
+pub fn tidy(d: [u8]) -> Option<Vec<u8>> {
+    let end: u64 = std.bytes.find(d, 0, std.num.min(d.len(), 200), b"\n")
+    if end == std.num.min(d.len(), 200) || end < 10 { return .None }
+    let old: bool = d[..10].eq(b"ICY 200 OK")
+    if !old && !d[..7].eq(b"HTTP/1.") { return .None }
+    let line: u64 = if d[end - 1] == 13 { end - 1 } else { end }
+    let out: Vec<u8> = if old { b"HTTP/1.0".to_vec() } else { [] }
+    out.push_bytes(d[if old { 3u64 } else { 0 }..line])
+    out.push_bytes(b"\r\n")
+    let unpacked: [u8] = b"\r\nTransfer-Encoding: identity\r\n"
+    let stop: u64 = std.bytes.find(d, line, d.len(), b"\r\n\r\n")
+    let at: u64 = std.bytes.find(d, line, stop, unpacked)
+    if at < stop { out.push_bytes(d[end + 1..at + 2]); out.push_bytes(d[at + unpacked.len()..]) } else { out.push_bytes(d[end + 1..]) }
+    if out.len() == d.len() { .None } else { .Some(out) }
+}
+
+/// Tidies what comes in, as it is and out of secure connections.
+pub layer Tidy: std.sys.Net needs { std.sys.Net } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let from: u64 = into.len()
+        let n: u64 = std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+        let .Some(d) = tidy(into.view_range(from, from + n)) else { return n }
+        into.truncate(from)
+        into.push_bytes(d)
+        d.len()
+    }
+    ..
+}
+pub layer TidyTls: http.Tls needs { http.Tls } {
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } {
+        let .Some(d) = http.Tls.read_within(s, max_bytes, timeout_ns)? else { return .None }
+        .Some(tidy(d) ?? d)
+    }
+    ..
+}
 
 /// Fetches what's needed until it's told to stop. Several can do this at once, each with a file of its own.
 pub fn work(state: std.sync.Shared<std.sync.Mutex<State>>, work: std.sync.Shared<std.sync.Semaphore>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
@@ -482,7 +573,7 @@ pub fn work(state: std.sync.Shared<std.sync.Mutex<State>>, work: std.sync.Shared
             .Stop => return,
             .Nothing => s.nap(),
             .Fetch { id } => {
-                provide { http.DnsLookup, http.tls.Live } { s.serve(id) }
+                provide { Tidy } { provide { http.DnsLookup, http.tls.Live } { provide { TidyTls } { s.serve(id) } } }
                 s.state.with_mutex { t => t.busy -= 1; for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].taken = false } } }
             },
         }
@@ -531,10 +622,19 @@ priv fn Store.receive(s: Store, id: u64, move r: Reply, from: u64, deep: u64) ne
     let text: str = bloodamp.lists.text(all_of(move r, .None, LIST)?)
     if bloodamp.lists.is_pieces(text.trim()) { s.follow_pieces(id, text, at)?; return }
     let trouble: Trouble = Trouble { why: "there's nothing to play in that list", last: true }
-    // Stations often have several servers. The first that works will do.
+    let entries: Vec<bloodamp.lists.Entry> = []
     for e in bloodamp.lists.parse(text, "") ?? [] {
-        if s.want(id) is .Gone { return }
         let to: str = try { next(at, e.path)? } catch { _ => continue }
+        entries.push(bloodamp.lists.Entry { path: to, title: e.title.clone() })
+    }
+    if entries.len() > 1 && !bloodamp.lists.is_one(entries) {
+        s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].songs = entries.clone(); t.files[i].told = true; t.files[i].size = .Some(0) } } }
+        return
+    }
+    // Stations often have several servers. The first that works will do.
+    for e in entries {
+        if s.want(id) is .Gone { return }
+        let to: str = e.path.clone()
         s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].listed = true; if t.files[i].station.is_empty() { t.files[i].station = korotkoff.tags.clean(e.title) } } } }
         try { let r: Reply = ask(to, from, .None)?; s.receive(id, move r, from, deep + 1)?; return } catch { Trouble { why, last } => trouble = Trouble { why, last } }
         // Once something was heard, it's for those who listen to try again.
@@ -595,41 +695,57 @@ priv fn Store.follow_pieces(s: Store, id: u64, text: str, at: str) needs { http.
         text = bloodamp.lists.text(fetch(at, .None, LIST)?)
     }
     let key: (str, Vec<u8>) = ("", [])
+    let head: Option<bloodamp.pieces.Head> = .None
+    let first: bool = true
+    let any: bool = false
     loop {
         let sheet: bloodamp.pieces.Sheet = bloodamp.pieces.read(text)
         if !sheet.why.is_empty() { fail Trouble { why: sheet.why.clone(), last: true } }
         if sheet.pieces.is_empty() && sheet.done { fail Trouble { why: "there's nothing to play in that list", last: true } }
-        let last: Option<u64> = s.state.with_mutex { t =>
-            let v: Option<u64> = .None
-            for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].air = true; t.files[i].live = !sheet.done; v = t.files[i].last } }
-            v
+        let (era, last): (u64, Option<u64>) = s.state.with_mutex { t =>
+            for i in 0..t.files.len() {
+                if t.files[i].id != id { continue }
+                // What was there from the start can be gone through at will.
+                if first && sheet.done && !t.files[i].air { t.files[i].learn(sheet.pieces) }
+                t.files[i].air = true
+                t.files[i].live = !sheet.done
+                return (t.files[i].era, t.files[i].last)
+            }
+            (0, .None)
         }
+        first = false
         let n: u64 = sheet.pieces.len()
         // Numbers that are far behind mean that whoever sends it has started over.
         if last is .Some(l) && n > 0 && !sheet.done && sheet.pieces[n - 1].number + n < l { last = .None }
         let from: u64 = if last is .Some(l) { l + 1 } else if n == 0 { 0 } else if sheet.done { sheet.pieces[0].number } else { sheet.pieces[n - std.num.min(n, BEHIND)].number }
-        let any: bool = false
+        let jumped: bool = false
+        any = false
         for p in sheet.pieces {
             if p.number < from { continue }
             loop { match s.want(id) { .Gone => return, .At { .. } => break, .Nothing => s.nap() } }
+            if s.era(id) != era { jumped = true; break }
             let d: Vec<u8> = []
             try {
-                d = fetch(beside(at, p.url)?, p.part, PIECE)?
-                if p.lock is .Some(l) {
-                    let to: str = beside(at, l.url)?
-                    if key.0 != to { key = (to, fetch(to, .None, 1024)?) }
-                    let .Some(open) = bloodamp.pieces.unlock(d, key.1, l.start ?? counted(p.number)) else { fail Trouble { why: "it's locked, and its key doesn't fit", last: true } }
-                    d = open
-                }
+                if p.head is .Some(h) && head != p.head { d = piece(at, h.url, h.part, h.lock, p.number, mut key)? }
+                d.push_bytes(piece(at, p.url, p.part, p.lock, p.number, mut key)?)
             } catch {
                 // A piece that's gone is left out while others follow.
-                Trouble { why, last } => { if last && !sheet.done { s.passed(id, p.number) }; fail Trouble { why, last: last && sheet.done } }
+                Trouble { why, last } => {
+                    if s.era(id) != era { jumped = true; break }
+                    if last && !sheet.done { let _ = s.passed(id, era, p.number, []) }
+                    fail Trouble { why, last: last && sheet.done }
+                }
             }
-            s.passed(id, p.number)
-            s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].add(d); t.files[i].told = true; t.files[i].tries = 0 } } }
+            if !s.passed(id, era, p.number, d) { jumped = true; break }
+            head = p.head.clone()
             any = true
         }
-        if sheet.done { s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].size = .Some(t.files[i].end) } } }; return }
+        if !jumped && sheet.done {
+            jumped = s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { if t.files[i].era != era { return true }; t.files[i].size = .Some(t.files[i].end) } }; false }
+            if !jumped { return }
+        }
+        // Whoever has jumped may not know what the pieces there are.
+        if jumped { head = .None; continue }
         // The text changes about as often as a piece lasts.
         let until: u64 = std.sys.Clock.now() + std.num.max(sheet.longest, 1) * (if any { 1_000_000_000 } else { 500_000_000 })
         while std.sys.Clock.now() < until { if s.want(id) is .Gone { return }; s.nap() }
@@ -638,7 +754,37 @@ priv fn Store.follow_pieces(s: Store, id: u64, text: str, at: str) needs { http.
     }
 }
 
-priv fn Store.passed(s: Store, id: u64, n: u64) { s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].last = .Some(n) } } } }
+/// Fetches a piece, and opens it if it's locked. `key` is the last one that was needed, and where that is.
+priv fn piece(at: str, url: str, part: Option<(u64, u64)>, lock: Option<bloodamp.pieces.Lock>, number: u64, mut key: (str, Vec<u8>)) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Trouble } {
+    let d: Vec<u8> = fetch(beside(at, url)?, part, PIECE)?
+    let .Some(l) = lock else { return d }
+    let to: str = beside(at, l.url)?
+    if key.0 != to { key = (to, fetch(to, .None, 1024)?) }
+    bloodamp.pieces.unlock(d, key.1, l.start ?? counted(number)) ?? fail Trouble { why: "it's locked, and its key doesn't fit", last: true }
+}
+
+/// Remembers when each piece starts.
+pub fn Far.learn(mut f: Far, pieces: [bloodamp.pieces.Piece]) {
+    let at: u64 = 0
+    for p in pieces { f.cuts.push((p.number, at)); at += p.lasts }
+    f.lasts = at
+    if at == 0 { f.cuts.clear() }
+}
+
+priv fn Store.era(s: Store, id: u64) -> u64 { s.state.with_mutex { t => let v: u64 = 0; for f in t.files { if f.id == id { v = f.era } }; v } }
+
+/// Adds piece `n`, unless someone has jumped since it was needed. False if so.
+priv fn Store.passed(s: Store, id: u64, era: u64, n: u64, d: [u8]) -> bool {
+    s.state.with_mutex { t =>
+        for i in 0..t.files.len() {
+            if t.files[i].id != id { continue }
+            if t.files[i].era != era { return false }
+            t.files[i].last = .Some(n)
+            if !d.is_empty() { t.files[i].add(d); t.files[i].told = true; t.files[i].tries = 0 }
+        }
+        true
+    }
+}
 
 /// What a lock starts with if nothing else is said: the piece's number.
 priv fn counted(n: u64) -> [u8; 16] {

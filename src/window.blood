@@ -52,6 +52,8 @@ pub struct View {
     pub song: u64 = 0,
     pub at_ms: u64 = 0,
     pub long_ms: u64 = 0,
+    /// It's happening now, and `long_ms` is all of it so far.
+    pub live: bool = false,
     pub playing: bool = false,
     pub volume: u32 = 0,
     /// What there is to read on a film's picture.
@@ -678,7 +680,7 @@ priv fn Window.draw_time(mut w: Window, v: View, l: Layout) {
     let base: f32 = l.time + 4.0 * u
     let _ = w.text.write_even(mut w.c, bloodamp.screen.clock(at / 1000), l.left, base, 12.0 * u, TEXT)
     if v.long_ms > 0 {
-        let long: str = bloodamp.screen.clock(v.long_ms / 1000)
+        let long: str = if v.live { "-${bloodamp.screen.clock((v.long_ms - std.num.min(at, v.long_ms)) / 1000)}" } else { bloodamp.screen.clock(v.long_ms / 1000) }
         let wide: f32 = w.text.width_even(long, 12.0 * u)
         let _ = w.text.write_even(mut w.c, long, l.right - wide, base, 12.0 * u, DIM)
     }

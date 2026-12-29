@@ -3,6 +3,7 @@
 namespace bloodamp.pieces
 
 /// How a piece is locked: where the key is, and what else it takes, if the text says.
+@derive(Eq)
 pub struct Lock { pub url: str, pub start: Option<[u8; 16]> = .None }
 
 pub struct Piece {
@@ -12,7 +13,14 @@ pub struct Piece {
     pub lock: Option<Lock> = .None,
     /// Where in the file it is, and how long, if it isn't all of it.
     pub part: Option<(u64, u64)> = .None,
+    /// How many billionths of a second it lasts.
+    pub lasts: u64 = 0,
+    /// What has to come before it, if it's MP4: the description of what's in it.
+    pub head: Option<Head> = .None,
 }
+
+@derive(Eq)
+pub struct Head { pub url: str, pub part: Option<(u64, u64)> = .None, pub lock: Option<Lock> = .None }
 
 /// Where the pieces are.
 pub struct Sheet {
@@ -88,12 +96,21 @@ pub fn read(text: str) -> Sheet {
     let lock: Option<Lock> = .None
     let part: Option<(u64, u64)> = .None
     let after: u64 = 0
+    let head: Option<Head> = .None
+    let lasts: u64 = 0
     for l in text.lines() {
         let line: str = l.trim()
         if line.starts_with("#EXT-X-TARGETDURATION:") { s.longest = std.num.min(number(line[22..]) ?? 0, 600) }
         else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { next = std.num.min(number(line[22..]) ?? 0, 1 << 60) }
         else if line.starts_with("#EXT-X-ENDLIST") { s.done = true }
-        else if line.starts_with("#EXT-X-MAP:") { s.why = "its pieces are MP4, which Bloodamp can't play yet" }
+        else if line.starts_with("#EXT-X-MAP:") {
+            let where: str = told(line, "BYTERANGE")
+            head = .Some(Head { url: told(line, "URI"), part: if where.is_empty() { .None } else { range(where, 0) }, lock: lock.clone() })
+        }
+        else if line.starts_with("#EXTINF:") {
+            let long: f64 = std.num.parse_f64(line[8..line.find(",") ?? line.len()].trim()) ?? 0.0
+            lasts = if long > 0.0 && long < 100_000.0 { (long * 1.0e9).to_u64() } else { 0 }
+        }
         else if line.starts_with("#EXT-X-KEY:") {
             let how: str = told(line, "METHOD")
             if how == "NONE" { lock = .None }
@@ -101,19 +118,24 @@ pub fn read(text: str) -> Sheet {
             else { s.why = "it's locked" }
         }
         else if line.starts_with("#EXT-X-BYTERANGE:") {
-            let said: str = line[17..].clone()
-            let at: u64 = said.find("@") ?? said.len()
-            let n: u64 = number(said[..at]) ?? 0
-            let from: u64 = if at < said.len() { number(said[at + 1..]) ?? 0 } else { after }
-            if n > 0 && n < 1 << 40 && from < 1 << 60 { part = .Some((from, n)); after = from + n }
+            if range(line[17..], after) is .Some(w) { part = .Some(w); after = w.0 + w.1 }
         }
         else if !line.is_empty() && !line.starts_with("#") {
-            s.pieces.push(Piece { number: next, url: line, lock: lock.clone(), part })
+            s.pieces.push(Piece { number: next, url: line, lock: lock.clone(), part, lasts, head: head.clone() })
             next += 1
             part = .None
+            lasts = 0
         }
     }
     s
+}
+
+/// Where something is in a file and how long it is, from "length@start". Without a start it's at `after`.
+priv fn range(said: str, after: u64) -> Option<(u64, u64)> {
+    let at: u64 = said.find("@") ?? said.len()
+    let n: u64 = number(said[..at]) ?? 0
+    let from: u64 = if at < said.len() { number(said[at + 1..]) ?? 0 } else { after }
+    if n > 0 && n < 1 << 40 && from < 1 << 60 { .Some((from, n)) } else { .None }
 }
 
 /// Sixteen bytes, written as 0x and up to 32 digits.
