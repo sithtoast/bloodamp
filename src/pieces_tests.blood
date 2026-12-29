@@ -9,7 +9,7 @@ test "what a line says is found by its name" {
 }
 
 test "the best sound is chosen, without pictures if that can be" {
-    let sound: str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nlow\n#EXT-X-STREAM-INF:BANDWIDTH=320000,CODECS=\"mp4a.40.2\"\nhigh\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"mp4a.40.5\"\ndull\n"
+    let sound: str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nlow\n#EXT-X-STREAM-INF:BANDWIDTH=320000,CODECS=\"mp4a.40.2\"\nhigh\n#EXT-X-STREAM-INF:BANDWIDTH=48000,CODECS=\"mp4a.40.5\"\nlowest\n"
     assert choose(sound) == .Some("high")
     let films: str = "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nbig\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180\nsmall\n"
     assert choose(films) == .Some("small")

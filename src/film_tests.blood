@@ -180,5 +180,5 @@ test "a film's labels say how large it is, whether it's HDR, and what its sound 
     }
     assert bloodamp.film.sound_label("AAC", 2) == "AAC stereo" && bloodamp.film.sound_label("AC-3", 1) == "AC-3 mono"
     assert bloodamp.film.sound_label("DTS-HD Master Audio", 8) == "DTS-HD MA 7.1" && bloodamp.film.sound_label("TrueHD", 6) == "TrueHD 5.1"
-    assert bloodamp.film.sound_label("HE-AAC without its high tones", 2) == "HE-AAC stereo" && bloodamp.film.sound_label("Opus", 4) == "Opus, 4 channels"
+    assert bloodamp.film.sound_label("HE-AAC v2", 2) == "HE-AAC stereo" && bloodamp.film.sound_label("Opus", 4) == "Opus, 4 channels"
 }

@@ -226,6 +226,7 @@ priv fn Decoder.cut(mut d: Decoder, at: u64) {
 priv fn Decoder.start(mut d: Decoder, f: Frame) fails { korotkoff.pcm.Error } {
     let p: [u8] = d.data[d.used..d.used + f.size]
     let kbps: u32 = 0
+    let each: u64 = 1152
     let (voice, info): (bloodamp.film.Voice, korotkoff.pcm.Info) = match f.kind {
         .Mp3 => { let v: korotkoff.mp3.Packets = korotkoff.mp3.packets(p)?; let i: korotkoff.pcm.Info = v.info.clone(); (.Mp3 { d: v }, i) },
         .Mp2 => { let v: korotkoff.mp2.Packets = korotkoff.mp2.packets(p)?; let i: korotkoff.pcm.Info = v.info.clone(); (.Mp2 { d: v }, i) },
@@ -234,6 +235,15 @@ priv fn Decoder.start(mut d: Decoder, f: Frame) fails { korotkoff.pcm.Error } {
             let channels: u8 = (p[2] & 1) << 2 | p[3] >> 6
             let rate: u8 = p[2] >> 2 & 15
             let v: korotkoff.aac.Decoder = korotkoff.aac.decoder([((p[2] >> 6) + 1) << 3 | rate >> 1, (rate & 1) << 7 | channels << 3])?
+            // Only what's in the frames tells of high tones.
+            let at: u64 = d.used
+            for _ in 0..50 {
+                let .Some(g) = frame(d.data[at..]) else { break }
+                if at + g.size > d.data.len() { break }
+                if v.look(d.data[at + (if d.data[at + 1] & 1 == 1 { 7u64 } else { 9 })..at + g.size]) { break }
+                at += g.size
+            }
+            each = v.frames()
             let i: korotkoff.pcm.Info = v.info.clone()
             (.Aac { d: v }, i)
         },
@@ -242,7 +252,7 @@ priv fn Decoder.start(mut d: Decoder, f: Frame) fails { korotkoff.pcm.Error } {
     // The first few frames tell about how fast it comes.
     let (bytes, frames, at) = (0u64, 0u64, d.used)
     while frames < 50 && at < d.data.len() { let .Some(g) = frame(d.data[at..]) else { break }; bytes += g.size; frames += 1; at += g.size }
-    let each: u64 = match f.kind { .Aac => 1024, .Mp2 => 1152, .Mp3 => if p[1] & 8 != 0 { 1152 } else { 576 } }
+    if f.kind == .Mp3 && p[1] & 8 == 0 { each = 576 }
     if frames > 0 { kbps = std.num.min((bytes * 8 * info.format.rate.to_u64() / (frames * each) + 500) / 1000, 100_000).to_u32() }
     d.mark = mark(p, f.kind)
     d.kind = f.kind

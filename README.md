@@ -6,9 +6,9 @@ It plays:
 
 - WAV, FLAC, MP2, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file
 - Tracker music: MOD, S3M, XM and IT
-- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9, AV1, MPEG-4 (Xvid, DivX) or VC-1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC, MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
+- Video: MP4 and QuickTime (.mov) files, WebM, and Matroska (.mkv), with H.264, H.265 (HEVC), VP8, VP9, AV1, MPEG-4 (Xvid, DivX) or VC-1 pictures. H.265, VP9 and AV1 can have up to 12 bits a colour, and HDR films (HDR10 and HLG) are brought down to what a common screen shows. Their sound can be AAC (HE-AAC too), MP2, MP3, FLAC, Vorbis, Opus, AC-3 (Dolby Digital), E-AC-3 (Dolby Digital Plus), DTS, DTS-HD Master Audio, TrueHD or MLP, with up to 7.1 channels.
 - Text subtitles in MP4 and Matroska films, and in `.srt` files beside them
-- M4A: AAC or Apple Lossless (ALAC) sound on its own
+- M4A: AAC, HE-AAC or Apple Lossless (ALAC) sound on its own
 - Playlists: M3U and PLS, and what Apple's Music writes when it exports a playlist or the library as XML
 - Radio stations on the web, and streams in pieces (HLS), of which you can hear again what was just on
 
@@ -67,7 +67,7 @@ An address has to be that of the file itself, starting with `https://` or `http:
 
 Fetching is done by Blood's own packages, so that's all Blood too. They're young, and their encryption hasn't been checked by outside experts: don't rely on it for anything secret. They only know TLS 1.3 and IPv4, so some older servers can't be reached.
 
-The address of a radio station plays too, or that of the `.pls` or `.m3u` file that most stations offer. If that has one station on several servers, Bloodamp takes the first that works. If it has several songs or stations, they're all added to the list. Stations can send MP3, MP2, AAC, or Vorbis, Opus or FLAC in Ogg, and the window shows what they say is on.
+The address of a radio station plays too, or that of the `.pls` or `.m3u` file that most stations offer. If that has one station on several servers, Bloodamp takes the first that works. If it has several songs or stations, they're all added to the list. Stations can send MP3, MP2, AAC, AAC+ (HE-AAC), or Vorbis, Opus or FLAC in Ogg, and the window shows what they say is on.
 
 What a station sent stays in memory for a while: about an hour of one with 128 kbps, and less of one with more. So you can go back in it with the arrow keys or the bar, and `0` goes to the start of what's there. The time on the right says how far behind you are, and you can go forward again until only a few seconds are left. Pause holds it for about as long, and goes on from where you were. Choosing the station again goes back to what's on now.
 
@@ -115,7 +115,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - From the web: pages such as YouTube's, addresses that need a password, and subtitles. Of streams in pieces, DASH, and the pictures in HLS.
 - Radio stations that send FLAC without Ogg around it.
 - An equalizer
-- The high tones of HE-AAC, a kind of AAC for few bits a second: it sounds dull, and `--info` says so where the file does. The rarer kinds (Main, LTP, xHE-AAC) aren't played at all, and neither are bare AAC files (.aac), though stations that send the same are.
+- The rarer kinds of AAC (Main, LTP, xHE-AAC), and bare AAC files (.aac), though stations that send the same are played.
 - Bare files of the sound that films have (.ac3, .eac3, .dts, .thd)
 - The moving sounds of Atmos and DTS:X. Such films play as the 5.1 or 7.1 that's in them too.
 - On macOS, changing from surround loudspeakers to headphones during a film isn't tested. If speech becomes quiet, quit Bloodamp and open the film again.
@@ -145,7 +145,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 ## Layout
 
 - `src/sound.blood`, `desk.blood`, `wait.blood`: the sound output, the window and waiting for either, on all systems. On Linux they use `pulse.blood` and `x11.blood`, on Windows `wave.blood` and `glass.blood`, and on macOS `queue.blood` and `cocoa.blood`. `win.blood` and `mac.blood` list the functions of Windows and macOS that are called.
-- Sound comes from [Korotkoff](https://github.com/sithtoast/korotkoff), and DTS, TrueHD and MLP from [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). Both are packages that began as the decoders here. ALAC is still in `src/alac.blood`. `src/song.blood` picks the decoder for a file, and `save.blood` writes what comes out to a file.
+- Sound comes from [Korotkoff](https://github.com/sithtoast/korotkoff), and DTS, TrueHD and MLP from [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). Both are packages that began as the decoders here. `src/song.blood` picks the decoder for a file, and `save.blood` writes what comes out to a file.
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
@@ -172,7 +172,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 
 The MP3 decoder follows [minimp3](https://github.com/lieff/minimp3), and its tables are converted from there. minimp3 is in the public domain (CC0 1.0).
 
-The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification, and those for AV1 the AV1 Bitstream & Decoding Process Specification by the Alliance for Open Media. The ALAC decoder does what [Apple's own](https://github.com/macosforge/alac) does, which is open under the Apache License 2.0. HLS follows RFC 8216. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, VP9, Opus, AAC and AV1.
+The VP8 decoder follows RFC 6386, and its tables come from the reference decoder there. The AC-3 and E-AC-3 decoders and their tables follow ETSI TS 102 366. The AAC code tables come from VisualOn's encoder, vo-aacenc, and those for the high tones of HE-AAC from Ittiam's decoder, libxaac. The VP9 decoder and its tables follow the VP9 Bitstream & Decoding Process Specification, and those for AV1 the AV1 Bitstream & Decoding Process Specification by the Alliance for Open Media. The ALAC decoder does what [Apple's own](https://github.com/macosforge/alac) does, which is open under the Apache License 2.0. HLS follows RFC 8216. The Opus decoder follows RFC 6716 with the corrections of RFC 8251, and its tables come from the reference decoder there. [THIRD-PARTY.md](THIRD-PARTY.md) has the licences of the tables from VP8, VP9, Opus, AAC and AV1, and the notice for ALAC.
 
 The DTS decoder follows ETSI TS 102 114, which leaves out some tables and the exact form of others. Those come from libavcodec, a part of [FFmpeg](https://ffmpeg.org). TrueHD has no complete public standard, so that decoder does what FFmpeg's does. THIRD-PARTY.md says what was taken, and under which licence. DTS and Dolby are trademarks of their owners, who have nothing to do with this project.
 
