@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 - 2026-12-28
+
+Menus on macOS, folders by their path, and what Bloodamp is made with.
 
 - `i` in the window says which version of Bloodamp this is, and which versions of Angiogram, Korotkoff and Ferritin it's made with, beside the packages' sign.
 - The box for a web address at the top of the browser takes the path of a folder too, and goes there, or of a file.
