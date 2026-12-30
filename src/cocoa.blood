@@ -510,6 +510,7 @@ pub fn letter(c: u32) -> Option<u32> {
         0xf72b => bloodamp.x11.END,
         0xf72c => bloodamp.x11.PAGE_UP,
         0xf72d => bloodamp.x11.PAGE_DOWN,
+        0xf708 => bloodamp.x11.F5,
         0x7f | 0x08 => bloodamp.x11.BACKSPACE,
         0x0d => bloodamp.x11.ENTER,
         0x03 => bloodamp.x11.PAD_ENTER,

@@ -3,8 +3,8 @@
 ///
 /// One loop does everything. The sound server keeps a second of sound or more, decoding takes about a
 /// thousandth of the time playing does, and the next file is read in pieces while this one plays, so
-/// nothing here ever takes long enough to be heard. Only a film's pictures are decoded elsewhere, and what's on
-/// the web is opened there.
+/// nothing here ever takes long enough to be heard. Only a film's pictures are decoded elsewhere. What's on the web is
+/// opened there, and so are films, since the disk they're on can be slow: `bloodamp.far` has what's needed of them ready.
 namespace bloodamp.player
 
 /// How much sound the server keeps ready on Linux. A display can hold up a picture for a whole second there, just before
@@ -132,7 +132,7 @@ priv struct Player {
     tail: Option<Tail> = .None,
     /// The words that the window has.
     wrote: bloodamp.words.Said = bloodamp.words.Said {},
-    /// Some of the files are on the web. Those are opened by the scout: what's being waited for, what the scout is
+    /// Some of the files are on the web, or films. Those are opened by the scout: what's being waited for, what the scout is
     /// doing, what it's still to be told, and the next song if that's ready.
     far: bool = false,
     wish: Option<Wish> = .None,
@@ -225,7 +225,8 @@ priv fn play_on(files: Vec<str>, start: Start, windowed: bool, made: u64) -> u64
     let places: std.Map<str, u64> = std.Map.new<str, u64>()
     for i in 0..files.len() { if !places.contains_str(files[i]) { places.insert(files[i].clone(), i) } }
     let far: bool = false
-    for f in files { if bloodamp.far.is_far(f) { far = true } }
+    for f in files { if bloodamp.far.is_far(f) || bloodamp.far.is_near(f) { far = true } }
+    bloodamp.far.Web.read_ahead()
     let p: Player = Player { files: files.clone(), far, infos, volume: std.num.min(start.settings.volume ?? 100, 100), windowed, chip: if start.settings.chip is .Some(c) { c.clone() } else { bloodamp.chip.Pick {} }, book: start.book.clone(), shapes, show: bloodamp.show.new(), places }
     let win: bloodamp.window.Window = if windowed {
         try { bloodamp.window.open(made)? } catch { bloodamp.x11.Error { why } => { out.close(); fail bloodamp.x11.Error { why } } }
@@ -361,7 +362,7 @@ priv fn Player.set_volume(mut p: Player, percent: u32, mut out: bloodamp.sound.S
 /// Reads and opens song `n`. False, having said why, if it can't be played. One from the web has to be ready.
 priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -> bool needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api } {
     let path: str = p.files[n].clone()
-    if bloodamp.far.is_far(path) {
+    if p.is_far(n) {
         let taken: Option<bloodamp.scout.Done> = std.mem.replace(mut p.ready, .None)
         return if taken is .Some(d) { d.n == n && p.take(d, mut screen) } else { false }
     }
@@ -409,8 +410,8 @@ priv fn Player.choices(p: Player) -> bloodamp.scout.Choices { bloodamp.scout.Cho
 priv fn Player.is_air(p: Player) -> bool { p.song is .Some(s) && s.is_air() }
 priv fn Player.is_live(p: Player) -> bool { p.song is .Some(s) && s.is_live() }
 
-/// Whether song `n` is on the web.
-priv fn Player.is_far(p: Player, n: u64) -> bool { p.far && n < p.files.len() && bloodamp.far.is_far(p.files[n]) }
+/// Whether song `n` is on the web, or a film, which is read just like that.
+priv fn Player.is_far(p: Player, n: u64) -> bool { p.far && n < p.files.len() && (bloodamp.far.is_far(p.files[n]) || bloodamp.far.is_near(p.files[n])) }
 
 /// Goes to a place in a song on the web as soon as that can be had. Until then nothing is heard.
 priv fn Player.send_for(mut p: Player, mut out: bloodamp.sound.Server, w: Wish) needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Net, std.sys.Clock } {
@@ -858,7 +859,7 @@ priv fn Player.choose(mut p: Player, mut out: bloodamp.sound.Server, mut screen:
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let at: u64 = p.film_time(out) / 1_000_000
-    if p.is_far(p.number) && p.song is .Some(s) {
+    if p.is_far(p.number) && (sound || bloodamp.far.is_far(p.files[p.number])) && p.song is .Some(s) {
         // It may take something from elsewhere in the film.
         let there: bool = false
         for c in s.choices() { if c.sound == sound && c.n == n && !c.bad { there = true } }
@@ -945,7 +946,7 @@ priv fn Player.find_more(mut p: Player, mut out: bloodamp.sound.Server, mut scre
         if n == p.files.len() {
             if n >= MOST_FILES { more = false; break }
             p.places.insert(f.clone(), n)
-            if bloodamp.far.is_far(f) { p.far = true }
+            if bloodamp.far.is_far(f) || bloodamp.far.is_near(f) { p.far = true }
             p.files.push(f.clone())
             p.infos.push(.None)
             p.shapes.push(.None)
@@ -1192,7 +1193,7 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
             win.rows[n].long = if i.frames > 0 { bloodamp.screen.clock(i.frames / i.format.rate.to_u64()) } else { "" }
         }
         // The web may have it another time.
-        else if !p.is_far(n) { win.rows[n].bad = true }
+        else if !bloodamp.far.is_far(p.files[n]) { win.rows[n].bad = true }
     }
     p.learned.clear()
     let heard: u64 = out.heard_now()
@@ -1232,8 +1233,14 @@ priv fn Player.dial(p: Player, out: bloodamp.sound.Server) -> Dial needs { std.s
     Dial { song, frame: if p.wish is .Some(w) { w.ms } else { frame }, volume: p.volume, still: p.paused || p.idle }
 }
 
-/// PulseAudio's volumes are already on a curve that suits the ear.
-priv fn loudness(percent: u32) -> u32 { bloodamp.pulse.FULL_VOLUME / 100 * percent + (if percent == 100 { bloodamp.pulse.FULL_VOLUME % 100 } else { 0 }) }
+/// How loud `percent` is on PulseAudio's scale. Half of that is an eighth of the amplitude, 18 dB less, and far too quiet to be
+/// called half: that's what 10 dB less sounds like.
+pub fn loudness(percent: u32) -> u32 {
+    if percent == 0 { return 0 }
+    if percent >= 100 { return bloodamp.pulse.FULL_VOLUME }
+    // Its scale is the cube root of the amplitude, which is to be 10 to the power of -0.5 at a half.
+    (std.f64.pow(percent.to_f64() / 100.0, 0.5537) * bloodamp.pulse.FULL_VOLUME.to_f64() + 0.5).to_u32()
+}
 
 /// The last part of a path, safe to print. An address on the web can go on after that, and may have none.
 pub fn name(path: str) -> str {

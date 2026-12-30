@@ -40,6 +40,8 @@ The folder button, or `o`, opens a browser inside the window. Click through the 
 
 The star at the end of the path, or `*`, makes the folder in view a favorite, and takes that back. Favorites are the first buttons at the top, as many as there's room for. With nothing playing, the browser opens in the folder that you were in the last time.
 
+The browser remembers what was in the last 40 folders until Bloodamp is closed, so going back to one takes no time, even on another computer. The round arrow beside the star, or F5, reads the folder in view again. One that was read more than five minutes ago is read again by itself, and stays in view until that's done.
+
 `p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list. In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
 
 `i` says which version this is, and which versions of its packages it's made with: Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar.
@@ -180,6 +182,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - MP2 and MP3 files that change sample rate partway: only the parts at the first rate are played
 - Tracker music sounds close to other players, not the same: they all differ in small ways. Songs that rely on a tracker's odder habits can be off.
 - In the window: kerning, and scripts written from right to left. Letters that no font at hand has show as boxes.
+- A film takes up to 96 MB of memory for what's read ahead of it and what was just seen
 - Music files are read into memory whole, so a very large WAV takes as much memory as its size
 
 ## Layout
@@ -189,7 +192,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
-- `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
+- `src/far.blood`: files on the web, which everything else reads as if they were on this machine, and films on this machine, which are read ahead the same way. `scout.blood` opens both in the background, so the player never waits.
 - `src/air.blood`: the sound of radio stations and HLS, read as it's played. `pieces.blood` reads what an HLS stream says about its pieces, and unlocks them, and `pages.blood` takes Ogg apart as it comes.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles. `window_badges.blood` draws the labels beside a film's controls.
 - `src/about.blood`: the version, and those of the packages. A test fails if `package.blood` or `package.lock` says otherwise. `window_about.blood` shows them, and `trinity.blood` draws the packages' sign.

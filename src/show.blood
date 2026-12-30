@@ -107,7 +107,7 @@ priv fn Show.count(mut s: Show, at: u64, took: u64) {
     if s.behind && !s.times.is_empty() {
         // It went ahead to catch up, over all in between.
         let gap: u64 = at - std.num.min(s.times[s.times.len() - 1], at)
-        if step > 0 && gap > step * 3 / 2 { s.skipped += (gap + step / 2) / step - 1; s.forget() }
+        if step > 0 && gap > step * 3 / 2 { if s.watched { s.skipped += (gap + step / 2) / step - 1 }; s.forget() }
     }
     if !s.times.is_empty() && !s.other { s.took.push(took) }
     s.other = false

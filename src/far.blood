@@ -7,6 +7,9 @@
 /// A radio station, or a stream in pieces, is a file too. It grows at its end for as long as someone listens. What was read
 /// stays for a while, so that it can be heard again. If all pieces are known, anyone can jump: what comes from there goes
 /// on the end of the file too.
+///
+/// Films on this machine go the same way while they're played. They can be on a slow disk or on another computer, and neither the
+/// sound nor the pictures can wait for those.
 namespace bloodamp.far
 
 /// A file is kept in parts this long.
@@ -17,6 +20,9 @@ priv const ALSO_AHEAD: u64 = 8_388_608
 priv const MARKS: u64 = 3
 /// The most of one file that's kept in memory. It's well over all that's fetched ahead.
 priv const MOST: u64 = 201_326_592
+/// The same for a file on this machine, and how much of that is read at once.
+priv const NEAR_MOST: u64 = 100_663_296
+priv const NEAR_PIECE: u64 = 524_288
 /// Rather than ask the server again, it reads on over this much that nobody wants.
 priv const NEAR: u64 = 1_048_576
 /// How often it asks again when something goes wrong, and how long it waits before the first time.
@@ -50,6 +56,8 @@ pub struct Far {
     /// Whether the server has answered, and whether it can start anywhere in the file.
     priv told: bool = false,
     priv jumps: bool = true,
+    /// It's on this machine, and `url` is its path.
+    priv near: bool = false,
     priv parts: Map<u64, Part> = Map.new<u64, Part>(),
     priv kept: u64 = 0,
     /// Counts up, to tell which part was used longest ago.
@@ -93,7 +101,7 @@ pub struct Far {
 @derive(Eq)
 pub struct Air { pub is: bool = false, pub live: bool = false, pub lasts: u64 = 0, pub station: str = "", pub title: str = "" }
 
-pub struct State { priv files: Vec<Far> = [], priv open: Vec<(i32, u64)> = [], priv count: u64 = 0, priv stop: bool = false, priv busy: u64 = 0 }
+pub struct State { priv files: Vec<Far> = [], priv open: Vec<(i32, u64)> = [], priv count: u64 = 0, priv stop: bool = false, priv busy: u64 = 0, priv near: bool = false }
 
 /// What's shared by those who read and those who fetch.
 pub linear struct Store { priv state: std.sync.Shared<std.sync.Mutex<State>>, priv work: std.sync.Shared<std.sync.Semaphore> }
@@ -120,6 +128,9 @@ pub fn is_far(path: str) -> bool {
     false
 }
 
+/// Whether `path` is a film on this machine, by its name. Those are read ahead once `Web.read_ahead` was called.
+pub fn is_near(path: str) -> bool { bloodamp.has_ending(path, bloodamp.browse.FILMS) && !is_far(path) }
+
 /// The address that someone has typed or copied, if it's one. The start of it can be left out.
 pub fn address(text: str) -> Option<str> {
     for l in text.lines() {
@@ -137,7 +148,7 @@ pub fn address(text: str) -> Option<str> {
 
 /// Why `path` can't be had: what's known of its server, or else `why`.
 pub fn reason(path: str, why: str) -> str needs { Web } {
-    let known: str = if is_far(path) { Web.trouble(path) } else { "" }
+    let known: str = Web.trouble(path)
     if known.is_empty() { why.clone() } else { known }
 }
 
@@ -210,7 +221,7 @@ pub fn Far.put(mut f: Far, at: u64, d: [u8]) {
         if !q.data.is_empty() { f.parts.insert(p / PART, q) }
         from += n
     }
-    while f.kept > MOST {
+    while f.kept > (if f.near { NEAR_MOST } else { MOST }) {
         let old: Option<(u64, u64)> = .None
         for k in f.parts.keys_view() {
             let used: u64 = if f.parts.get_view(k) is .Some(q) { q.used } else { 0 }
@@ -307,9 +318,10 @@ priv fn Store.wake(s: Store) { s.work.with { w => if w.available_permits() < WOR
 /// The same files as ever, and those on the web too.
 pub layer Files(move state: std.sync.Shared<std.sync.Mutex<State>>, move work: std.sync.Shared<std.sync.Semaphore>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
-        if !is_far(path) { return std.sys.Fs.open(path, how)? }
+        if !is_far(path) && !(how is .Read && is_near(path)) { return std.sys.Fs.open(path, how)? }
         let s: Store = hold(state, work)
         defer s.close()
+        if !is_far(path) && !s.is_ahead() { return std.sys.Fs.open(path, how)? }
         std.os.from_raw(s.open(path))
     }
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
@@ -342,7 +354,7 @@ priv fn Store.open(s: Store, url: str) -> i32 {
     let raw: i32 = s.state.with_mutex { t =>
         let i: u64 = t.find(url) ?? t.files.len()
         t.count += 1
-        if i == t.files.len() { t.files.push(far(t.count, url)) }
+        if i == t.files.len() { t.files.push(far(t.count, url)); t.files[i].near = !is_far(url) }
         let raw: i32 = FIRST + (t.count % 0x1000_0000).to_i32()
         t.open.push((raw, t.files[i].id))
         raw
@@ -415,6 +427,8 @@ pub shareable service Web {
     fn kept(url: str) -> (u64, u64)
     /// The songs at that address, if it's a list of them.
     fn songs(url: str) -> Vec<bloodamp.lists.Entry>
+    /// From now on, films on this machine are read ahead too.
+    fn read_ahead()
     /// Forgets all files but these and those that are open.
     fn keep(urls: [str])
     /// Forgets all, and fetches no more.
@@ -432,6 +446,7 @@ pub layer Live(move state: std.sync.Shared<std.sync.Mutex<State>>, move work: st
     fn go(url: str, to: u64) -> Option<(u64, u64)> { let s: Store = hold(state, work); defer s.close(); s.go(url, to) }
     fn kept(url: str) -> (u64, u64) { let s: Store = hold(state, work); defer s.close(); s.kept(url) }
     fn songs(url: str) -> Vec<bloodamp.lists.Entry> { let s: Store = hold(state, work); defer s.close(); s.songs(url) }
+    fn read_ahead() { let s: Store = hold(state, work); defer s.close(); s.read_ahead() }
     fn keep(urls: [str]) { let s: Store = hold(state, work); defer s.close(); s.keep(urls) }
     fn stop() { let s: Store = hold(state, work); defer s.close(); s.stop() }
 }
@@ -466,6 +481,9 @@ priv fn Store.go(s: Store, url: str, to: u64) -> Option<(u64, u64)> {
 
 priv fn Store.kept(s: Store, url: str) -> (u64, u64) { s.state.with_mutex { t => if t.find(url) is .Some(i) { (t.files[i].floor, t.files[i].end) } else { (0, 0) } } }
 priv fn Store.songs(s: Store, url: str) -> Vec<bloodamp.lists.Entry> { s.state.with_mutex { t => if t.find(url) is .Some(i) { t.files[i].songs.clone() } else { [] } } }
+
+priv fn Store.read_ahead(s: Store) { s.state.with_mutex { t => t.near = true } }
+priv fn Store.is_ahead(s: Store) -> bool { s.state.with_mutex { t => t.near } }
 
 priv fn Store.keep(s: Store, urls: [str]) {
     s.state.with_mutex { t =>
@@ -505,6 +523,7 @@ pub layer None: Web {
     fn go(url: str, to: u64) -> Option<(u64, u64)> { .None }
     fn kept(url: str) -> (u64, u64) { (0, 0) }
     fn songs(url: str) -> Vec<bloodamp.lists.Entry> { [] }
+    fn read_ahead() {}
     fn keep(urls: [str]) {}
     fn stop() {}
 }
@@ -554,7 +573,7 @@ pub layer TidyTls: http.Tls needs { http.Tls } {
 }
 
 /// Fetches what's needed until it's told to stop. Several can do this at once, each with a file of its own.
-pub fn work(state: std.sync.Shared<std.sync.Mutex<State>>, work: std.sync.Shared<std.sync.Semaphore>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+pub fn work(state: std.sync.Shared<std.sync.Mutex<State>>, work: std.sync.Shared<std.sync.Semaphore>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let s: Store = hold(state, work)
     defer s.close()
     loop {
@@ -573,7 +592,8 @@ pub fn work(state: std.sync.Shared<std.sync.Mutex<State>>, work: std.sync.Shared
             .Stop => return,
             .Nothing => s.nap(),
             .Fetch { id } => {
-                provide { Tidy } { provide { http.DnsLookup, http.tls.Live } { provide { TidyTls } { s.serve(id) } } }
+                if s.is_near(id) { s.serve_near(id) }
+                else { provide { Tidy } { provide { http.DnsLookup, http.tls.Live } { provide { TidyTls } { s.serve(id) } } } }
                 s.state.with_mutex { t => t.busy -= 1; for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].taken = false } } }
             },
         }
@@ -594,6 +614,35 @@ priv fn Store.want(s: Store, id: u64) -> Want {
         .Gone
     }
 }
+
+priv fn Store.is_near(s: Store, id: u64) -> bool { s.state.with_mutex { t => let v: bool = false; for f in t.files { if f.id == id { v = f.near } }; v } }
+
+/// Reads what's needed of a file on this machine, for as long as anything is.
+priv fn Store.serve_near(s: Store, id: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let path: str = s.state.with_mutex { t => let v: str = ""; for f in t.files { if f.id == id { v = f.url.clone() } }; v }
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size: u64 = std.sys.Fs.size(fd)?
+        s.is_long(id, size)
+        let idle: u64 = std.sys.Clock.now()
+        let d: std.bytes.Bytes = std.bytes.Bytes.new()
+        loop {
+            match s.want(id) {
+                .Gone => return,
+                .Nothing => { if std.sys.Clock.now() > idle + IDLE { return }; s.nap() },
+                .At { p } => {
+                    d.clear()
+                    // It may have become shorter.
+                    if std.sys.Fs.read_at(fd, p, NEAR_PIECE, mut d)? == 0 { s.is_long(id, p) } else { s.put(id, p, d)? }
+                    idle = std.sys.Clock.now()
+                },
+            }
+        }
+    } catch { _ => { let told: bool = s.state.with_mutex { t => let v: bool = false; for f in t.files { if f.id == id { v = f.told } }; v }; s.failed(id, "it can't be read", !told, std.sys.Clock.now()) } }
+}
+
+priv fn Store.is_long(s: Store, id: u64, size: u64) { s.state.with_mutex { t => for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].size = .Some(size); t.files[i].told = true } } } }
 
 /// Fetches from one place in a file on, for as long as that's what's needed.
 priv fn Store.serve(s: Store, id: u64) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {

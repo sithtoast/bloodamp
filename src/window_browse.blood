@@ -6,8 +6,11 @@ namespace bloodamp.window
 priv const MOST_TYPED: u64 = 4000
 /// How long a folder can take before it says so, in billionths of a second.
 priv const PATIENT: u64 = 400_000_000
+/// How many folders are remembered with what's in them, and after how long one is read again when someone goes back there.
+priv const MOST_KNOWN: u64 = 40
+priv const OLD: u64 = 300_000_000_000
 
-/// How much room the star has at the end of the path.
+/// How much room the star has at the end of the path, and as much again the button before it, which reads the folder again.
 priv const STAR: f32 = 28.0
 priv const KEY_STAR: u32 = 42
 
@@ -27,6 +30,10 @@ pub struct Browser {
     pub ask: Option<bloodamp.finder.Ask> = .None,
     pub turn: u64 = 0,
     pub since: Option<u64> = .None,
+    /// Nobody has asked for that: what's in view was only read a while ago.
+    pub quiet: bool = false,
+    /// What was in the folders that were in view, the latest one last. On another computer they can take seconds to read.
+    pub known: Vec<Known> = [],
     /// How far it's scrolled, in dots, and the item that the pointer or the keys are on.
     pub scroll: f32 = 0.0,
     pub at: Option<u64> = .None,
@@ -41,6 +48,9 @@ pub struct Browser {
     pub saving: bool = false,
     pub sure: str = "",
 }
+
+/// A folder as it was at some time.
+pub struct Known { pub dir: str, pub items: Vec<bloodamp.browse.Item>, pub at: u64 }
 
 /// Where things are, in dots.
 @derive(Copy)
@@ -59,8 +69,10 @@ pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
 pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if !w.x.is_open() { return }
     let near: str = if playing.is_empty() || bloodamp.far.is_far(playing) { "" } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
-    w.look(bloodamp.finder.Ask { turn: 0, dirs: [w.browser.dir.clone(), near, w.browser.last.clone()], home: w.home.clone(), usual: true, fall: true })
     w.browser.on = true
+    let here: str = w.browser.dir.clone()
+    if w.recall(here, "") is .Some(old) { w.look(bloodamp.finder.Ask { turn: 0, dirs: if old { [here] } else { [] }, home: w.home.clone(), usual: true, again: true }); w.browser.quiet = true }
+    else { w.look(bloodamp.finder.Ask { turn: 0, dirs: [here, near, w.browser.last.clone()], home: w.home.clone(), usual: true, fall: true }) }
     w.stop_saving()
     w.show_menu(false)
     w.over = .Nothing
@@ -132,6 +144,8 @@ priv fn Window.save_here(mut w: Window) needs { std.sys.Fs } {
         return
     }
     w.save_to = to
+    // There's more in it now.
+    w.forget(w.browser.dir.clone())
     w.stop_browsing()
 }
 
@@ -250,6 +264,7 @@ priv fn Window.draw_address(mut w: Window, s: Shelf) {
 priv fn Window.look(mut w: Window, move a: bloodamp.finder.Ask) {
     w.browser.turn += 1
     a.turn = w.browser.turn
+    w.browser.quiet = false
     w.browser.ask = .Some(a)
     w.changed = true
 }
@@ -262,41 +277,94 @@ pub fn Window.take_look(mut w: Window, now: u64) -> Option<bloodamp.finder.Ask> 
 
 /// Whether something is still being looked for, and whether that's been so for long enough to say it.
 pub fn Window.is_looking(w: Window) -> bool { w.browser.since.is_some() || w.browser.ask.is_some() }
-pub fn Window.looks_long(w: Window, now: u64) -> bool { if w.browser.since is .Some(t) { w.browser.on && now >= t + PATIENT } else { false } }
+pub fn Window.looks_long(w: Window, now: u64) -> bool { if w.browser.since is .Some(t) { w.browser.on && !w.browser.quiet && now >= t + PATIENT } else { false } }
 
 /// Shows what was found.
 pub fn Window.hear(mut w: Window, move f: bloodamp.finder.Found) {
     if f.usual is .Some(all) { w.browser.usual = all.clone(); w.arrange(); w.changed = true }
+    if f.dir is .Some(dir) { w.remember(dir, f.items) }
     if f.turn != w.browser.turn { return }
     w.browser.since = .None
+    w.browser.quiet = false
     w.changed = true
     if !w.browser.on { return }
     if f.file is .Some(to) { w.wanted = [to.clone()]; w.stop_browsing(); return }
     let .Some(dir) = f.dir else {
-        if !f.shut.is_empty() { w.say("${bloodamp.player.name(f.shut)} can't be opened"); return }
+        if !f.shut.is_empty() { w.forget(f.shut.clone()); w.say("${bloodamp.player.name(f.shut)} can't be opened"); return }
+        // It was only about the usual places.
+        if f.typed.is_empty() { return }
         // It's no file or folder.
         if bloodamp.far.address(f.typed) is .Some(to) { w.wanted = [to]; w.stop_browsing() } else { w.say("There's no such folder or file, and it isn't a web address") }
         return
     }
     // The keys are for the folder now, and the box is for the next one.
     if !f.typed.is_empty() && !w.browser.saving { w.browser.typing = false; w.browser.marked = false; w.browser.address = ""; w.browser.caret = 0 }
+    if f.again && w.browser.dir == dir {
+        // Whoever is looking at it stays where they are.
+        let scroll: f32 = w.browser.scroll
+        let name: str = if w.browser.at is .Some(n) && n < w.browser.items.len() { w.browser.items[n].name.clone() } else { "" }
+        w.fill(dir, f.items, "")
+        for i in 0..w.browser.items.len() { if !name.is_empty() && w.browser.items[i].name == name { w.browser.at = .Some(i) } }
+        w.browser.scroll = scroll
+        w.keep_shelf()
+    }
+    else { w.fill(dir, f.items, f.name) }
+}
+
+/// Puts folder `dir` in view, with `name` picked in it.
+priv fn Window.fill(mut w: Window, dir: str, items: Vec<bloodamp.browse.Item>, name: str) {
     w.browser.dir = dir.clone()
-    if w.browser.last != dir { w.browser.last = dir.clone(); w.changes.folder = .Some(dir) }
+    if w.browser.last != dir { w.browser.last = dir.clone(); w.changes.folder = .Some(dir.clone()) }
     w.notice = ""
-    w.browser.items = f.items
+    w.browser.items = items.clone()
     w.browser.files = 0
     w.browser.scroll = 0.0
     w.browser.at = .None
     for i in 0..w.browser.items.len() {
         if !w.browser.items[i].folder && !w.browser.items[i].list { w.browser.files += 1 }
-        if !f.name.is_empty() && w.browser.items[i].name == f.name { w.pick(i) }
+        if !name.is_empty() && w.browser.items[i].name == name { w.pick(i) }
     }
+    w.changed = true
     // Something else may be under the pointer now.
     w.held = .Nothing
     w.over = w.shelf_spot(w.pointer[0], w.pointer[1])
 }
 
-priv fn Window.go_to(mut w: Window, dir: str, name: str) { w.look(bloodamp.finder.Ask { turn: 0, dirs: [dir.clone()], name: name.clone() }) }
+pub fn Window.go_to(mut w: Window, dir: str, name: str) {
+    match w.recall(dir, name) {
+        .Some(old) => {
+            // What was looked for before that isn't wanted any more.
+            w.browser.turn += 1
+            w.browser.ask = .None
+            w.browser.since = .None
+            if old { w.read_again(); w.browser.quiet = true }
+        },
+        .None => w.look(bloodamp.finder.Ask { turn: 0, dirs: [dir.clone()], name: name.clone() }),
+    }
+}
+
+/// Reads the folder in view again, which stays as it is until that's done.
+priv fn Window.read_again(mut w: Window) { if !w.browser.dir.is_empty() { w.look(bloodamp.finder.Ask { turn: 0, dirs: [w.browser.dir.clone()], again: true }) } }
+
+/// Remembers what's in a folder.
+pub fn Window.remember(mut w: Window, dir: str, items: Vec<bloodamp.browse.Item>) {
+    w.forget(dir.clone())
+    if w.browser.known.len() >= MOST_KNOWN { let _ = w.browser.known.remove(0) ?? Known { dir: "", items: [], at: 0 } }
+    w.browser.known.push(Known { dir: dir.clone(), items: items.clone(), at: w.now })
+}
+priv fn Window.forget(mut w: Window, dir: str) { w.browser.known.retain { k => k.dir != dir } }
+
+/// Puts folder `dir` in view if it's remembered. Answers whether that's old, or nothing if it isn't.
+priv fn Window.recall(mut w: Window, dir: str, name: str) -> Option<bool> {
+    for i in 0..w.browser.known.len() {
+        if w.browser.known[i].dir != dir { continue }
+        let items: Vec<bloodamp.browse.Item> = w.browser.known[i].items.clone()
+        let at: u64 = w.browser.known[i].at
+        w.fill(dir, items, name)
+        return .Some(w.now > at + OLD)
+    }
+    .None
+}
 
 priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     let from: str = w.browser.dir.clone()
@@ -304,7 +372,7 @@ priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api }
 }
 
 /// Puts item `n` in view and picks it.
-priv fn Window.pick(mut w: Window, n: u64) {
+pub fn Window.pick(mut w: Window, n: u64) {
     w.browser.at = .Some(n)
     let s: Shelf = w.shelf()
     let top: f32 = n.to_f32() * s.row
@@ -362,7 +430,7 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
         for i in 0..chips.len() { if x >= chips[i].0 && x < chips[i].1 { return .Place { n: i } } }
         return .Nothing
     }
-    if (y - s.path).abs() <= 14.0 * u { return if x < s.left - 4.0 * u || x >= s.right { .Nothing } else if x >= s.right - STAR * u && w.browser.dir != bloodamp.browse.ROOT { .Star } else { .Up } }
+    if (y - s.path).abs() <= 14.0 * u { return if x < s.left - 4.0 * u || x >= s.right { .Nothing } else if x >= s.right - STAR * u && w.browser.dir != bloodamp.browse.ROOT { .Star } else if x >= s.right - 2.0 * STAR * u { if w.browser.dir != bloodamp.browse.ROOT || x < s.right - STAR * u { .Again } else { .Up } } else { .Up } }
     if y >= s.end { return if (w.browser.files > 0 || w.browser.saving) && x >= w.all_from(s) && x < s.right && (y - s.end - 24.0 * u).abs() <= 15.0 * u { .All } else { .Nothing } }
     if y < s.list { return .Nothing }
     if x >= s.right && x < s.right + 14.0 * u && w.shelf_handle(s).is_some() { return .Rail }
@@ -389,6 +457,7 @@ pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Ap
         .Place { n } => { let to: str = w.browser.places[n].path.clone(); w.go_to(to, "") },
         .Up => w.go_up(),
         .Star => w.swap_favorite(),
+        .Again => w.read_again(),
         .Item { n } => w.take_item(n),
         .All => if w.browser.saving { w.save_here() } else {
             let all: Vec<str> = []
@@ -439,6 +508,7 @@ pub fn Window.shelf_key(mut w: Window, sym: u32, mut out: Vec<bloodamp.screen.Ke
     if sym == bloodamp.x11.BACKSPACE || sym == bloodamp.x11.LEFT { w.go_up(); return }
     if sym == 32 { out.push(.Pause); return }
     if sym == KEY_STAR { w.swap_favorite(); return }
+    if sym == bloodamp.x11.F5 { w.read_again(); return }
     if count == 0 { return }
     if sym == bloodamp.x11.ENTER || sym == bloodamp.x11.PAD_ENTER || sym == bloodamp.x11.RIGHT {
         let .Some(n) = w.browser.at else { return }
@@ -491,6 +561,16 @@ priv fn Window.draw_star(mut w: Window, x: f32, y: f32, r: f32, color: u32) {
     w.c.polygon(all, color)
 }
 
+/// An arrow that goes round in a circle, with its middle at `x`, `y`.
+priv fn Window.draw_again(mut w: Window, x: f32, y: f32, u: f32, color: u32) {
+    // From the upper right all the way round to the right, first along the outside and then back along the inside.
+    let ring: Vec<(f32, f32)> = []
+    for i in 0..=20u64 { let a: f32 = -0.9 - i.to_f32() * 0.25; ring.push((x + std.f32.cos(a) * 6.4 * u, y + std.f32.sin(a) * 6.4 * u)) }
+    for i in 0..=20u64 { let a: f32 = -5.9 + i.to_f32() * 0.25; ring.push((x + std.f32.cos(a) * 4.8 * u, y + std.f32.sin(a) * 4.8 * u)) }
+    w.c.polygon(ring, color)
+    w.c.polygon([(x + 0.8 * u, y - 4.2 * u), (x + 6.6 * u, y - 8.2 * u), (x + 6.6 * u, y - 1.4 * u)], color)
+}
+
 pub fn Window.draw_browser(mut w: Window) {
     let s: Shelf = w.shelf()
     let u: f32 = s.u
@@ -522,7 +602,7 @@ pub fn Window.draw_browser(mut w: Window) {
         let name: str = w.text.fit(korotkoff.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
         let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
-    if w.browser.items.is_empty() && !w.is_looking() { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
+    if w.browser.items.is_empty() && (w.browser.quiet || !w.is_looking()) { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
     // Rows can stick out at both ends.
     w.c.fill(0, 0, wide, s.list.to_i64(), GROUND)
     w.c.fill(0, s.end.to_i64(), wide, high - s.end.to_i64(), GROUND)
@@ -558,7 +638,7 @@ pub fn Window.draw_browser(mut w: Window) {
 
     let top: bool = w.browser.dir == bloodamp.browse.ROOT
     let lit: bool = w.over == .Up && !top
-    if lit { w.c.round(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + (8.0 - STAR) * u, 26.0 * u, 6.0 * u, PANEL) }
+    if lit { w.c.round(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + (8.0 - 2.0 * STAR) * u, 26.0 * u, 6.0 * u, PANEL) }
     if !top {
         // Filled if it's a favorite.
         let (x, y): (f32, f32) = (s.right - 12.0 * u, s.path)
@@ -568,6 +648,13 @@ pub fn Window.draw_browser(mut w: Window) {
         w.draw_star(x, y, 8.0 * u, if mine { BRIGHT } else if on { TEXT } else { DIM })
         if !mine { w.draw_star(x, y, 5.0 * u, if on { PANEL } else { GROUND }) }
     }
+    {
+        // Lit for as long as that takes.
+        let (x, y): (f32, f32) = (s.right - (12.0 + STAR) * u, s.path)
+        let on: bool = w.over == .Again
+        if on { w.c.round(x - 13.0 * u, y - 13.0 * u, 26.0 * u, 26.0 * u, 13.0 * u, PANEL) }
+        w.draw_again(x, y, u, if w.is_looking() { BRIGHT } else if on { TEXT } else { DIM })
+    }
     if !top {
         // An arrow, up to the folder this one is in.
         let color: u32 = if lit { TEXT } else { DIM }
@@ -576,7 +663,7 @@ pub fn Window.draw_browser(mut w: Window) {
         w.c.round(x - 1.25 * u, s.path - 1.0 * u, 2.5 * u, 7.0 * u, 0.0, color)
     }
     let from: f32 = s.left + (if top { 0.0 } else { 26.0 * u })
-    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from - (if top { 0.0 } else { STAR * u }))
+    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from - 2.0 * STAR * u)
     let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { DIM })
 
     let folders: u64 = 0

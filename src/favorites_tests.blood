@@ -75,3 +75,54 @@ test "a folder that takes long leaves everything else as it was" {
         assert bad.is_empty()
     }
 }
+
+test "a folder that was in view before is there at once, and is read again when it's old or someone wants that" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.c.resize(720, 480)
+        w.browser.on = true
+        w.now = 1000
+        let out: Vec<bloodamp.screen.Key> = []
+        let bad: str = ""
+        w.go_to("/films", "")
+        if !(w.take_look(1000) is .Some(a) && a.dirs == ["/films"] && !a.again) { bad = "the first time" }
+        w.hear(bloodamp.finder.Found { turn: 1, dir: .Some("/films"), items: [item("New", true), item("a.mkv", false), item("b.mkv", false)] })
+        w.go_to("/films/New", "")
+        w.hear(bloodamp.finder.Found { turn: 2, dir: .Some("/films/New"), items: [] })
+        let _ = w.take_look(1000)
+        // Up again: nothing has to be read, and it's where it came from.
+        w.shelf_key(bloodamp.x11.BACKSPACE, mut out)
+        if w.browser.dir != "/films" || w.browser.files != 2 || w.is_looking() || w.take_look(1000).is_some() || !(w.browser.at is .Some(n) && n == 0) { bad = "going back" }
+        // F5 and the button read it again. What's picked stays picked, though it's further down now.
+        w.pick(2)
+        w.shelf_key(bloodamp.x11.F5, mut out)
+        if !(w.take_look(1000) is .Some(a) && a.again && a.dirs == ["/films"]) || w.browser.items.len() != 3 || !w.looks_long(1000 + PATIENT) { bad = "again" }
+        w.draw_browser()
+        w.hear(bloodamp.finder.Found { turn: w.browser.turn, dir: .Some("/films"), again: true, items: [item("New", true), item("a.mkv", false), item("aa.mkv", false), item("b.mkv", false)] })
+        if w.browser.files != 3 || !(w.browser.at is .Some(n) && n == 3) || w.is_looking() { bad = "what's new" }
+        let s: Shelf = w.shelf()
+        let x: i64 = (s.right - (12.0 + STAR) * s.u).to_i64()
+        if w.shelf_spot(x, s.path.to_i64()) != .Again { bad = "where the button is" }
+        w.shelf_press(x, s.path.to_i64())
+        if !(w.take_look(1000) is .Some(a) && a.again) { bad = "the button" }
+        // After a while that's done without being asked, and without a word about it.
+        w.now = 2000 + OLD
+        w.go_to("/films/New", "")
+        if w.browser.dir != "/films/New" || !(w.take_look(w.now) is .Some(a) && a.again && a.dirs == ["/films/New"]) || w.looks_long(w.now + PATIENT) { bad = "an old one" }
+        // One that's gone isn't remembered.
+        w.hear(bloodamp.finder.Found { turn: w.browser.turn, shut: "/films/New", again: true })
+        w.go_to("/films/New", "")
+        if !(w.take_look(w.now) is .Some(a) && !a.again) { bad = "a lost one" }
+        // Opened again, the browser is where it was, and only the usual places are looked for.
+        w.browser.dir = "/films"
+        w.remember("/films", w.browser.items.clone())
+        w.stop_browsing()
+        w.hear(bloodamp.finder.Found { turn: w.browser.turn, usual: .Some([bloodamp.browse.Place { name: "Home", path: "/me" }]) })
+        if w.browser.on || w.browser.places.len() != 1 || !w.notice.starts_with("New can't") { bad = "only places: ${w.notice}" }
+        for i in 0..MOST_KNOWN + 5 { w.remember("/$i", []) }
+        if w.browser.known.len() != MOST_KNOWN || w.browser.known[0].dir != "/5" { bad = "too many" }
+        w.close()
+        assert bad.is_empty()
+    }
+}

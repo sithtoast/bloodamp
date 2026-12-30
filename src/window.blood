@@ -90,6 +90,8 @@ pub enum Spot {
     Shut, Up, All, Rail, Address
     /// What makes the folder in view a favorite.
     Star
+    /// The button that reads the folder in view again.
+    Again
     Place { n: u64 }
     Item { n: u64 }
 }

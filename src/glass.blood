@@ -280,6 +280,7 @@ priv fn special(key: u64) -> Option<u32> {
         0x1b => bloodamp.x11.ESCAPE,
         0x21 => bloodamp.x11.PAGE_UP,
         0x22 => bloodamp.x11.PAGE_DOWN,
+        0x74 => bloodamp.x11.F5,
         0x23 => bloodamp.x11.END,
         0x24 => bloodamp.x11.HOME,
         0x25 => bloodamp.x11.LEFT,

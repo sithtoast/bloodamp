@@ -3,8 +3,8 @@
 namespace bloodamp.finder
 
 /// Look into the first of `dirs` that lets us in. With `usual`, find the usual places as well, and with `fall` try
-/// the videos among them, folder `home` and the root after `dirs`. Or with `typed`, find what that means in folder `dirs[0]`.
-pub struct Ask { pub turn: u64, pub dirs: Vec<str> = [], pub home: str = "", pub typed: str = "", pub usual: bool = false, pub fall: bool = false, pub name: str = "" }
+/// the videos among them, folder `home` and the root after `dirs`. `again` if it's for a folder that's in view already. Or with `typed`, find what that means in folder `dirs[0]`.
+pub struct Ask { pub turn: u64, pub dirs: Vec<str> = [], pub home: str = "", pub typed: str = "", pub usual: bool = false, pub fall: bool = false, pub name: str = "", pub again: bool = false }
 
 pub struct Found {
     pub turn: u64,
@@ -16,6 +16,7 @@ pub struct Found {
     /// What was typed, and the file that it is.
     pub typed: str = "",
     pub file: Option<str> = .None,
+    pub again: bool = false,
     /// Which folder it was that couldn't be opened.
     pub shut: str = "",
 }
@@ -34,7 +35,7 @@ pub fn work(asks: std.sync.Channel<Ask>, found: std.sync.Channel<Found>, bell: s
 }
 
 pub fn look(a: Ask) -> Found needs { bloodamp.win.Api, std.sys.Fs } {
-    let f: Found = Found { turn: a.turn, name: a.name.clone(), typed: a.typed.clone() }
+    let f: Found = Found { turn: a.turn, name: a.name.clone(), typed: a.typed.clone(), again: a.again }
     let dirs: Vec<str> = a.dirs.clone()
     if !a.typed.is_empty() {
         let .Some(to) = bloodamp.browse.typed(a.typed, if a.dirs.is_empty() { "" } else { a.dirs[0] }, a.home) else { return f }
