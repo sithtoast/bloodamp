@@ -1,0 +1,62 @@
+namespace bloodamp.window
+
+test "a label says more with the mouse on it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 3840, h: 1608, wide: 3840.0, high: 1608.0, hdr: true }
+        let v: View = View { sound: "TrueHD 7.1", maker: .Apple, playing: true, volume: 80, at_ms: 61_000, long_ms: 5_400_000 }
+        let said: Vec<Badge> = badges(f, v)
+        assert said.len() == 4 && said[0].text == "UHD" && said[1].text == "HDR" && said[2].text == "TrueHD 7.1" && said[3].text == "Apple"
+        assert said[0].tip == "The pictures have 3840 × 1608 dots"
+        assert said[2].tip == "The sound is TrueHD, for 7 loudspeakers and a subwoofer"
+        assert said[3].tip == "Apple's video chip decodes this film"
+        assert about_sound("AAC stereo") == "The sound is AAC, in stereo" && about_sound("Opus, 4 channels") == "The sound is Opus, 4 channels"
+        assert badges(bloodamp.film.Shape { w: 640, h: 480 }, View {}).len() == 1
+
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.film = .Some(f)
+        w.playing = true
+        let trouble: str = ""
+        for filled in [true, false] {
+            w.filled = filled
+            for wide in [1280u64, 720, 430] {
+                w.c.resize(wide, 720)
+                w.over = .Nothing
+                let l: Layout = w.layout()
+                w.c.fill(0, 0, wide.to_i64(), 720, GROUND)
+                w.draw_controls(v, l)
+                let before: Vec<u32> = w.c.px.clone()
+                if wide == 1280 && w.badges.len() != 4 { trouble = "some labels are missing" }
+                for i in 0..w.badges.len() {
+                    let x: i64 = (w.badges[i].x + w.badges[i].wide * 0.5).to_i64()
+                    let y: i64 = l.controls.to_i64()
+                    if w.spot(x, y) != (Spot.Badge { n: i }) { trouble = "label $i isn't found" }
+                    if w.spot(x, y - (15.0 * l.u).to_i64()) == (Spot.Badge { n: i }) { trouble = "label $i is found above it" }
+                    w.over = .Badge { n: i }
+                    // The controls stay while someone reads it.
+                    if !w.shows_controls(1_000_000_000_000_000) { trouble = "the controls go away" }
+                    w.c.fill(0, 0, wide.to_i64(), 720, GROUND)
+                    w.draw_controls(v, l)
+                    if w.c.px == before { trouble = "label $i says nothing" }
+                    // All of it is in the window, and it leaves the time and the slider's handle free.
+                    for k in 0..((l.time + 6.0 * l.u).to_u64() * wide) { if w.c.px[k] != before[k] { trouble = "it covers the time"; break } }
+                    for row in 0..720u64 {
+                        for column in [0u64, 1, wide - 2, wide - 1] { if w.c.px[row * wide + column] != before[row * wide + column] { trouble = "it sticks out" } }
+                    }
+                }
+                // With the processor in the chip's place, the last label is gone, and so is what it said.
+                if wide == 1280 {
+                    w.over = .Badge { n: 3 }
+                    w.draw_controls(View { maker: .Nobody, ..v.clone() }, l)
+                    if w.over != .Nothing { trouble = "it says something of a label that's gone" }
+                }
+            }
+        }
+        // Without a film there are none.
+        w.film = .None
+        w.draw_controls(v, w.layout())
+        if !w.badges.is_empty() { trouble = "there are labels without a film" }
+        w.close()
+        assert trouble == ""
+    }
+}

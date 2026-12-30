@@ -79,6 +79,8 @@ pub enum Spot {
     Song { n: u64 }
     /// The button for a film's sounds and words, what it opens, and what there is to choose there.
     Tracks, Menu
+    /// One of the labels beside a film's controls.
+    Badge { n: u64 }
     Choice { n: u64 }
     /// These are in the browser: its close button, the folder above, all files, the list's handle, where to type an address.
     Shut, Up, All, Rail, Address
@@ -146,6 +148,8 @@ pub linear struct Window {
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
     priv menu_from: u64 = 0,
+    /// The labels beside a film's controls, as they were last drawn.
+    priv badges: Vec<Badge> = [],
     /// It says which Bloodamp this is.
     priv about: bool = false,
     priv now: u64 = 0,
@@ -312,7 +316,7 @@ priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
 /// The middle of the button that opens the browser.
 priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.right - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
 
-priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
+pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     let l: Layout = w.layout()
     let x: f32 = px.to_f32()
     let y: f32 = py.to_f32()
@@ -336,6 +340,7 @@ priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
         if (off + 50.0 * u).abs() <= 20.0 * u { return .Previous }
         if (off - 50.0 * u).abs() <= 20.0 * u { return .Next }
         if x >= l.volume_l - 6.0 * u && x <= l.volume_r + 6.0 * u && (y - l.controls).abs() <= 12.0 * u { return .Volume }
+        if w.badge_at(l, x, y) is .Some(n) { return .Badge { n } }
     }
     if w.film.is_some() && y >= l.graph && y < l.graph + l.graph_h { return .Picture }
     .Nothing
@@ -423,6 +428,8 @@ pub fn Window.tell_menus(mut w: Window, playing: bool) needs { bloodamp.mac.Api 
 
 priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
+    // The labels aren't buttons. Under them is the picture, if that fills the window.
+    if spot is .Badge { .. } { spot = if w.is_filled() { .Picture } else { .Nothing } }
     w.changed = true
     // A press beside the menu only shuts it.
     if w.menu && !(spot == .Menu || spot is .Choice { .. }) { w.show_menu(false); return }
@@ -714,7 +721,7 @@ priv fn Window.slider(mut w: Window, from: f32, to: f32, y: f32, at: f32, u: f32
     w.c.round(x - r, y - r, r * 2.0, r * 2.0, r, TEXT)
 }
 
-priv fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
+pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let y: f32 = l.controls
     let m: f32 = l.middle
@@ -745,12 +752,13 @@ priv fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
 
     // A loudspeaker, and how much it's turned up.
     let x: f32 = l.volume_l - 26.0 * u
-    if x < m + 70.0 * u { w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, w.held == .Volume || w.over == .Volume); return }
+    if x < m + 70.0 * u { w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, w.held == .Volume || w.over == .Volume); w.draw_tip(l); return }
     w.c.polygon([(x, y - 3.0 * u), (x + 4.0 * u, y - 3.0 * u), (x + 9.0 * u, y - 7.5 * u), (x + 9.0 * u, y + 7.5 * u), (x + 4.0 * u, y + 3.0 * u), (x, y + 3.0 * u)], DIM)
     if v.volume > 0 { w.c.round(x + 11.5 * u, y - 3.0 * u, 1.8 * u, 6.0 * u, 1.0 * u, DIM) }
     if v.volume > 50 { w.c.round(x + 15.0 * u, y - 5.5 * u, 1.8 * u, 11.0 * u, 1.0 * u, DIM) }
     let lit: bool = w.held == .Volume || w.over == .Volume
     w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, lit)
+    w.draw_tip(l)
 }
 
 priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
