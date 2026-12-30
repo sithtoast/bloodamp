@@ -1,5 +1,5 @@
 /// The small labels beside a film's controls: how large its pictures are, whether they're HDR, what its sound is, and
-/// whose video chip decodes it. With the mouse on one, it says more, and a click shows all there is to say.
+/// whose video chip decodes it. A click on one shows all there is to say.
 namespace bloodamp.window
 
 /// How high a label is, how large its letters are, what's on either side of them, and how far labels are apart.
@@ -7,36 +7,22 @@ priv const BADGE_HIGH: f32 = 17.0
 priv const BADGE_TEXT: f32 = 10.5
 priv const BADGE_SIDE: f32 = 5.0
 priv const BADGE_GAP: f32 = 5.0
-/// The same for what it says of one, which just fits under the time and the slider.
-priv const TIP_HIGH: f32 = 20.0
-priv const TIP_TEXT: f32 = 11.5
-priv const TIP_SIDE: f32 = 8.0
-priv const TIP_GAP: f32 = 2.5
-
 /// How large the sign of a chip is on one, and how far from the letters.
 priv const ICON: f32 = 11.0
 priv const ICON_GAP: f32 = 3.0
 
-/// A label, what there is to say about it, and where it is.
-priv struct Badge { text: str, tip: str, back: u32, color: u32 = TEXT, edge: bool = false, icon: bool = false, x: f32 = 0.0, wide: f32 = 0.0 }
+/// A label, and where it is.
+priv struct Badge { text: str, back: u32, color: u32 = TEXT, edge: bool = false, icon: bool = false, x: f32 = 0.0, wide: f32 = 0.0 }
 
 /// All labels for a film, in their order.
 pub fn badges(f: bloodamp.film.Shape, v: View) -> Vec<Badge> {
-    let out: Vec<Badge> = [Badge { text: f.size_name(), tip: "The pictures have ${f.w} × ${f.h} dots", back: TRACK }]
-    if f.hdr { out.push(Badge { text: "HDR", tip: "High dynamic range, brought down for a common screen", back: DARK_BLOOD }) }
-    if !v.sound.is_empty() { out.push(Badge { text: v.sound.clone(), tip: about_sound(v.sound), back: TRACK }) }
+    let out: Vec<Badge> = [Badge { text: f.size_name(), back: TRACK }]
+    if f.hdr { out.push(Badge { text: "HDR", back: DARK_BLOOD }) }
+    if !v.sound.is_empty() { out.push(Badge { text: v.sound.clone(), back: TRACK }) }
     let (name, back, color): (str, u32, u32) = bloodamp.chip.label(v.maker)
     // With a white edge, it stands out from anything.
-    if !name.is_empty() { out.push(Badge { text: name.clone(), tip: "$name's video chip decodes this film", back, color, edge: true, icon: true }) }
+    if !name.is_empty() { out.push(Badge { text: name.clone(), back, color, edge: true, icon: true }) }
     out
-}
-
-/// What the label for the sound means.
-pub fn about_sound(label: str) -> str {
-    for (end, means) in [(" mono", "from one loudspeaker"), (" stereo", "in stereo"), (" 5.1", "for 5 loudspeakers and a subwoofer"), (" 6.1", "for 6 loudspeakers and a subwoofer"), (" 7.1", "for 7 loudspeakers and a subwoofer")] {
-        if label.ends_with(end) { return "The sound is ${label.replace(end, "")}, $means" }
-    }
-    "The sound is $label"
 }
 
 /// Draws those that there's room for between `from` and `to`, with their middle at `y`.
@@ -79,18 +65,4 @@ pub fn Window.badge_at(w: Window, l: Layout, x: f32, y: f32) -> Option<u64> {
     if w.film.is_none() || (y - l.controls).abs() > (BADGE_HIGH * 0.5 + 2.0) * l.u { return .None }
     for i in 0..w.badges.len() { if x >= w.badges[i].x && x <= w.badges[i].x + w.badges[i].wide { return .Some(i) } }
     .None
-}
-
-/// Says more about the label that the mouse is on, right above it.
-pub fn Window.draw_tip(mut w: Window, l: Layout) {
-    let .Badge { n } = w.over else { return }
-    if n >= w.badges.len() || w.menu { return }
-    let u: f32 = l.u
-    let text: str = w.text.fit(w.badges[n].tip, TIP_TEXT * u, l.right - l.left - TIP_SIDE * 2.0 * u)
-    let wide: f32 = w.text.width(text, TIP_TEXT * u) + TIP_SIDE * 2.0 * u
-    let x: f32 = std.f32.max(std.f32.min(w.badges[n].x, l.right - wide), l.left)
-    let y: f32 = l.controls - (BADGE_HIGH * 0.5 + TIP_GAP + TIP_HIGH) * u
-    w.c.round(x, y, wide, TIP_HIGH * u, 6.0 * u, FAINT)
-    w.c.round(x + u, y + u, wide - 2.0 * u, (TIP_HIGH - 2.0) * u, 5.0 * u, PANEL)
-    let _ = w.text.write(mut w.c, text, x + TIP_SIDE * u, y + 14.1 * u, TIP_TEXT * u, TEXT)
 }

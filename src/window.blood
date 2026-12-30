@@ -766,13 +766,12 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
 
     // A loudspeaker, and how much it's turned up.
     let x: f32 = l.volume_l - 26.0 * u
-    if x < m + 70.0 * u { w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, w.held == .Volume || w.over == .Volume); w.draw_tip(l); return }
+    if x < m + 70.0 * u { w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, w.held == .Volume || w.over == .Volume); return }
     w.c.polygon([(x, y - 3.0 * u), (x + 4.0 * u, y - 3.0 * u), (x + 9.0 * u, y - 7.5 * u), (x + 9.0 * u, y + 7.5 * u), (x + 4.0 * u, y + 3.0 * u), (x, y + 3.0 * u)], DIM)
     if v.volume > 0 { w.c.round(x + 11.5 * u, y - 3.0 * u, 1.8 * u, 6.0 * u, 1.0 * u, DIM) }
     if v.volume > 50 { w.c.round(x + 15.0 * u, y - 5.5 * u, 1.8 * u, 11.0 * u, 1.0 * u, DIM) }
     let lit: bool = w.held == .Volume || w.over == .Volume
     w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, lit)
-    w.draw_tip(l)
 }
 
 priv fn Window.draw_list(mut w: Window, v: View, l: Layout) {
