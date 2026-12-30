@@ -90,7 +90,7 @@ Most computers have a chip that decodes films, and Bloodamp uses it through [Ang
 | --- | --- | --- | --- | --- |
 | macOS | yes, unless it's interlaced | yes | no | yes, from the M3 on |
 | Linux with NVIDIA | yes | yes | yes | yes |
-| Linux with AMD or Intel | no | no | yes | yes |
+| Linux with AMD or Intel | yes, unless it's interlaced | yes | yes | yes |
 | Windows | no | no | no | no |
 
 It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with the sign of a chip and its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
@@ -158,7 +158,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Every 4K film without a hitch. Without a video chip, H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
 - Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
 - Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
-- Decoding with the video chip on Windows, or H.264 and H.265 with AMD's and Intel's on Linux
+- Decoding with the video chip on Windows
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
