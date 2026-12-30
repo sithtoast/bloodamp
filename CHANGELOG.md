@@ -2,7 +2,7 @@
 
 ## Not released yet
 
-- H.265, VP8, VP9 and AV1 are decoded by [Angiogram](https://github.com/sithtoast/angiogram) now, as all other pictures were already. They look just as before.
+- H.265, VP8, VP9 and AV1 are decoded by [Angiogram](https://github.com/sithtoast/angiogram) 0.6.0 now, as all other pictures were already. They look just as before.
 
 ## 0.4.0 - 2026-12-29
 

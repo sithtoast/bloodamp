@@ -7,7 +7,7 @@ Package {
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
     deps: [
         // Decodes all pictures, on every system. H.265, VP9 and AV1 use all processor cores, which is what `.Scheduler` is for.
-        Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.5.1" }, allow_ffi: true, caps: [.Scheduler], allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"] },
+        Dep { name: "angiogram", source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.6.0" }, allow_ffi: true, caps: [.Scheduler], allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"] },
         // Decode sound. DTS and TrueHD are apart from the rest for their licence.
         Dep { name: "korotkoff", source: .Git { url: "https://github.com/sithtoast/korotkoff.git", tag: "v0.4.0" } },
         Dep { name: "korotkoff_lgpl", source: .Git { url: "https://github.com/sithtoast/korotkoff-lgpl.git", tag: "v0.1.2" } },
