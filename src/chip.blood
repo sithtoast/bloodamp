@@ -49,6 +49,8 @@ pub linear struct Decoder {
     pub failed: bool,
     /// Why it failed, for people.
     pub why: str,
+    /// Whether it failed because the film is interlaced.
+    pub woven: bool,
     /// How bright its numbers are, as H.273 has it, if it's for HDR.
     pub curve: u64,
 }
@@ -85,7 +87,7 @@ pub fn open(t: bloodamp.webm.Track, card: u64 = 0) -> Decoder needs { angiogram.
     } catch { angiogram.Error { what, .. } => .Some(what) }
     let d: Decoder = Decoder {
         plain: move plain, either: move either, codec, size, heads: heads(t.setup, codec), wide, matrix: if t.matrix == 2 { 9 } else { std.num.min(t.matrix, 255).to_u32() }, bits, shades: angiogram.h265.shades(), y: [], c: [],
-        packets: [], over: false, finished: false, times: [], weaver: bloodamp.whole.weaver(), setup: t.setup.clone(), twin: .None, proven: codec == .Vp9 || codec == .Av1, silent: 0, failed: false, why: "", curve: 2,
+        packets: [], over: false, finished: false, times: [], weaver: bloodamp.whole.weaver(), setup: t.setup.clone(), twin: .None, proven: codec == .Vp9 || codec == .Av1, silent: 0, failed: false, why: "", woven: false, curve: 2,
     }
     if wrong is .Some(what) { d.close(); fail angiogram.Error { what } }
     d
@@ -130,7 +132,7 @@ pub fn Decoder.picture(mut d: Decoder, mut p: angiogram.h264.Picture) -> Option<
             let at: u64 = d.time_of(q.at)
             if q.light is .Pq { d.curve = 16 } else if q.light is .Hlg { d.curve = 18 }
             if !d.fill(q, mut p) { d.fail("the chip's pictures aren't whole"); return .None }
-            if !d.proven && !d.prove(p) { d.fail(if q.interlaced { "it's interlaced" } else if !d.plain[0].uses_chip() { "the chip can't do this film" } else { "the chip's first picture was wrong" }); return .None }
+            if !d.proven && !d.prove(p) { d.woven = q.interlaced; d.fail(if q.interlaced { "it's interlaced" } else if !d.plain[0].uses_chip() { "the chip can't do this film" } else { "the chip's first picture was wrong" }); return .None }
             if !q.interlaced && d.weaver.is_empty() { return .Some(at) }
             d.weaver.show(bloodamp.whole.Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven: q.interlaced, top_first: q.top_first })
             continue
@@ -202,6 +204,9 @@ priv fn Decoder.prove(mut d: Decoder, p: angiogram.h264.Picture) -> bool needs {
     d.proven = d.plain[0].uses_chip() && t.w == p.w && t.h == p.h && t.y == p.y && t.u == p.u && t.v == p.v
     d.proven
 }
+
+/// Whether it was the chip that made the first picture, for H.264 and H.265. If it fails before that, it can't do the film at all.
+pub fn Decoder.began(d: Decoder) -> bool { d.proven }
 
 /// Whether the chip does the work. It's only known after the first picture.
 pub fn Decoder.uses_chip(d: Decoder) -> bool needs { angiogram.Chip } { if !d.either.is_empty() { d.either[0].uses_chip() } else { d.proven && d.plain[0].uses_chip() } }
@@ -316,6 +321,22 @@ pub fn first(all: [Pick], wish: Pick) -> u64 {
     for i in 0..all.len() { if all[i].maker == wish.maker && all[i].card == wish.card { return i } }
     for i in 0..all.len() { if all[i].maker == wish.maker { return i } }
     0
+}
+
+/// The next one after `now`, without those in `unfit`, which can't do the film after all.
+pub fn after(all: [Pick], unfit: Vec<u64>, now: u64) -> Option<u64> {
+    for i in 1..all.len() {
+        let n: u64 = (now + i) % all.len()
+        if !unfit.contains(n) { return .Some(n) }
+    }
+    .None
+}
+
+/// Which ones can't do a film that's interlaced. Only NVIDIA's chips can, and not on Windows.
+pub fn not_woven(all: [Pick]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..all.len() { if all[i].maker != .Nvidia || std.os.target() is .Windows { out.push(i) } }
+    out
 }
 
 priv fn same(a: str, b: str) -> bool {

@@ -26,8 +26,10 @@ pub enum News {
     Picture { s: Still },
     /// What the pictures are, and who decodes them.
     Facts { turn: u64, f: bloodamp.stats.Facts },
-    /// What came of `Swap`, for people, and the chip that it is now.
-    Word { turn: u64, text: str, pick: Option<bloodamp.chip.Pick> },
+    /// What came of `Swap`, for people, and whether another chip begins now.
+    Word { turn: u64, text: str, anew: bool },
+    /// The video chip that was changed to has made its first picture, so that's the one to remember.
+    Chosen { pick: bloodamp.chip.Pick },
     /// There's nothing more to come.
     End { turn: u64 },
 }
@@ -54,6 +56,10 @@ priv linear struct Worker {
     /// Those that can do this film, and which of them does or did last. And the one that films should begin with.
     picks: Vec<bloodamp.chip.Pick> = [],
     pick: u64 = 0,
+    /// Those that turned out not to do this film once they had a part of it.
+    unfit: Vec<u64> = [],
+    /// What was wished for before the last change to another one, until that one has made a picture.
+    before: Option<bloodamp.chip.Pick> = .None,
     wish: bloodamp.chip.Pick = bloodamp.chip.Pick {},
     /// What there is to say about the film, and whether that's still to be said. And how long the next picture has taken so far.
     facts: bloodamp.stats.Facts = bloodamp.stats.Facts {},
@@ -123,7 +129,7 @@ pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std
                 .Seek { turn, at } => { asked = true; me.turn = turn; me.seek(at) },
                 .Hurry { to } => me.hurry(to),
                 .Back { p } => me.free.push(p),
-                .Swap => { let turn: u64 = me.turn; let (text, done) = me.swap(); let _ = news.send(.Word { turn, text, pick: if done { .Some(me.wish.clone()) } else { .None } }); w.ring() },
+                .Swap => { let turn: u64 = me.turn; let (text, done) = me.swap(); let _ = news.send(.Word { turn, text, anew: done }); w.ring() },
                 .Close => { me.reader = .None; me.time = .None; me.drop_chip(); me.reset(); me.ended = true; continue },
                 .Stop => break,
             },
@@ -168,6 +174,7 @@ priv fn Worker.use_chip(mut m: Worker, t: bloodamp.webm.Track, from: u64, many: 
     m.facts.why = ""
     for i in 0..many {
         let n: u64 = (from + i) % m.picks.len()
+        if m.unfit.contains(n) { continue }
         let why: str = try { m.chip.push_linear(bloodamp.chip.open(t, m.picks[n].card)?); "" } catch { angiogram.Error { what, .. } => what }
         if why.is_empty() { m.pick = n; m.maker = m.picks[n].maker; m.facts.why = ""; return true }
         if m.facts.why.is_empty() { m.facts.why = why }
@@ -183,15 +190,26 @@ priv fn Worker.swap(mut m: Worker) -> (str, bool) needs { std.sys.Fs, std.sys.Cl
     let .Some(t) = track else { return ("", false) }
     if m.picks.is_empty() { return ("No video chip here can decode this film", false) }
     let used: bool = !m.chip.is_empty()
-    if m.picks.len() == 1 { return ("There's no other video chip that can decode this film", false) }
+    // Then there's no need to begin anew.
+    if bloodamp.chip.after(m.picks, m.unfit, m.pick).is_none() { return (if m.unfit.contains(m.pick) { "No video chip here can decode this film" } else { "There's no other video chip that can decode this film" }, false) }
     m.drop_chip()
     // If no other can do it either, it's the same again.
     let _ = m.use_chip(t, m.pick + 1, if used { m.picks.len() } else { m.picks.len() - 1 })
     m.unsaid = true
     m.go_on()
     if m.chip.is_empty() { return ("No other video chip can decode this film", false) }
+    if m.before.is_none() { m.before = .Some(m.wish.clone()) }
     m.wish = m.picks[m.pick].clone()
     ("Video chip: ${m.wish.name}", true)
+}
+
+/// The chip can't do this film after all. If it was only just changed to, that's taken back.
+priv fn Worker.rule_out(mut m: Worker, woven: bool, news: std.sync.Channel<News>) {
+    if woven { m.unfit = bloodamp.chip.not_woven(m.picks) }
+    if !m.unfit.contains(m.pick) { m.unfit.push(m.pick) }
+    let .Some(b) = std.mem.replace(mut m.before, .None) else { return }
+    m.wish = b
+    let _ = news.send(.Word { turn: m.turn, text: "${m.picks[m.pick].name} can't decode this film", anew: false })
 }
 
 /// Goes on from the last picture that was sent off, with another decoder.
@@ -206,6 +224,8 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, std.sys.Clock,
     m.reader = .None
     m.picks = []
     m.pick = 0
+    m.unfit = []
+    m.before = .None
     m.drop_chip()
     m.reset()
     try {
@@ -328,6 +348,7 @@ priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>
         // The decoder in Blood goes on from the last picture that was sent off.
         m.facts.why = m.chip[0].why.clone()
         m.unsaid = true
+        if !m.chip[0].began() { let woven: bool = m.chip[0].woven; m.rule_out(woven, news) }
         m.drop_chip()
         m.go_on()
         if m.ended { let _ = news.send(.End { turn: m.turn }); w.ring() }
@@ -361,8 +382,10 @@ priv fn Worker.tell(mut m: Worker, maker: bloodamp.chip.Maker, news: std.sync.Ch
         if m.chip[0].curve != 2 { f.curve = m.chip[0].curve; m.facts.curve = f.curve }
         if maker != .Nobody { f.chip = m.picks[m.pick].name.clone() }
         // Angiogram has decoders of its own to go on with.
-        else { f.why = "it can't do this film" }
+        else { f.why = "it can't do this film"; m.rule_out(false, news) }
     }
+    if m.before.is_some() && maker != .Nobody { let _ = news.send(.Chosen { pick: m.wish.clone() }) }
+    m.before = .None
     let _ = news.send(.Facts { turn: m.turn, f })
 }
 

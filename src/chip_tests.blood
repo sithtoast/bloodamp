@@ -30,6 +30,17 @@ test "films begin with the chip that's wished for, if it can do them" {
     assert film.len() == 2 && first(film, Pick { maker: .Amd }) == 0 && sift("V_VP9", all).is_empty()
 }
 
+test "the next chip is one that can do the film" {
+    let all: Vec<Pick> = [Pick { maker: .Nvidia }, Pick { maker: .Amd, card: 128 }, Pick { maker: .Intel, card: 129 }]
+    assert after(all, [], 0) == .Some(1) && after(all, [], 2) == .Some(0)
+    assert after(all, [1], 0) == .Some(2) && after(all, [0, 1], 2).is_none() && after(all, [0, 2], 1).is_none()
+    assert after(all[0..1], [], 0).is_none() && after([], [], 0).is_none()
+    // Interlaced films are for NVIDIA's on Linux, and else for none.
+    let unfit: Vec<u64> = not_woven(all)
+    assert unfit == (if std.os.target() is .Windows { [0, 1, 2] } else { [1, 2] })
+    assert after(all, unfit, 1) == (if std.os.target() is .Windows { .None } else { .Some(0) })
+}
+
 test "makers go by their names" {
     assert meant("amd") is .Some(.Amd) && meant("AMD") is .Some(.Amd) && meant("Intel") is .Some(.Intel) && meant("nvidia") is .Some(.Nvidia) && meant("apple") is .Some(.Apple)
     assert meant("").is_none() && meant("am").is_none() && meant("voodoo").is_none()
