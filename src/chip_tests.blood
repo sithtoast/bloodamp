@@ -1,0 +1,42 @@
+namespace bloodamp.chip
+
+test "a chip's maker is told by its name" {
+    assert named("NVIDIA GeForce RTX 5070", 0) == .Nvidia
+    assert named("Quadro P2000", 0) == .Nvidia
+    assert named("AMD Radeon RX 7900 XTX", 128) == .Amd
+    assert named("Radeon RX 570 Series", 129) == .Amd
+    assert named("Intel graphics", 128) == .Intel
+    assert named("Something else", 128) == .Nobody
+    assert label(.Nobody).0.is_empty()
+    for m in [Maker.Apple, .Nvidia, .Amd, .Intel] { assert !label(m).0.is_empty() && label(m).1 != label(m).2 }
+}
+
+test "parameter sets get the marks that a chip wants, also if some are missing" {
+    // avcC: one with three bytes, and one with two.
+    let avcc: Vec<u8> = [1, 100, 0, 40, 255, 225, 0, 3, 103, 7, 8, 1, 0, 2, 104, 9]
+    assert heads(avcc, .H264) == [0, 0, 0, 1, 103, 7, 8, 0, 0, 0, 1, 104, 9]
+    // hvcC: two kinds, the second with two of them.
+    let hvcc: Vec<u8> = std.Vec.filled(22, 0u8)
+    hvcc.push_bytes([2, 32, 0, 1, 0, 2, 64, 1, 34, 0, 2, 0, 1, 68, 0, 1, 70])
+    assert heads(hvcc, .Hevc) == [0, 0, 0, 1, 64, 1, 0, 0, 0, 1, 68, 0, 0, 0, 1, 70]
+    for n in 0..avcc.len() { let _ = heads(avcc[0..n], .H264) }
+    for n in 0..hvcc.len() { let _ = heads(hvcc[0..n], .Hevc) }
+    assert heads(avcc, .Av1).is_empty()
+}
+
+test "times come back as they were" {
+    for at in [0u64, 1, 11_111, 41_666_666, 3_600_000_000_000, 86_399_999_999_999] {
+        let back: u64 = ticks(at).to_u64() * 100_000 / 9
+        assert back <= at && at - back <= 11_112
+    }
+}
+
+test "a track that isn't for the chip is refused" {
+    provide { std.tasks.PoolTasks, angiogram.Chip } {
+        for codec in ["V_VP8", "V_MPEG4/ISO/ASP", "V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC", ""] {
+            // Without what a file says before the first picture, those that it could do are refused as well.
+            let refused: bool = try { open(bloodamp.webm.Track { codec: codec.clone() })?.close(); false } catch { angiogram.Error { .. } => true }
+            assert refused
+        }
+    }
+}

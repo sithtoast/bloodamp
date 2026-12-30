@@ -79,6 +79,23 @@ HLS streams (`.m3u8`) play as sound, whether they're on the air or finished. If 
 
 Songs with the same sample rate and number of channels follow each other without a gap. Others have a short pause between them.
 
+## The video chip
+
+Most computers have a chip that decodes films, and Bloodamp uses it through [Angiogram](https://github.com/sithtoast/angiogram) for these:
+
+| | H.264 | H.265 | VP9 | AV1 |
+| --- | --- | --- | --- | --- |
+| macOS | yes, unless it's interlaced | yes | no | yes, from the M3 on |
+| Linux with NVIDIA | yes | yes | yes | yes |
+| Linux with AMD or Intel | no | no | yes | yes |
+| Windows | no | no | no | no |
+
+It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
+
+The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
+
+This is new. It was tried with a real chip on a Mac only. On Linux it was tried with stand-ins for the drivers.
+
 ## Windows
 
 `tools/build-windows` tests and builds the Windows version from WSL. The top of the script says what it needs. It makes two programs, which are the same but for one mark in the file:
@@ -135,10 +152,10 @@ An app you build yourself has a signature without a name. That's enough on the M
 - AVI and WMV files, whatever is in them, and pictures in DivX 3 or WMV3 (VC-1 of the simple and main profile)
 - A picture as bright as an HDR screen could show it
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
-- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
+- Every 4K film without a hitch. Without a video chip, H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
 - Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
 - Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
-- Decoding on the graphics card
+- Decoding with the video chip on Windows, or H.264 and H.265 with AMD's and Intel's on Linux
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
@@ -163,6 +180,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoders here. Its `src/h264.blood`, `h265.blood`, `vp8.blood`, `vp9.blood`, `av1.blood`, `mpeg4.blood` and `vc1.blood` are where to start reading.
 - `src/older.blood` puts MPEG-4 and VC-1 pictures in the order they're shown, works out when that is, and hands them to `src/whole.blood`. That makes whole pictures of interlaced ones, for H.264 too: one for each of the two moments in them.
 - `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
+- `src/chip.blood` has the video chip decode a film, and says when it can't go on.
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.

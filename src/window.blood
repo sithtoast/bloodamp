@@ -62,6 +62,8 @@ pub struct View {
     pub choices: Vec<bloodamp.tracks.Choice> = [],
     /// What a film's sound is, in a few letters.
     pub sound: str = "",
+    /// Whose video chip decodes a film's pictures, if one does.
+    pub maker: bloodamp.chip.Maker = .Nobody,
     /// Which of a film's pictures is on, to tell it from the others.
     pub picture: [u64; 2] = [0; 2],
     /// What it's waiting for, if that takes a while.

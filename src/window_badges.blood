@@ -1,4 +1,5 @@
-/// The small labels beside a film's controls: how large its pictures are, whether they're HDR, and what its sound is.
+/// The small labels beside a film's controls: how large its pictures are, whether they're HDR, what its sound is, and
+/// whose video chip decodes it.
 namespace bloodamp.window
 
 /// How high a label is, how large its letters are, what's on either side of them, and how far labels are apart.
@@ -19,4 +20,11 @@ pub fn Window.draw_badges(mut w: Window, v: View, from: f32, to: f32, y: f32, u:
         let _ = w.text.write(mut w.c, text, x + BADGE_SIDE * u, y + 3.8 * u, BADGE_TEXT * u, TEXT)
         x += wide + BADGE_GAP * u
     }
+    let (name, back, words): (str, u32, u32) = bloodamp.chip.label(v.maker)
+    let wide: f32 = w.text.width(name, BADGE_TEXT * u) + BADGE_SIDE * 2.0 * u
+    if name.is_empty() || x + wide > to { return }
+    // With a white edge, it stands out from anything.
+    w.c.round(x, y - BADGE_HIGH * 0.5 * u, wide, BADGE_HIGH * u, 4.0 * u, 0xffffff)
+    w.c.round(x + u, y - BADGE_HIGH * 0.5 * u + u, wide - 2.0 * u, BADGE_HIGH * u - 2.0 * u, 3.0 * u, back)
+    let _ = w.text.write(mut w.c, name, x + BADGE_SIDE * u, y + 3.8 * u, BADGE_TEXT * u, words)
 }

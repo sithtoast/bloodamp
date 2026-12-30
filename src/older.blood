@@ -184,8 +184,9 @@ priv fn planes(b: std.bytes.Bytes, w: u64, h: u64) -> angiogram.h264.Picture {
     p
 }
 
+/// Puts two colours that are next to each other each into a place of its own.
 @overflow(wrap)
-priv fn apart(d: [u8], mut u: [u8], mut v: [u8]) {
+pub fn apart(d: [u8], mut u: [u8], mut v: [u8]) {
     let n: u64 = std.num.min(std.num.min(u.len(), v.len()), d.len() / 2)
     for i in 0..n { u[i] = d[i * 2]; v[i] = d[i * 2 + 1] }
 }

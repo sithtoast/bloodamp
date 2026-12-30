@@ -3,6 +3,8 @@
 ## Not released yet
 
 - H.265, VP8, VP9 and AV1 are decoded by [Angiogram](https://github.com/sithtoast/angiogram) 0.7.0 now, as all other pictures were already. They look just as before.
+- The computer's video chip decodes films where it can, which leaves the processor with far less to do: H.264, H.265 and AV1 on a Mac, H.264, H.265, VP9 and AV1 with NVIDIA on Linux, and VP9 and AV1 with AMD and Intel there. On Windows it's the processor as before. If the chip fails, or a film is damaged, the processor goes on from the same picture.
+- A label beside a film's controls says whose video chip decodes it: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple. There's none while the processor does it.
 
 ## 0.4.0 - 2026-12-29
 
