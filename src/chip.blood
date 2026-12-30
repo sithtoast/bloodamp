@@ -133,8 +133,11 @@ pub fn Decoder.picture(mut d: Decoder, mut p: angiogram.h264.Picture) -> Option<
             if q.light is .Pq { d.curve = 16 } else if q.light is .Hlg { d.curve = 18 }
             if !d.fill(q, mut p) { d.fail("the chip's pictures aren't whole"); return .None }
             if !d.proven && !d.prove(p) { d.woven = q.interlaced; d.fail(if q.interlaced { "it's interlaced" } else if !d.plain[0].uses_chip() { "the chip can't do this film" } else { "the chip's first picture was wrong" }); return .None }
-            if !q.interlaced && d.weaver.is_empty() { return .Some(at) }
-            d.weaver.show(bloodamp.whole.Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven: q.interlaced, top_first: q.top_first })
+            let (woven, top_first): (bool, bool) = (q.interlaced, q.top_first)
+            // A later one gets its memory. For 4K, new memory each time takes long.
+            if d.either.is_empty() { d.plain[0].reuse(q) } else { d.either[0].reuse(q) }
+            if !woven && d.weaver.is_empty() { return .Some(at) }
+            d.weaver.show(bloodamp.whole.Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven, top_first })
             continue
         }
         if d.failed { return .None }
