@@ -18,4 +18,6 @@ WHAT IT NEEDS
 - For the window: an X11 desktop, or a Wayland one with Xwayland, as nearly all have, and a common TrueType font
 - If the graphics chip is to draw the window: its driver with Vulkan 1.1, and the libraries
   libvulkan.so.1 and libxcb.so.1. Without them the processor does it.
+- If the video chip is to decode films: NVIDIA's driver, or a VA-API driver for AMD or Intel. Without one the
+  processor does it. Fedora's own drivers for AMD and Intel leave out H.264 and H.265. RPM Fusion's have them.
 

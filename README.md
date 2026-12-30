@@ -1,6 +1,6 @@
 # Bloodamp
 
-A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project contains no C code. It runs on Linux, Windows and macOS.
+A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project itself contains no C code. [Angiogram](https://github.com/sithtoast/angiogram), which decodes the pictures, has a little on Linux, where it passes calls on to the video chip's driver. It runs on Linux, Windows and macOS.
 
 It plays:
 

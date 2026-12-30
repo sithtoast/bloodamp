@@ -16,6 +16,12 @@ Only in the window:
   f, double click  full screen for a film, and back. Esc leaves it too.
   s                the next subtitles, or none
   v                shows the list beside a film, and hides it
+  t                shows statistics about a film on the picture, and hides them
+  c                has the next video chip decode a film, if there are several. That's only on Linux.
+
+In the browser:
+  *                makes the folder in view a favorite, or takes that back. So does the star.
+  F5               reads the folder in view again. So does the round arrow.
 
 SUBTITLES
 Film.srt or Film.en.srt in the same folder as Film.mkv is found by itself. Other .srt files can be dropped on the film.
