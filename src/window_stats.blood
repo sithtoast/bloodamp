@@ -15,6 +15,7 @@ pub fn Window.shows_stats(w: Window) -> bool { w.stats && w.film.is_some() && !w
 pub fn Window.swap_stats(mut w: Window) {
     if w.film.is_none() { return }
     w.stats = !w.stats
+    w.changes.stats = .Some(w.stats)
     w.changed = true
 }
 

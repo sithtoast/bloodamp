@@ -1,0 +1,45 @@
+namespace bloodamp.settings
+
+test "settings come back as they were kept" {
+    let s: Settings = Settings { volume: .Some(35), chip: .Some(bloodamp.chip.Pick { maker: .Amd, card: 129, name: "Radeon" }), stats: .Some(true), folder: .Some("/films/ Old = new "), favorites: .Some(["/films", "/mnt/# music"]) }
+    let text: str = merge("", s)
+    let b: Settings = parse(text)
+    assert b.volume is .Some(v) && v == 35 && b.stats is .Some(on) && on
+    assert b.chip is .Some(c) && c.maker == .Amd && c.card == 129
+    assert b.folder is .Some(f) && f == "/films/ Old = new "
+    assert b.favorites is .Some(all) && all == ["/films", "/mnt/# music"]
+    assert merge(text, s) == text && parse("").is_empty()
+    // As someone on Windows may write it.
+    let w: Settings = parse("Volume=1\r\nvolume=5\r\nchip = intel\r\nfolder = C:\\Films\r\n")
+    assert w.volume is .Some(v) && v == 5 && w.chip is .Some(c) && c.maker == .Intel && c.card == 0 && w.folder is .Some(f) && f == "C:\\Films"
+}
+
+test "only what has changed is written, and the rest stays" {
+    let old: str = "# mine\nvolume = 80\nfavorite = /a\nfavorite = /b\nlater = 1\nstatistics = off\n"
+    assert merge(old, Settings { volume: .Some(5) }) == "# mine\nfavorite = /a\nfavorite = /b\nlater = 1\nstatistics = off\nvolume = 5\n"
+    assert merge(old, Settings { favorites: .Some([]) }) == "# mine\nvolume = 80\nlater = 1\nstatistics = off\n"
+    assert merge(old, Settings {}) == old
+    // A name with a new line would become lines of its own.
+    assert merge("a = 1\n", Settings { folder: .Some("/x\nvolume = 0"), favorites: .Some(["/y\rz", "/ok"]) }) == "a = 1\nfavorite = /ok\n"
+}
+
+test "settings that make no sense are left out" {
+    for bad in ["volume = 101", "volume = -1", "volume =", "volume", "= 5", "volume = loud", "chip = voodoo", "chip =", "statistics = maybe", "folder =", "favorite = ", "# volume = 5", "\u{0}", "volume = 99999999999999999999999"] { assert parse(bad).is_empty() }
+    assert parse("volume = 200\nvolume = 20\n").volume is .Some(v) && v == 20
+    assert parse("favorite = /a\nfavorite = /a\n").favorites is .Some(all) && all.len() == 1
+}
+
+test "a file that can't be read is left alone" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        assert read("").is_empty() && read("/none/settings.txt").is_empty() && !save("", Settings { volume: .Some(1) })
+        // The folder is made with it.
+        assert save("/home/me/.config/bloodamp/settings.txt", Settings { volume: .Some(1) })
+        assert read("/home/me/.config/bloodamp/settings.txt").volume is .Some(v) && v == 1
+        assert (std.sys.Fs.list("/home/me/.config/bloodamp") ?? []).len() == 1
+        // Neither text in another way of writing nor something far too long is a file of ours.
+        std.sys.Fs.write("/odd", [0xff, 0xfe, 118, 0])?
+        assert read("/odd").is_empty() && !save("/odd", Settings { volume: .Some(1) }) && (std.sys.Fs.read("/odd") ?? []) == [0xff, 0xfe, 118, 0]
+        std.sys.Fs.write("/long", std.Vec.filled(1_000_001, 32u8))?
+        assert read("/long").is_empty() && !save("/long", Settings { volume: .Some(1) })
+    }
+}

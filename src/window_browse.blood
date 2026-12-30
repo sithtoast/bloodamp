@@ -5,13 +5,22 @@ namespace bloodamp.window
 /// No address is longer than this, in bytes.
 priv const MOST_TYPED: u64 = 4000
 
+/// How much room the star has at the end of the path.
+priv const STAR: f32 = 28.0
+priv const KEY_STAR: u32 = 42
+
 pub struct Browser {
     pub on: bool = false,
     pub dir: str = "",
     pub items: Vec<bloodamp.browse.Item> = [],
     /// How many of the items are files.
     pub files: u64 = 0,
+    /// The buttons at the top: the favorites, and then the usual places.
     pub places: Vec<bloodamp.browse.Place> = [],
+    pub usual: Vec<bloodamp.browse.Place> = [],
+    pub favorites: Vec<str> = [],
+    /// The folder that was in view last, also the last time that Bloodamp ran.
+    pub last: str = "",
     /// How far it's scrolled, in dots, and the item that the pointer or the keys are on.
     pub scroll: f32 = 0.0,
     pub at: Option<u64> = .None,
@@ -40,14 +49,15 @@ pub fn Window.shelf(w: Window) -> Shelf {
 
 pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
 
-/// Opens the browser where it was last, or else at what's playing, or else among the films.
+/// Opens the browser where it was last, or else at what's playing, or else where it was the last time, or else among the films.
 pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if !w.x.is_open() { return }
-    w.browser.places = bloodamp.browse.places(w.home)
+    w.browser.usual = bloodamp.browse.places(w.home)
+    w.arrange()
     let videos: str = ""
-    for p in w.browser.places { if p.name == "Videos" { videos = p.path.clone() } }
-    let near: str = if playing.is_empty() || bloodamp.far.is_far(playing) { videos } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
-    for dir in [w.browser.dir.clone(), near, w.home.clone(), bloodamp.browse.ROOT] {
+    for p in w.browser.usual { if p.name == "Videos" { videos = p.path.clone() } }
+    let near: str = if playing.is_empty() || bloodamp.far.is_far(playing) { "" } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
+    for dir in [w.browser.dir.clone(), near, w.browser.last.clone(), videos, w.home.clone(), bloodamp.browse.ROOT] {
         if !dir.is_empty() && w.look_in(dir, "") { break }
     }
     w.browser.on = true
@@ -57,6 +67,28 @@ pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloo
     w.held = .Nothing
     w.changed = true
     w.x.pointer(true)
+}
+
+/// Puts the buttons at the top in order.
+pub fn Window.arrange(mut w: Window) {
+    let all: Vec<bloodamp.browse.Place> = []
+    for f in w.browser.favorites { all.push(bloodamp.browse.Place { name: bloodamp.browse.last(f), path: f.clone() }) }
+    for p in w.browser.usual { if !w.is_favorite(p.path) { all.push(p.clone()) } }
+    w.browser.places = all
+}
+
+pub fn Window.is_favorite(w: Window, path: str) -> bool { for f in w.browser.favorites { if f == path { return true } }; false }
+
+/// Makes the folder in view a favorite, or no longer one.
+priv fn Window.swap_favorite(mut w: Window) {
+    let dir: str = w.browser.dir.clone()
+    if dir.is_empty() || dir == bloodamp.browse.ROOT { return }
+    if w.is_favorite(dir) { w.browser.favorites.retain({ f => f != dir }) }
+    else if w.browser.favorites.len() >= bloodamp.settings.MOST_FAVORITES { w.say("There's no room for more favorites"); return }
+    else { w.browser.favorites.push(dir) }
+    w.changes.favorites = .Some(w.browser.favorites.clone())
+    w.arrange()
+    w.changed = true
 }
 
 pub fn Window.stop_browsing(mut w: Window) {
@@ -225,6 +257,7 @@ priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { blood
     w.changed = true
     let items: Vec<bloodamp.browse.Item> = try { bloodamp.browse.list(dir)? } catch { _ => return false }
     w.browser.dir = dir.clone()
+    if w.browser.last != dir { w.browser.last = dir.clone(); w.changes.folder = .Some(dir.clone()) }
     w.notice = ""
     w.browser.items = items
     w.browser.files = 0
@@ -273,17 +306,20 @@ priv fn Window.shelf_handle(w: Window, s: Shelf) -> Option<(f32, f32)> {
 }
 
 /// Where the buttons for places start and end. Those that don't fit are left out.
-priv fn Window.chips(w: Window, s: Shelf) -> Vec<(f32, f32)> {
+pub fn Window.chips(w: Window, s: Shelf) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
     let x: f32 = s.left
-    for p in w.browser.places {
-        let wide: f32 = w.text.width(p.name, 12.0 * s.u) + 20.0 * s.u
+    for i in 0..w.browser.places.len() {
+        let wide: f32 = w.text.width(w.chip_name(i, s.u), 12.0 * s.u) + (if i < w.browser.favorites.len() { 34.0 } else { 20.0 }) * s.u
         if x + wide > s.right { break }
         out.push((x, x + wide))
         x += wide + 6.0 * s.u
     }
     out
 }
+
+/// What's on the button for a place. Folders can have any name.
+priv fn Window.chip_name(w: Window, n: u64, u: f32) -> str { w.text.fit(korotkoff.tags.clean(w.browser.places[n].name), 12.0 * u, 130.0 * u) }
 
 /// Where the button that plays the whole folder starts.
 priv fn Window.all_from(w: Window, s: Shelf) -> f32 { s.right - w.text.width(w.all_text(), 12.0 * s.u) - 24.0 * s.u }
@@ -302,7 +338,7 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
         for i in 0..chips.len() { if x >= chips[i].0 && x < chips[i].1 { return .Place { n: i } } }
         return .Nothing
     }
-    if (y - s.path).abs() <= 14.0 * u { return if x >= s.left - 4.0 * u && x < s.right { .Up } else { .Nothing } }
+    if (y - s.path).abs() <= 14.0 * u { return if x < s.left - 4.0 * u || x >= s.right { .Nothing } else if x >= s.right - STAR * u && w.browser.dir != bloodamp.browse.ROOT { .Star } else { .Up } }
     if y >= s.end { return if (w.browser.files > 0 || w.browser.saving) && x >= w.all_from(s) && x < s.right && (y - s.end - 24.0 * u).abs() <= 15.0 * u { .All } else { .Nothing } }
     if y < s.list { return .Nothing }
     if x >= s.right && x < s.right + 14.0 * u && w.shelf_handle(s).is_some() { return .Rail }
@@ -328,6 +364,7 @@ pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Ap
         .Shut => w.stop_browsing(),
         .Place { n } => { let to: str = w.browser.places[n].path.clone(); w.go_to(to, "") },
         .Up => w.go_up(),
+        .Star => w.swap_favorite(),
         .Item { n } => w.take_item(n),
         .All => if w.browser.saving { w.save_here() } else {
             let all: Vec<str> = []
@@ -377,6 +414,7 @@ pub fn Window.shelf_key(mut w: Window, sym: u32, mut out: Vec<bloodamp.screen.Ke
     if sym == bloodamp.x11.ESCAPE { w.stop_browsing(); return }
     if sym == bloodamp.x11.BACKSPACE || sym == bloodamp.x11.LEFT { w.go_up(); return }
     if sym == 32 { out.push(.Pause); return }
+    if sym == KEY_STAR { w.swap_favorite(); return }
     if count == 0 { return }
     if sym == bloodamp.x11.ENTER || sym == bloodamp.x11.PAD_ENTER || sym == bloodamp.x11.RIGHT {
         let .Some(n) = w.browser.at else { return }
@@ -417,6 +455,16 @@ priv fn Window.fit_end(w: Window, text: str, size: f32, room: f32) -> str {
 pub fn Window.draw_folder(mut w: Window, x: f32, y: f32, u: f32, color: u32) {
     w.c.round(x - 8.0 * u, y - 7.0 * u, 7.0 * u, 5.0 * u, 1.5 * u, color)
     w.c.round(x - 8.0 * u, y - 5.0 * u, 16.0 * u, 11.0 * u, 1.5 * u, color)
+}
+
+/// A star, with its middle at `x`, `y` and points that are `r` away from it.
+priv fn Window.draw_star(mut w: Window, x: f32, y: f32, r: f32, color: u32) {
+    // Its ten corners, the first at the top, on a circle of 1. Every other one is nearer to the middle.
+    let far: [(f32, f32); 5] = [(0.0, -1.0), (0.951, -0.309), (0.588, 0.809), (-0.588, 0.809), (-0.951, -0.309)]
+    let near: [(f32, f32); 5] = [(0.247, -0.34), (0.4, 0.13), (0.0, 0.42), (-0.4, 0.13), (-0.247, -0.34)]
+    let all: Vec<(f32, f32)> = []
+    for i in 0..5u64 { all.push((x + far[i].0 * r, y + far[i].1 * r)); all.push((x + near[i].0 * r, y + near[i].1 * r)) }
+    w.c.polygon(all, color)
 }
 
 pub fn Window.draw_browser(mut w: Window) {
@@ -478,13 +526,24 @@ pub fn Window.draw_browser(mut w: Window) {
         let here: bool = w.browser.places[i].path == w.browser.dir
         let over: bool = w.over == Spot.Place { n: i }
         w.c.round(chips[i].0, s.places - 12.0 * u, chips[i].1 - chips[i].0, 24.0 * u, 12.0 * u, if here { DARK_BLOOD } else if over { TRACK } else { LIFT })
-        let name: str = w.browser.places[i].name.clone()
-        let _ = w.text.write(mut w.c, name, chips[i].0 + 10.0 * u, s.places + 4.0 * u, 12.0 * u, if here || over { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+        let name: str = w.chip_name(i, u)
+        let mine: bool = i < w.browser.favorites.len()
+        if mine { w.draw_star(chips[i].0 + 15.0 * u, s.places, 5.0 * u, if here || over { TEXT } else { DIM }) }
+        let _ = w.text.write(mut w.c, name, chips[i].0 + (if mine { 24.0 } else { 10.0 }) * u, s.places + 4.0 * u, 12.0 * u, if here || over { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
 
     let top: bool = w.browser.dir == bloodamp.browse.ROOT
     let lit: bool = w.over == .Up && !top
-    if lit { w.c.round(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + 6.0 * u, 26.0 * u, 6.0 * u, PANEL) }
+    if lit { w.c.round(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + (8.0 - STAR) * u, 26.0 * u, 6.0 * u, PANEL) }
+    if !top {
+        // Filled if it's a favorite.
+        let (x, y): (f32, f32) = (s.right - 12.0 * u, s.path)
+        let mine: bool = w.is_favorite(w.browser.dir)
+        let on: bool = w.over == .Star
+        if on { w.c.round(x - 13.0 * u, y - 13.0 * u, 26.0 * u, 26.0 * u, 13.0 * u, PANEL) }
+        w.draw_star(x, y, 8.0 * u, if mine { BRIGHT } else if on { TEXT } else { DIM })
+        if !mine { w.draw_star(x, y, 5.0 * u, if on { PANEL } else { GROUND }) }
+    }
     if !top {
         // An arrow, up to the folder this one is in.
         let color: u32 = if lit { TEXT } else { DIM }
@@ -493,7 +552,7 @@ pub fn Window.draw_browser(mut w: Window) {
         w.c.round(x - 1.25 * u, s.path - 1.0 * u, 2.5 * u, 7.0 * u, 0.0, color)
     }
     let from: f32 = s.left + (if top { 0.0 } else { 26.0 * u })
-    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from)
+    let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from - (if top { 0.0 } else { STAR * u }))
     let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { DIM })
 
     let folders: u64 = 0

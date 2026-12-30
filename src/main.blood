@@ -5,7 +5,7 @@ namespace bloodamp
 @derive(cli.Command)
 pub struct Cli {
     @cli.Command(positional: true, value_name: "FILE", help: "files, folders and web addresses to play") files: Vec<str>,
-    @cli.Command(last_wins: true, default: "100", value_name: "PERCENT", help: "how loud to start, 0 to 100") volume: u32,
+    @cli.Command(last_wins: true, value_name: "PERCENT", help: "how loud to start, 0 to 100, instead of as loud as last time") volume: Option<u32>,
     @cli.Command(last_wins: true, default: "0", value_name: "SECONDS", help: "how far into the first song to start") start: u64,
     @cli.Command(help: "play in a window instead of the terminal") window: bool,
     @cli.Command(last_wins: true, default: "", value_name: "MAKER", help: "whose video chip to decode films with, if there are several: nvidia, amd or intel") chip: str,
@@ -125,10 +125,14 @@ priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Ap
         }
         return failed
     }
-    let loud: u32 = std.num.min(c.volume, 100)
+    // What's said here is only for this time.
+    let book: str = bloodamp.settings.place()
+    let start: bloodamp.player.Start = bloodamp.player.Start { seconds: c.start, settings: bloodamp.settings.read(book), book }
+    if c.volume is .Some(v) { start.settings.volume = .Some(std.num.min(v, 100)) }
+    if maker != .Nobody { start.settings.chip = .Some(bloodamp.chip.Pick { maker }) }
     try {
-        let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, loud, c.start, maker)? } }
-            else { bloodamp.player.play(move songs, loud, c.start, windowed, maker)? }
+        let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, start)? } }
+            else { bloodamp.player.play(move songs, start, windowed)? }
         if failed > 0 { 1 } else { 0 }
     } catch {
         bloodamp.pulse.Error { why } => { complain(why); 1 },

@@ -1,0 +1,34 @@
+namespace bloodamp.window
+
+test "the star makes the folder in view a favorite, and it's among the places first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.c.resize(720, 480)
+        w.start_with(bloodamp.settings.Settings { stats: .Some(true), folder: .Some("/films"), favorites: .Some(["/films"]) })
+        w.browser.on = true
+        w.browser.dir = "/music"
+        w.browser.usual = [bloodamp.browse.Place { name: "Home", path: "/me" }, bloodamp.browse.Place { name: "Music", path: "/music" }]
+        w.arrange()
+        let s: Shelf = w.shelf()
+        let (x, y): (i64, i64) = ((s.right - 12.0 * s.u).to_i64(), s.path.to_i64())
+        let out: Vec<bloodamp.screen.Key> = []
+        let first: bool = w.stats && w.browser.last == "/films" && w.browser.places.len() == 3 && w.browser.places[0].path == "/films" && w.take_changes().is_empty()
+        let found: bool = w.shelf_spot(x, y) == .Star && w.shelf_spot(x - 60, y) == .Up
+        w.shelf_press(x, y)
+        let c: bloodamp.settings.Settings = w.take_changes()
+        // It isn't there twice.
+        let made: bool = w.is_favorite("/music") && w.browser.places.len() == 3 && w.browser.places[1].path == "/music" && c.favorites is .Some(all) && all == ["/films", "/music"] && c.folder.is_none()
+        let chips: Vec<(f32, f32)> = w.chips(s)
+        for i in 0..chips.len() { if w.shelf_spot(((chips[i].0 + chips[i].1) * 0.5).to_i64(), s.places.to_i64()) != (Spot.Place { n: i }) { made = false } }
+        w.draw_browser()
+        w.shelf_key(42, mut out)
+        let gone: bool = !w.is_favorite("/music") && w.browser.places.len() == 3 && out.is_empty() && w.take_changes().favorites is .Some(all) && all == ["/films"]
+        // The root has a button already.
+        w.browser.dir = bloodamp.browse.ROOT
+        w.shelf_key(42, mut out)
+        let root: bool = w.browser.favorites.len() == 1 && w.shelf_spot(x, y) == .Up
+        w.close()
+        assert first && found && made && chips.len() == 3 && gone && root
+    }
+}

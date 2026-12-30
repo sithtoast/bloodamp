@@ -88,6 +88,8 @@ pub enum Spot {
     Choice { n: u64 }
     /// These are in the browser: its close button, the folder above, all files, the list's handle, where to type an address.
     Shut, Up, All, Rail, Address
+    /// What makes the folder in view a favorite.
+    Star
     Place { n: u64 }
     Item { n: u64 }
 }
@@ -136,6 +138,8 @@ pub linear struct Window {
     /// What `sent` says isn't what the display has.
     priv unsure: bool = false,
     pub browser: Browser = Browser {},
+    /// The settings that were changed here, until the player takes them.
+    priv changes: bloodamp.settings.Settings = bloodamp.settings.Settings {},
     priv home: str = "",
     /// Files and folders that were picked or dropped, to be played.
     priv wanted: Vec<str> = [],
@@ -180,6 +184,16 @@ pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferri
     let Window { x, .. } = move w
     x.close()
 }
+
+/// What it's to be like, by the settings.
+pub fn Window.start_with(mut w: Window, s: bloodamp.settings.Settings) {
+    w.stats = s.stats ?? false
+    if s.folder is .Some(f) { w.browser.last = f.clone() }
+    if s.favorites is .Some(f) { w.browser.favorites = f.clone() }
+}
+
+/// The settings that were changed since this was asked last.
+pub fn Window.take_changes(mut w: Window) -> bloodamp.settings.Settings { std.mem.replace(mut w.changes, bloodamp.settings.Settings {}) }
 
 pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }

@@ -26,8 +26,8 @@ pub enum News {
     Picture { s: Still },
     /// What the pictures are, and who decodes them.
     Facts { turn: u64, f: bloodamp.stats.Facts },
-    /// What came of `Swap`, for people.
-    Word { turn: u64, text: str },
+    /// What came of `Swap`, for people, and the chip that it is now.
+    Word { turn: u64, text: str, pick: Option<bloodamp.chip.Pick> },
     /// There's nothing more to come.
     End { turn: u64 },
 }
@@ -101,11 +101,12 @@ priv linear struct Worker {
 /// Added to times on their way through those decoders, which only count up from 0.
 priv const EARLY: i64 = 1_000_000_000_000_000
 
-/// Does what it's asked until it's told to stop. Films begin with a video chip from `maker`, if there's one that can do them.
-pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64, maker: bloodamp.chip.Maker = .Nobody) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// Does what it's asked until it's told to stop. Films begin with the video chip `wish`, or another from its maker,
+/// if there's one that can do them.
+pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64, wish: bloodamp.chip.Pick = bloodamp.chip.Pick {}) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
     defer w.release()
-    let me: Worker = Worker { chip: Vec.new_linear<bloodamp.chip.Decoder>(), wish: bloodamp.chip.Pick { maker } }
+    let me: Worker = Worker { chip: Vec.new_linear<bloodamp.chip.Decoder>(), wish: wish.clone() }
     loop {
         let idle: bool = me.ended || me.free.is_empty()
         let next: Option<Ask> = if idle { match asks.recv_timeout(10_000_000_000) { .Ok(a) => .Some(a), .Err(_) => .None } }
@@ -122,7 +123,7 @@ pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std
                 .Seek { turn, at } => { asked = true; me.turn = turn; me.seek(at) },
                 .Hurry { to } => me.hurry(to),
                 .Back { p } => me.free.push(p),
-                .Swap => { let turn: u64 = me.turn; let _ = news.send(.Word { turn, text: me.swap() }); w.ring() },
+                .Swap => { let turn: u64 = me.turn; let (text, done) = me.swap(); let _ = news.send(.Word { turn, text, pick: if done { .Some(me.wish.clone()) } else { .None } }); w.ring() },
                 .Close => { me.reader = .None; me.time = .None; me.drop_chip(); me.reset(); me.ended = true; continue },
                 .Stop => break,
             },
@@ -174,22 +175,23 @@ priv fn Worker.use_chip(mut m: Worker, t: bloodamp.webm.Track, from: u64, many: 
     false
 }
 
-/// Has the next chip go on with the film, from the last picture that was sent off. Answers what came of it.
-priv fn Worker.swap(mut m: Worker) -> str needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
+/// Has the next chip go on with the film, from the last picture that was sent off. Answers what came of it, and
+/// whether there's one that does.
+priv fn Worker.swap(mut m: Worker) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
     let track: Option<bloodamp.webm.Track> = .None
     if m.reader is .Some(r) { for t in r.tracks { if t.number == m.track { track = .Some(t.clone()) } } }
-    let .Some(t) = track else { return "" }
-    if m.picks.is_empty() { return "No video chip here can decode this film" }
+    let .Some(t) = track else { return ("", false) }
+    if m.picks.is_empty() { return ("No video chip here can decode this film", false) }
     let used: bool = !m.chip.is_empty()
-    if m.picks.len() == 1 { return "There's no other video chip that can decode this film" }
+    if m.picks.len() == 1 { return ("There's no other video chip that can decode this film", false) }
     m.drop_chip()
     // If no other can do it either, it's the same again.
     let _ = m.use_chip(t, m.pick + 1, if used { m.picks.len() } else { m.picks.len() - 1 })
     m.unsaid = true
     m.go_on()
-    if m.chip.is_empty() { return "No other video chip can decode this film" }
+    if m.chip.is_empty() { return ("No other video chip can decode this film", false) }
     m.wish = m.picks[m.pick].clone()
-    "Video chip: ${m.wish.name}"
+    ("Video chip: ${m.wish.name}", true)
 }
 
 /// Goes on from the last picture that was sent off, with another decoder.

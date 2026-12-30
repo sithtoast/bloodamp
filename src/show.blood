@@ -35,6 +35,8 @@ pub struct Show {
     priv other: bool = false,
     /// What's to be said about the video chip.
     pub word: str = "",
+    /// The one that was chosen, until it's kept.
+    pub picked: Option<bloodamp.chip.Pick> = .None,
 }
 
 /// How many pictures those numbers are made from.
@@ -125,7 +127,7 @@ pub fn Show.hear(mut s: Show, move n: bloodamp.reel.News) {
     match move n {
         .Picture { s: q } => if q.turn == s.turn && s.shape.is_some() { s.count(q.at, q.took); s.queue.push(q) } else { s.back(q) },
         .Facts { turn, f } => if turn >= s.opened && s.shape.is_some() { s.facts = f; s.took.clear(); s.other = true },
-        .Word { turn, text } => if turn >= s.opened && s.shape.is_some() { s.word = text },
+        .Word { turn, text, pick } => { if pick.is_some() { s.picked = pick }; if turn >= s.opened && s.shape.is_some() { s.word = text } },
         .End { turn } => if turn == s.turn { s.ended = true; if s.queue.is_empty() { s.waiting = false } },
     }
 }
