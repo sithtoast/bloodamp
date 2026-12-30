@@ -181,7 +181,10 @@ pub fn Canvas.polygon(mut c: Canvas, points: [(f32, f32)], color: u32) {
 }
 
 /// A rectangle with round corners. With a radius of half its height, a pill; if square too, a disc.
-pub fn Canvas.round(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
+pub fn Canvas.round(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) { c.pane(x, y, w, h, radius, color, 256) }
+
+/// The same that only covers `part` of 256 parts of what's under it.
+pub fn Canvas.pane(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32, part: u32) {
     if w <= 0.0 || h <= 0.0 { return }
     let r: f32 = std.f32.min(radius, std.f32.min(w, h) * 0.5)
     let left: f32 = std.f32.floor(x)
@@ -206,5 +209,7 @@ pub fn Canvas.round(mut c: Canvas, x: f32, y: f32, w: f32, h: f32, radius: f32, 
     s.line(l, bb - r, l, t + r)
     s.curve(l, t + r, l, t + r - k, l + e, t + e)
     s.curve(l + e, t + e, l + r - k, t, l + r, t)
-    c.stamp(s.cover(), s.w, left.to_i64(), top.to_i64(), color)
+    let mask: Vec<u8> = s.cover()
+    if part < 256 { for i in 0..mask.len() { mask[i] = (mask[i].to_u32() * part >> 8).to_u8() } }
+    c.stamp(mask, s.w, left.to_i64(), top.to_i64(), color)
 }

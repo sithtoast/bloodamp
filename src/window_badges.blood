@@ -1,5 +1,5 @@
 /// The small labels beside a film's controls: how large its pictures are, whether they're HDR, what its sound is, and
-/// whose video chip decodes it. With the mouse on one, it says more.
+/// whose video chip decodes it. With the mouse on one, it says more, and a click shows all there is to say.
 namespace bloodamp.window
 
 /// How high a label is, how large its letters are, what's on either side of them, and how far labels are apart.
@@ -13,8 +13,12 @@ priv const TIP_TEXT: f32 = 11.5
 priv const TIP_SIDE: f32 = 8.0
 priv const TIP_GAP: f32 = 2.5
 
+/// How large the sign of a chip is on one, and how far from the letters.
+priv const ICON: f32 = 11.0
+priv const ICON_GAP: f32 = 3.0
+
 /// A label, what there is to say about it, and where it is.
-priv struct Badge { text: str, tip: str, back: u32, color: u32 = TEXT, edge: bool = false, x: f32 = 0.0, wide: f32 = 0.0 }
+priv struct Badge { text: str, tip: str, back: u32, color: u32 = TEXT, edge: bool = false, icon: bool = false, x: f32 = 0.0, wide: f32 = 0.0 }
 
 /// All labels for a film, in their order.
 pub fn badges(f: bloodamp.film.Shape, v: View) -> Vec<Badge> {
@@ -23,7 +27,7 @@ pub fn badges(f: bloodamp.film.Shape, v: View) -> Vec<Badge> {
     if !v.sound.is_empty() { out.push(Badge { text: v.sound.clone(), tip: about_sound(v.sound), back: TRACK }) }
     let (name, back, color): (str, u32, u32) = bloodamp.chip.label(v.maker)
     // With a white edge, it stands out from anything.
-    if !name.is_empty() { out.push(Badge { text: name.clone(), tip: "$name's video chip decodes this film", back, color, edge: true }) }
+    if !name.is_empty() { out.push(Badge { text: name.clone(), tip: "$name's video chip decodes this film", back, color, edge: true, icon: true }) }
     out
 }
 
@@ -41,18 +45,33 @@ pub fn Window.draw_badges(mut w: Window, v: View, from: f32, to: f32, y: f32, u:
     if w.film is .Some(f) {
         let x: f32 = from
         for b in badges(f, v) {
-            let wide: f32 = w.text.width(b.text, BADGE_TEXT * u) + BADGE_SIDE * 2.0 * u
+            let icon: f32 = if b.icon { (ICON + ICON_GAP) * u } else { 0.0 }
+            let wide: f32 = w.text.width(b.text, BADGE_TEXT * u) + BADGE_SIDE * 2.0 * u + icon
             if x + wide > to { break }
             let e: f32 = if b.edge { u } else { 0.0 }
             if b.edge { w.c.round(x, y - BADGE_HIGH * 0.5 * u, wide, BADGE_HIGH * u, 4.0 * u, 0xffffff) }
             w.c.round(x + e, y - BADGE_HIGH * 0.5 * u + e, wide - 2.0 * e, BADGE_HIGH * u - 2.0 * e, 4.0 * u - e, b.back)
-            let _ = w.text.write(mut w.c, b.text, x + BADGE_SIDE * u, y + 3.8 * u, BADGE_TEXT * u, b.color)
+            if b.icon { draw_chip(mut w.c, x + BADGE_SIDE * u, y - ICON * 0.5 * u, u, b.color, b.back) }
+            let _ = w.text.write(mut w.c, b.text, x + BADGE_SIDE * u + icon, y + 3.8 * u, BADGE_TEXT * u, b.color)
             w.badges.push(Badge { x, wide, ..b.clone() })
             x += wide + BADGE_GAP * u
         }
     }
     // The one that the mouse is on may be gone, such as when the processor goes on in the chip's place.
     if w.over is .Badge { n } { if n >= w.badges.len() { w.over = .Nothing } }
+}
+
+/// The sign of a chip: a square with another in it, and three pins on each side. It starts on a whole dot, to be sharp.
+priv fn draw_chip(mut c: bloodamp.canvas.Canvas, left: f32, top: f32, u: f32, color: u32, back: u32) {
+    let x: f32 = std.f32.round(left)
+    let y: f32 = std.f32.round(top)
+    for i in 0..3u64 {
+        let at: f32 = (3.0 + i.to_f32() * 2.0) * u
+        c.round(x + at, y, u, ICON * u, 0.0, color)
+        c.round(x, y + at, ICON * u, u, 0.0, color)
+    }
+    c.round(x + 1.5 * u, y + 1.5 * u, 8.0 * u, 8.0 * u, 1.5 * u, color)
+    c.round(x + 3.5 * u, y + 3.5 * u, 4.0 * u, 4.0 * u, 0.5 * u, back)
 }
 
 /// The label at a place in the window.

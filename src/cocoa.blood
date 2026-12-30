@@ -52,7 +52,7 @@ pub fn offer(bits: u64) -> Offer { Offer { playing: bits & 1 != 0, songs: bits &
 pub fn Offer.has(o: Offer, sym: u32) -> bool {
     match sym {
         'i' | 'o' | 'u' => true,
-        'v' | 'a' | 's' => o.film,
+        'v' | 'a' | 's' | 't' => o.film,
         _ => o.songs,
     }
 }
@@ -302,6 +302,7 @@ priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     key_entry(play, "Next Audio Track", 'a', "")
     key_entry(play, "Next Subtitles", 's', "")
     key_entry(look, "List Beside Film", 'v', "l")
+    key_entry(look, "Film Statistics", 't', "i")
     let _ = entry(window, "Minimize", c"performMiniaturize:", "m")
     let _ = entry(window, "Close", c"performClose:", "w")
     for m in [main, file, edit, play, look, window] {

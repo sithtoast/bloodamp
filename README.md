@@ -54,10 +54,13 @@ A video fills the window, which takes on its size. The controls show while the m
 | `v` | shows the list of songs beside the picture, and hides it again |
 | `s` | the next subtitles, or none |
 | `a` | the next audio track. This works in the terminal too. |
+| `t` | shows statistics about the film on the picture, and hides them again |
 
 There are buttons for these at the top right. The one with two lines of text shows all the audio tracks and subtitles to pick from, and is only there if a film has a choice.
 
-At the bottom left, labels say whether the film is SD, HD (from 1280×720) or UHD (from 3840×2160), whether it's HDR, and what its sound is, such as TrueHD 7.1. A small window only shows those it has room for.
+At the bottom left, labels say whether the film is SD, HD (from 1280×720) or UHD (from 3840×2160), whether it's HDR, and what its sound is, such as TrueHD 7.1. A small window only shows those it has room for. With the mouse on one, it says more.
+
+`t`, a click on one of those labels, or Film Statistics in the View menu on a Mac, shows more while the film plays: what its pictures and sound are, whether the video chip or the processor decodes it, and why the chip doesn't, if so. It also says how long a picture takes to decode and how much time there is for it, how many are ready ahead, how many were skipped, and what draws them. The times are for the last few seconds, and skipped pictures are counted since the film was opened.
 
 An `.srt` file belongs to a film if it's in the same folder and has the same name, perhaps with a language after it: `Film.srt` or `Film.en.srt` for `Film.mkv`. Others can be dropped on the film. Subtitles start switched on if they're in a file with exactly the film's name, if the film says they translate its foreign parts, or if it says to show them and they're in another language than the sound. After that, what you choose goes for the next films too, until you quit.
 
@@ -90,7 +93,7 @@ Most computers have a chip that decodes films, and Bloodamp uses it through [Ang
 | Linux with AMD or Intel | no | no | yes | yes |
 | Windows | no | no | no | no |
 
-It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
+It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with the sign of a chip and its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
 
 The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
 
@@ -180,7 +183,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoders here. Its `src/h264.blood`, `h265.blood`, `vp8.blood`, `vp9.blood`, `av1.blood`, `mpeg4.blood` and `vc1.blood` are where to start reading.
 - `src/older.blood` puts MPEG-4 and VC-1 pictures in the order they're shown, works out when that is, and hands them to `src/whole.blood`. That makes whole pictures of interlaced ones, for H.264 too: one for each of the two moments in them.
 - `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
-- `src/chip.blood` has the video chip decode a film, and says when it can't go on.
+- `src/chip.blood` has the video chip decode a film, and says when it can't go on. `stats.blood` makes the lines of the statistics, and `window_stats.blood` draws them.
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.

@@ -34,6 +34,8 @@ priv const KEY_V: u32 = 118
 priv const KEY_U: u32 = 117
 /// What this is.
 priv const KEY_I: u32 = 105
+/// All there is to say about a film.
+priv const KEY_T: u32 = 116
 /// Saves the list as a playlist.
 priv const KEY_P: u32 = 112
 
@@ -64,6 +66,8 @@ pub struct View {
     pub sound: str = "",
     /// Whose video chip decodes a film's pictures, if one does.
     pub maker: bloodamp.chip.Maker = .Nobody,
+    /// The lines of the panel that says all about a film, if that's on.
+    pub stats: Vec<(str, str)> = [],
     /// Which of a film's pictures is on, to tell it from the others.
     pub picture: [u64; 2] = [0; 2],
     /// What it's waiting for, if that takes a while.
@@ -150,6 +154,11 @@ pub linear struct Window {
     priv menu_from: u64 = 0,
     /// The labels beside a film's controls, as they were last drawn.
     priv badges: Vec<Badge> = [],
+    /// The panel that says all about a film is wanted, and what it said last. How the picture was drawn is for that, too.
+    priv stats: bool = false,
+    priv told: Vec<(str, str)> = [],
+    priv by_chip: bool = false,
+    priv drawn: [u64; 2] = [0; 2],
     /// It says which Bloodamp this is.
     priv about: bool = false,
     priv now: u64 = 0,
@@ -413,6 +422,7 @@ priv fn Window.take_key(mut w: Window, sym: u32, v: View, mut out: Vec<bloodamp.
     if sym == KEY_O { w.browse(v.path) }
     else if sym == KEY_U { let only: bool = !w.browser.on; w.browse(v.path); w.type_address(only) }
     else if sym == KEY_I { w.show_about(true) }
+    else if sym == KEY_T { w.swap_stats() }
     else if sym == KEY_P { if w.rows.is_empty() { w.say("There's no list to save yet") } else { w.browse(v.path); w.ask_name() } }
     else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
     else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
@@ -428,8 +438,6 @@ pub fn Window.tell_menus(mut w: Window, playing: bool) needs { bloodamp.mac.Api 
 
 priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
-    // The labels aren't buttons. Under them is the picture, if that fills the window.
-    if spot is .Badge { .. } { spot = if w.is_filled() { .Picture } else { .Nothing } }
     w.changed = true
     // A press beside the menu only shuts it.
     if w.menu && !(spot == .Menu || spot is .Choice { .. }) { w.show_menu(false); return }
@@ -455,6 +463,7 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
             out.push(.Choose { sound: w.choices[n].sound, n: w.choices[n].n })
             w.show_menu(false)
         },
+        .Badge { .. } => w.swap_stats(),
         .List => w.show_list(w.filled),
         .Screen => w.swap_full(),
         .Picture => {
@@ -546,6 +555,7 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: ang
     w.draw_time(v, l)
     w.draw_controls(v, l)
     w.draw_list(v, l)
+    w.draw_stats(v, l)
     w.draw_menu(l)
     w.draw_over()
     w.changed = false
@@ -559,12 +569,13 @@ priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: L
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
     // If the display draws the film, the canvas only has what's on it. Most pictures change nothing there.
     let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
-    let same: bool = plain && !w.changed && !w.stale && w.wrote is .Some(s) && s == v.words
+    let same: bool = plain && !w.changed && !w.stale && w.told == v.stats && w.wrote is .Some(s) && s == v.words
     if same && w.x.film(p, v.picture, f, at) { return }
+    w.told = v.stats.clone()
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
-    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty()
+    let clear: bool = (!w.lit || within) && v.stats.is_empty() && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
     if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
     let under: bool = w.lay_film(v, p, f, at)
@@ -585,6 +596,7 @@ priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: L
     let end: f32 = w.c.h.to_f32()
     if w.lit { end = l.time - 22.0 * l.u } else if !w.notice.is_empty() { end -= 96.0 * l.u }
     w.draw_words(v.words, at, if w.lit { 66.0 * l.u } else { 0.0 }, end)
+    w.draw_stats(v, l)
     w.draw_menu(l)
     w.draw_over()
     w.changed = false
@@ -600,7 +612,9 @@ priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: L
 /// Has the display draw a film's picture under the canvas at `to`, which lets it through there. If it doesn't do that, the
 /// picture goes on the canvas, and this answers false.
 priv fn Window.lay_film(mut w: Window, v: View, p: angiogram.h264.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip, std.tasks.Tasks } {
-    if !w.x.film(p, v.picture, f, to) { w.painter.paint(mut w.c, p, f, to); return false }
+    w.drawn = [to.w, to.h]
+    w.by_chip = w.x.film(p, v.picture, f, to)
+    if !w.by_chip { w.painter.paint(mut w.c, p, f, to); return false }
     w.c.fill(to.x.to_i64(), to.y.to_i64(), to.w.to_i64(), to.h.to_i64(), bloodamp.canvas.THROUGH)
     true
 }

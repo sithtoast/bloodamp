@@ -1,0 +1,44 @@
+/// The panel with all there is to say about a film, for whoever wants to know exactly. It lies on the picture while that goes on.
+namespace bloodamp.window
+
+priv const STATS_TEXT: f32 = 11.5
+priv const STATS_LINE: f32 = 16.0
+priv const STATS_SIDE: f32 = 10.0
+/// How far to the right it goes on after what a line is about.
+priv const STATS_STEP: f32 = 64.0
+/// How much of 256 parts of the film it covers.
+priv const STATS_COVER: u32 = 205
+
+/// Whether it's on. It only is with a film.
+pub fn Window.shows_stats(w: Window) -> bool { w.stats && w.film.is_some() && !w.browser.on }
+
+pub fn Window.swap_stats(mut w: Window) {
+    if w.film.is_none() { return }
+    w.stats = !w.stats
+    w.changed = true
+}
+
+/// Whether the graphics chip drew the picture last time, and at which size.
+pub fn Window.drew(w: Window) -> (bool, [u64; 2]) { (w.by_chip, w.drawn) }
+
+pub fn Window.draw_stats(mut w: Window, v: View, l: Layout) {
+    if !w.shows_stats() || v.stats.is_empty() { return }
+    let u: f32 = l.u
+    let size: f32 = STATS_TEXT * u
+    let room: f32 = l.right - l.left - (STATS_STEP + STATS_SIDE * 2.0) * u
+    if room < size * 4.0 { return }
+    let lines: Vec<str> = []
+    let wide: f32 = 0.0
+    for r in v.stats { let t: str = w.text.fit(r.1, size, room); wide = std.f32.max(wide, w.text.width(t, size)); lines.push(t) }
+    // In whole steps, so it doesn't change its width with every number.
+    wide = std.f32.min(std.f32.ceil(wide / (24.0 * u)) * 24.0 * u, room)
+    // Below the title, whether that's there or not.
+    let y: f32 = if w.filled { 64.0 * u } else { l.graph + 8.0 * u }
+    let high: f32 = lines.len().to_f32() * STATS_LINE * u + STATS_SIDE * 1.6 * u
+    w.c.pane(l.left, y, wide + (STATS_STEP + STATS_SIDE * 2.0) * u, high, 7.0 * u, 0x000000, STATS_COVER)
+    for i in 0..lines.len() {
+        let base: f32 = y + (STATS_SIDE * 0.8 + 12.0) * u + i.to_f32() * STATS_LINE * u
+        let _ = w.text.write(mut w.c, v.stats[i].0, l.left + STATS_SIDE * u, base, size, DIM)
+        let _ = w.text.write(mut w.c, lines[i], l.left + (STATS_SIDE + STATS_STEP) * u, base, size, 0xffffff)
+    }
+}

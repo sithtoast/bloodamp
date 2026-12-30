@@ -52,10 +52,28 @@ test "a label says more with the mouse on it" {
                 }
             }
         }
+        // The panel is only there with a film, and only if it's wanted. In a small window it's still within it.
+        let lines: View = View { stats: [("Decoder", "video chip, Apple"), ("Sound", "something that's far too long for any small window to say all of it in one line")], ..v.clone() }
+        for wide in [1280u64, 390, 60] {
+            w.c.resize(wide, 320)
+            w.filled = true
+            if w.shows_stats() { trouble = "the panel is there by itself" }
+            w.draw_stats(lines, w.layout())
+            for p in w.c.px { if p != 0 { trouble = "the panel is drawn by itself" } }
+            w.swap_stats()
+            w.c.fill(0, 0, wide.to_i64(), 320, 0xffffff)
+            w.draw_stats(lines, w.layout())
+            let some: bool = false
+            for i in 0..w.c.px.len() { if w.c.px[i] != 0xffffff { some = true; if i % wide < 8 || i % wide >= wide - 8 { trouble = "the panel sticks out" } } }
+            if some != (wide > 60) { trouble = "the panel is missing, or too large" }
+            w.swap_stats()
+        }
         // Without a film there are none.
         w.film = .None
         w.draw_controls(v, w.layout())
         if !w.badges.is_empty() { trouble = "there are labels without a film" }
+        w.swap_stats()
+        if w.shows_stats() { trouble = "there's a panel without a film" }
         w.close()
         assert trouble == ""
     }

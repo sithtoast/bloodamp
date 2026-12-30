@@ -47,6 +47,10 @@ pub linear struct Decoder {
     priv proven: bool,
     priv silent: u64,
     pub failed: bool,
+    /// Why it failed, for people.
+    pub why: str,
+    /// How bright its numbers are, as H.273 has it, if it's for HDR.
+    pub curve: u64,
 }
 
 /// Gets the chip ready for a track. It fails if there's none that can do it.
@@ -58,13 +62,13 @@ pub fn open(t: bloodamp.webm.Track) -> Decoder needs { angiogram.Chip } fails { 
         let d: angiogram.h264.Decoder = angiogram.h264.decoder()
         size = d.set_up(t.setup) ?? 0
         // A Mac's chip would make the usual range of it.
-        if d.look() is .Some(l) { if l.full { size = 0 } }
+        if d.look() is .Some(l) { if l.full { fail angiogram.Error { what: "its colours have the full range" } } }
     }
     if codec == .Hevc {
         let d: angiogram.h265.Decoder = angiogram.h265.decoder()
         size = d.set_up(t.setup) ?? 0
         wide = d.is_wide()
-        if d.look() is .Some(l) { if l.full { size = 0 } }
+        if d.look() is .Some(l) { if l.full { fail angiogram.Error { what: "its colours have the full range" } } }
         // Its header says whether colours are half as many each way, and how many bits the numbers have.
         if size > 0 {
             bits = (t.setup[17] & 7).to_u64() + 8
@@ -81,7 +85,7 @@ pub fn open(t: bloodamp.webm.Track) -> Decoder needs { angiogram.Chip } fails { 
     } catch { angiogram.Error { what, .. } => .Some(what) }
     let d: Decoder = Decoder {
         plain: move plain, either: move either, codec, size, heads: heads(t.setup, codec), wide, matrix: if t.matrix == 2 { 9 } else { std.num.min(t.matrix, 255).to_u32() }, bits, shades: angiogram.h265.shades(), y: [], c: [],
-        packets: [], over: false, finished: false, times: [], weaver: bloodamp.whole.weaver(), setup: t.setup.clone(), twin: .None, proven: codec == .Vp9 || codec == .Av1, silent: 0, failed: false,
+        packets: [], over: false, finished: false, times: [], weaver: bloodamp.whole.weaver(), setup: t.setup.clone(), twin: .None, proven: codec == .Vp9 || codec == .Av1, silent: 0, failed: false, why: "", curve: 2,
     }
     if wrong is .Some(what) { d.close(); fail angiogram.Error { what } }
     d
@@ -118,13 +122,15 @@ pub fn Decoder.picture(mut d: Decoder, mut p: angiogram.h264.Picture) -> Option<
         if d.failed { return .None }
         if d.weaver.picture(mut p) is .Some(t) { return .Some(t) }
         let got: Option<angiogram.Picture> = if !d.either.is_empty() { d.either[0].take() }
-            else { try { d.plain[0].take()? } catch { angiogram.Error { .. } => { d.failed = true; .None } } }
+            else { try { d.plain[0].take()? } catch { angiogram.Error { what, .. } => { d.fail("the chip stopped: $what"); .None } } }
         if got is .Some(q) {
             d.silent = 0
             // VP9 and AV1 have a picture in each packet. The chip leaves out damaged ones, and doesn't say so.
-            if !d.either.is_empty() && !d.times.is_empty() && d.times[0].0 != q.at { d.failed = true; return .None }
+            if !d.either.is_empty() && !d.times.is_empty() && d.times[0].0 != q.at { d.fail("a part of the film is damaged"); return .None }
             let at: u64 = d.time_of(q.at)
-            if !d.fill(q, mut p) || !d.proven && !d.prove(p) { d.failed = true; return .None }
+            if q.light is .Pq { d.curve = 16 } else if q.light is .Hlg { d.curve = 18 }
+            if !d.fill(q, mut p) { d.fail("the chip's pictures aren't whole"); return .None }
+            if !d.proven && !d.prove(p) { d.fail(if q.interlaced { "it's interlaced" } else if !d.plain[0].uses_chip() { "the chip can't do this film" } else { "the chip's first picture was wrong" }); return .None }
             if !q.interlaced && d.weaver.is_empty() { return .Some(at) }
             d.weaver.show(bloodamp.whole.Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven: q.interlaced, top_first: q.top_first })
             continue
@@ -152,7 +158,7 @@ priv fn Decoder.push_next(mut d: Decoder) -> bool needs { angiogram.Chip, std.ta
     d.silent += 1
     if !d.either.is_empty() {
         d.either[0].push(q.data, at)
-        if d.silent > MOST_SILENT_EITHER { d.failed = true }
+        if d.silent > MOST_SILENT_EITHER { d.fail("no pictures came from the chip") }
         return true
     }
     let safe: i64 = at
@@ -162,10 +168,14 @@ priv fn Decoder.push_next(mut d: Decoder) -> bool needs { angiogram.Chip, std.ta
     if if d.codec == .Hevc { angiogram.h265.is_key(q.data, d.size) } else { angiogram.h264.is_key(q.data, d.size) } { whole.push_bytes(d.heads) }
     let i: u64 = 0
     while angiogram.h264.next_part(q.data, d.size, mut i) is .Some(r) { whole.push_bytes([0, 0, 0, 1]); whole.push_bytes(q.data[r.0..r.1]) }
-    let good: bool = try { d.plain[0].push(whole, at, safe)?; true } catch { angiogram.Error { .. } => false }
-    if !good || d.plain[0].damaged() > 0 || d.silent > MOST_SILENT { d.failed = true }
+    try { d.plain[0].push(whole, at, safe)? } catch { angiogram.Error { what, .. } => d.fail("the chip stopped: $what") }
+    if d.plain[0].damaged() > 0 { d.fail("a part of the film is damaged") }
+    if d.silent > MOST_SILENT { d.fail("no pictures came from the chip") }
     true
 }
+
+/// It can't go on. The first reason counts.
+priv fn Decoder.fail(mut d: Decoder, why: str) { if !d.failed { d.failed = true; d.why = why.clone() } }
 
 /// Decodes the first packet in Blood, too.
 priv fn Decoder.make_twin(mut d: Decoder, p: [u8]) needs { std.tasks.Tasks } {
@@ -279,14 +289,34 @@ priv fn heads(s: [u8], codec: angiogram.Codec) -> Vec<u8> {
 /// Whose chip it is that decodes this kind. Asking takes a moment, so `known` keeps what there is. It's to be asked before a
 /// decoder is open.
 pub fn maker(codec: str, mut known: Option<Vec<angiogram.ChipInfo>>) -> Maker needs { angiogram.Chip } {
+    if !can(codec) { return .Nobody }
     if std.os.target() is .MacOs { return .Apple }
-    let kind: angiogram.Codec = match codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, _ => .Av1 }
+    let kind: angiogram.Codec = kind_of(codec)
     if known.is_none() { known = .Some(try { angiogram.find_chips()? } catch { angiogram.Error { .. } => [] }) }
     let .Some(all) = known else { return .Nobody }
     // It's the first that can, and NVIDIA's come first.
     for c in all { for k in c.decodes { if k == kind { return named(c.name, c.card) } } }
     .Nobody
 }
+
+/// Why there's no chip for a kind that `maker` knows none for.
+pub fn lack(codec: str, known: Option<Vec<angiogram.ChipInfo>>) -> str {
+    if !can(codec) { return "not used for ${bloodamp.film.named(codec)}" }
+    if std.os.target() is .Windows { return "not used on Windows yet" }
+    if known is .Some(all) { if !all.is_empty() { return "${all[0].name} isn't used for ${bloodamp.film.named(codec)}" } }
+    "none was found that can be used"
+}
+
+/// Whether there are chips that do this kind.
+priv fn can(codec: str) -> bool { match codec { "V_VP9" => !(std.os.target() is .MacOs), "V_MPEG4/ISO/AVC" | "V_MPEGH/ISO/HEVC" | "V_AV1" => true, _ => false } }
+
+/// What the chip that does this kind is called.
+pub fn name(codec: str, known: Option<Vec<angiogram.ChipInfo>>) -> str {
+    if known is .Some(all) { for c in all { for k in c.decodes { if k == kind_of(codec) { return c.name.clone() } } } }
+    "Apple"
+}
+
+priv fn kind_of(codec: str) -> angiogram.Codec { match codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, _ => .Av1 } }
 
 /// Whose chip has this name. NVIDIA's have no number, as they aren't reached by one.
 pub fn named(name: str, card: u64) -> Maker {

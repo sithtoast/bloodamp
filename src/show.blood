@@ -21,7 +21,20 @@ pub struct Show {
     priv ended: bool = false,
     priv turn: u64 = 0,
     priv hurried: u64 = 0,
+    /// What's known of the film, and since which turn it's on.
+    pub facts: bloodamp.stats.Facts = bloodamp.stats.Facts {},
+    priv opened: u64 = 0,
+    /// When the last pictures since a jump are shown, and how long they took. The first took longer, as there was more to do for it.
+    priv times: Vec<u64> = [],
+    priv took: Vec<u64> = [],
+    /// How many should have been on but weren't, and whether anyone could have seen them.
+    pub skipped: u64 = 0,
+    pub watched: bool = true,
+    priv behind: bool = false,
 }
+
+/// How many pictures those numbers are made from.
+priv const LATEST: u64 = 120
 
 pub fn new() -> Show {
     let s: Show = Show {}
@@ -40,6 +53,10 @@ pub fn Show.open(mut s: Show, n: u64, path: str, shape: Option<bloodamp.film.Sha
     s.shape = shape
     if shape.is_none() { return }
     s.turn += 1
+    s.opened = s.turn
+    s.facts = bloodamp.stats.Facts {}
+    s.skipped = 0
+    s.forget()
     s.waiting = true
     s.ended = false
     s.hurried = at
@@ -50,6 +67,7 @@ pub fn Show.open(mut s: Show, n: u64, path: str, shape: Option<bloodamp.film.Sha
 pub fn Show.jump(mut s: Show, at: u64) {
     if s.shape.is_none() { return }
     s.clear()
+    s.forget()
     s.turn += 1
     s.waiting = true
     s.ended = false
@@ -75,10 +93,33 @@ priv fn Show.back(mut s: Show, move q: bloodamp.reel.Still) {
     s.asks.push(.Back { p })
 }
 
+priv fn Show.forget(mut s: Show) { s.times.clear(); s.took.clear(); s.behind = false }
+
+/// Keeps count of what comes.
+priv fn Show.count(mut s: Show, at: u64, took: u64) {
+    let step: u64 = s.step()
+    if s.behind && !s.times.is_empty() {
+        // It went ahead to catch up, over all in between.
+        let gap: u64 = at - std.num.min(s.times[s.times.len() - 1], at)
+        if step > 0 && gap > step * 3 / 2 { s.skipped += (gap + step / 2) / step - 1; s.forget() }
+    }
+    if !s.times.is_empty() { s.took.push(took) }
+    s.times.push(at)
+    if s.times.len() > LATEST { let _ = s.times.remove(0) ?? 0 }
+    if s.took.len() > LATEST { let _ = s.took.remove(0) ?? 0 }
+}
+
+/// How long a picture is on, and how long one takes, in billionths of a second. 0 if that isn't known yet.
+pub fn Show.step(s: Show) -> u64 { let n: u64 = s.times.len(); if n < 3 || s.times[n - 1] <= s.times[0] { 0 } else { (s.times[n - 1] - s.times[0]) / (n - 1) } }
+pub fn Show.pace(s: Show) -> u64 { if s.took.is_empty() { return 0 }; let all: u64 = 0; for t in s.took { all += t }; all / s.took.len() }
+/// How many are ready.
+pub fn Show.ahead(s: Show) -> u64 { s.queue.len() }
+
 /// Takes in what has been decoded.
 pub fn Show.hear(mut s: Show, move n: bloodamp.reel.News) {
     match move n {
-        .Picture { s: q } => if q.turn == s.turn && s.shape.is_some() { s.queue.push(q) } else { s.back(q) },
+        .Picture { s: q } => if q.turn == s.turn && s.shape.is_some() { s.count(q.at, q.took); s.queue.push(q) } else { s.back(q) },
+        .Facts { turn, f } => if turn >= s.opened && s.shape.is_some() { s.facts = f },
         .End { turn } => if turn == s.turn { s.ended = true; if s.queue.is_empty() { s.waiting = false } },
     }
 }
@@ -88,6 +129,8 @@ pub fn Show.tick(mut s: Show, at: u64) {
     while !s.queue.is_empty() && (s.waiting || s.queue[0].at <= at) {
         let q: bloodamp.reel.Still = s.queue.remove(0) ?? bloodamp.reel.Still {}
         let was: bloodamp.reel.Still = std.mem.replace(mut s.now, q)
+        // The one before it is over, and was never drawn.
+        if s.has && s.fresh && !s.waiting && s.watched { s.skipped += 1 }
         if s.has { s.back(was) }
         s.has = true
         s.fresh = true
@@ -95,6 +138,7 @@ pub fn Show.tick(mut s: Show, at: u64) {
     }
     if s.queue.is_empty() && !s.ended && !s.waiting && s.now.at + LATE < at && s.hurried + LATE < at {
         s.hurried = at
+        s.behind = true
         s.asks.push(.Hurry { to: at })
     }
 }

@@ -22,6 +22,8 @@ pub enum Ask {
 
 pub enum News {
     Picture { s: Still },
+    /// What the pictures are, and who decodes them.
+    Facts { turn: u64, f: bloodamp.stats.Facts },
     /// There's nothing more to come.
     End { turn: u64 },
 }
@@ -33,6 +35,8 @@ pub struct Still {
     pub p: angiogram.h264.Picture = angiogram.h264.Picture {},
     /// Whose video chip decoded it, if one did.
     pub maker: bloodamp.chip.Maker = .Nobody,
+    /// How long that took, in billionths of a second. Reading the file isn't in it.
+    pub took: u64 = 0,
 }
 
 @derive(Copy, Eq)
@@ -43,6 +47,13 @@ priv linear struct Worker {
     chip: Vec<bloodamp.chip.Decoder>,
     maker: bloodamp.chip.Maker = .Nobody,
     chips: Option<Vec<angiogram.ChipInfo>> = .None,
+    /// What there is to say about the film, and whether that's still to be said. And how long the next picture has taken so far.
+    facts: bloodamp.stats.Facts = bloodamp.stats.Facts {},
+    unsaid: bool = false,
+    spent: u64 = 0,
+    since: u64 = 0,
+    /// How the first packet begins that needs none before it.
+    first: Vec<u8> = [],
     /// When the last picture is shown that was sent off since the last jump.
     sent: Option<u64> = .None,
     /// Up to here, the chip's pictures were sent off already before it failed.
@@ -83,7 +94,7 @@ priv linear struct Worker {
 priv const EARLY: i64 = 1_000_000_000_000_000
 
 /// Does what it's asked until it's told to stop.
-pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.tasks.Tasks } {
+pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
     defer w.release()
     let me: Worker = Worker { chip: Vec.new_linear<bloodamp.chip.Decoder>() }
@@ -106,7 +117,7 @@ pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std
                 .Close => { me.reader = .None; me.time = .None; me.drop_chip(); me.reset(); me.ended = true; continue },
                 .Stop => break,
             },
-            .None => { if !idle { me.step(news, w) }; continue },
+            .None => { if !idle { me.since = std.sys.Clock.now(); me.step(news, w); me.spent += std.sys.Clock.now() - me.since }; continue },
         }
         // Even if there's nothing there, whoever asked wants to know.
         if asked && me.ended { let _ = news.send(.End { turn: me.turn }); w.ring() }
@@ -142,7 +153,7 @@ priv fn Worker.restart(mut m: Worker) needs { angiogram.Chip } {
 /// Lets go of the picture that's waiting.
 priv fn Worker.drop(mut m: Worker) { match move std.mem.replace(mut m.held, .None) { .Some(s) => { let Still { p, .. } = move s; m.free.push(p) }, .None => () } }
 
-priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, angiogram.Chip } {
+priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
     m.reader = .None
     m.drop_chip()
     m.reset()
@@ -152,6 +163,8 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, angiogram.Chip
         if bloodamp.film.pictures(r) is .Some(i) {
             m.track = r.tracks[i].number
             m.turned = r.tracks[i].turned
+            m.facts = bloodamp.stats.Facts { codec: r.tracks[i].codec.clone(), curve: r.tracks[i].curve }
+            m.unsaid = true
             m.size = .None
             if r.tracks[i].codec == "V_MPEG4/ISO/AVC" { m.h264 = angiogram.h264.decoder(); m.kind = .H264; m.size = m.h264.set_up(r.tracks[i].setup) }
             if r.tracks[i].codec == "V_MPEGH/ISO/HEVC" { m.h265 = angiogram.h265.decoder(); m.kind = .H265; m.size = m.h265.set_up(r.tracks[i].setup) }
@@ -160,17 +173,21 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, angiogram.Chip
             if bloodamp.older.kind_of(r.tracks[i].codec) is .Some(k) { m.older = bloodamp.older.decoder(k, r.tracks[i].setup); m.kind = .Older; m.size = .Some(0) }
             if m.size.is_some() && m.kind != .Older {
                 m.maker = bloodamp.chip.maker(r.tracks[i].codec, mut m.chips)
-                if m.maker != .Nobody { try { m.chip.push_linear(bloodamp.chip.open(r.tracks[i])?) } catch { angiogram.Error { .. } => () } }
+                if m.maker == .Nobody { m.facts.why = bloodamp.chip.lack(r.tracks[i].codec, m.chips) }
+                else { try { m.chip.push_linear(bloodamp.chip.open(r.tracks[i])?) } catch { angiogram.Error { what, .. } => { m.facts.why = what } } }
             }
+            else { m.facts.why = bloodamp.chip.lack(r.tracks[i].codec, m.chips) }
             m.reader = .Some(r)
         }
     } catch { korotkoff.pcm.Error { .. } => () }
 }
 
 /// Reads the next packet into `m.later`.
-priv fn Worker.read(mut m: Worker) -> Option<i64> needs { std.sys.Fs } {
+priv fn Worker.read(mut m: Worker) -> Option<i64> needs { std.sys.Fs, std.sys.Clock } {
     let time: Option<i64> = .None
+    let from: u64 = std.sys.Clock.now()
     match move std.mem.replace(mut m.reader, .None) { .Some(r) => { time = r.next(m.track, mut m.later); m.reader = .Some(r) }, .None => () }
+    m.since += std.sys.Clock.now() - from
     time
 }
 
@@ -178,11 +195,11 @@ priv fn Worker.read(mut m: Worker) -> Option<i64> needs { std.sys.Fs } {
 priv fn Worker.is_key(m: Worker) -> bool { match m.size { .Some(n) => (match m.kind { .H265 => angiogram.h265.is_key(m.later, n), .H264 => angiogram.h264.is_key(m.later, n), .Vp9 => angiogram.vp9.is_key(m.later), .Av1 => angiogram.av1.is_key(m.later), .Older => m.older.starts(m.later) }) || (if m.reader is .Some(r) { r.is_key() } else { false }), .None => angiogram.vp8.is_key(m.later) } }
 
 /// Goes to a place no later than `at` in the file, and finds the first packet there that needs no others.
-priv fn Worker.look(mut m: Worker, at: u64) -> Option<i64> needs { std.sys.Fs } {
+priv fn Worker.look(mut m: Worker, at: u64) -> Option<i64> needs { std.sys.Fs, std.sys.Clock } {
     match move std.mem.replace(mut m.reader, .None) { .Some(r) => { r.seek(m.track, at); m.reader = .Some(r) }, .None => () }
     loop {
         let .Some(t) = m.read() else { return .None }
-        if m.is_key() { return .Some(t) }
+        if m.is_key() { if m.unsaid { m.first = m.later[0..std.num.min(m.later.len(), 16)].to_vec() }; return .Some(t) }
     }
 }
 
@@ -192,9 +209,10 @@ priv fn Worker.take(mut m: Worker, time: Option<i64>) {
     m.time = time
 }
 
-priv fn Worker.seek(mut m: Worker, at: u64) needs { std.sys.Fs, angiogram.Chip } {
+priv fn Worker.seek(mut m: Worker, at: u64) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
     m.sent = .None
     m.done = .None
+    m.spent = 0
     m.from = at.to_i64()
     m.late = m.from
     if m.reader is .Some(r) { if r.last(m.track) > 0 { m.late = std.num.min(m.late, r.last(m.track)) } }
@@ -212,7 +230,7 @@ priv fn Worker.seek(mut m: Worker, at: u64) needs { std.sys.Fs, angiogram.Chip }
     m.ended = m.time.is_none()
 }
 
-priv fn Worker.hurry(mut m: Worker, to: u64) needs { std.sys.Fs, angiogram.Chip } {
+priv fn Worker.hurry(mut m: Worker, to: u64) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
     let .Some(now) = m.time else { return }
     let at: i64 = to.to_i64()
     if at < now + 500_000_000 { return }
@@ -224,7 +242,7 @@ priv fn Worker.hurry(mut m: Worker, to: u64) needs { std.sys.Fs, angiogram.Chip 
 }
 
 /// Decodes a packet, and sends off what comes of it if that's to be seen.
-priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.tasks.Tasks } {
+priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     if m.size is .Some(n) { m.step_later(n, news, w); return }
     let .Some(time) = m.time else { return }
     // Nothing at all means the same picture again.
@@ -241,7 +259,7 @@ priv fn Worker.step(mut m: Worker, news: std.sync.Channel<News>, w: bloodamp.wai
 }
 
 /// The same for the others, where pictures come out some time later, and for some in another order than they go in.
-priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.tasks.Tasks } {
+priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let p: angiogram.h264.Picture = m.free.pop() ?? angiogram.h264.Picture {}
     let by_chip: bool = !m.chip.is_empty()
     if (if by_chip { m.chip[0].picture(mut p) } else { match m.kind { .H265 => m.h265.picture(mut p), .H264 => bloodamp.whole.next_h264(mut m.h264, mut m.weaver, m.time.is_none(), mut p), .Vp9 => m.vp9.picture(mut p), .Av1 => m.av1.picture(mut p), .Older => m.older.picture(mut p) } }) is .Some(t) {
@@ -257,6 +275,8 @@ priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>
     m.free.push(p)
     if by_chip && m.chip[0].failed {
         // The decoder in Blood goes on from the last picture that was sent off.
+        m.facts.why = m.chip[0].why.clone()
+        m.unsaid = true
         m.drop_chip()
         let sent: Option<u64> = m.sent
         m.seek(sent ?? std.num.max(m.from, 0).to_u64())
@@ -283,10 +303,29 @@ priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>
     if next.is_none() { if by_chip { m.chip[0].end(); return }; match m.kind { .H265 => m.h265.end(), .H264 => m.h264.end(), .Vp9 => m.vp9.end(), .Av1 => m.av1.end(), .Older => m.older.end() } }
 }
 
-priv fn Worker.send(mut m: Worker, move s: Still, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api } {
+/// Tells what there is to say about the film. By the time of its first picture, all of that is known.
+priv fn Worker.tell(mut m: Worker, maker: bloodamp.chip.Maker, news: std.sync.Channel<News>) needs { angiogram.Chip } {
+    m.unsaid = false
+    let f: bloodamp.stats.Facts = m.facts.clone()
+    if m.reader is .Some(r) { for t in r.tracks { if t.number == m.track { f.bits = if m.first.is_empty() { bloodamp.stats.bits(t, []) } else { bloodamp.stats.bits(t, m.first) } } } }
+    if !m.chip.is_empty() {
+        if m.chip[0].curve != 2 { f.curve = m.chip[0].curve; m.facts.curve = f.curve }
+        if maker != .Nobody { f.chip = bloodamp.chip.name(f.codec, m.chips) }
+        // Angiogram has decoders of its own to go on with.
+        else { f.why = "it can't do this film" }
+    }
+    let _ = news.send(.Facts { turn: m.turn, f })
+}
+
+priv fn Worker.send(mut m: Worker, move s: Still, news: std.sync.Channel<News>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Clock } {
     if m.done is .Some(t) { if s.at <= t { let Still { p, .. } = move s; m.free.push(p); return } }
     m.sent = .Some(s.at)
+    if m.unsaid { m.tell(s.maker, news) }
     if m.turned > 0 { turn(mut s.p, m.turned, mut m.room) }
+    let now: u64 = std.sys.Clock.now()
+    s.took = m.spent + now - m.since
+    m.spent = 0
+    m.since = now
     let _ = news.send(.Picture { s })
     w.ring()
 }

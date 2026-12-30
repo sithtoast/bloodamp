@@ -15,6 +15,8 @@ priv const PIECE: u64 = 4_194_304
 priv const EARLY_SECONDS: u64 = 20
 priv const JUMP_SECONDS: u64 = 5
 priv const TICK_NS: u64 = 200_000_000
+/// How often the panel about a film says something new.
+priv const STATS_NS: u64 = 500_000_000
 /// How often the window moves.
 priv const FRAME_NS: u64 = 16_600_000
 /// How long sound waits for a film's first picture, and for one from the web.
@@ -90,6 +92,9 @@ priv struct Player {
     drawn_at: u64 = 0,
     dialled: Dial = Dial {},
     show: bloodamp.show.Show,
+    /// What the panel about a film says, and since when.
+    told: Vec<(str, str)> = [],
+    told_at: u64 = 0,
     /// What the pictures of each song that's a film look like.
     shapes: Vec<Option<bloodamp.film.Shape>>,
     /// Since when the sound has been waiting for a film's first picture.
@@ -1112,6 +1117,7 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
 }
 
 priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Clock, std.tasks.Tasks } {
+    p.show.watched = win.seen() && !win.is_browsing()
     if p.over || !win.seen() || win.has_output() { return }
     let now: u64 = std.sys.Clock.now()
     if !p.trouble.is_empty() { win.say(p.trouble); p.trouble = "" }
@@ -1124,6 +1130,7 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
         || past_ns >= TICK_NS && win.shows_controls(now) && !win.is_browsing() && p.dial(out) != p.dialled
         || p.show.shape.is_some() && !win.is_browsing() && p.said(out).0 != p.wrote
         || past_ns >= TICK_NS && !win.has_waiting(p.waiting())
+        || win.shows_stats() && now - p.told_at >= STATS_NS
     if !due { return }
     for n in p.learned {
         if p.infos[n] is .Some(i) {
@@ -1143,11 +1150,27 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
     let v: bloodamp.window.View = p.view(out)
     v.picture = [p.show.now.turn, p.show.now.at]
     if p.show.has { v.maker = p.show.now.maker }
+    if win.shows_stats() {
+        // Not with every picture: nobody could read that, and the panel has to be drawn again each time.
+        if p.told.is_empty() || now - p.told_at >= STATS_NS { v.stats = p.stats(win, v.sound); p.told_at = now } else { v.stats = p.told.clone() }
+    }
     win.draw(v, p.spectrum, p.show.now.p)
     p.wrote = v.words
+    p.told = v.stats
     p.show.fresh = false
     p.drawn_at = now
     p.dialled = p.dial(out)
+}
+
+/// All there is to say about the film that's on.
+priv fn Player.stats(p: Player, win: bloodamp.window.Window, sound: str) -> Vec<(str, str)> {
+    let .Some(f) = p.show.shape else { return [] }
+    let (drawn, at): (bool, [u64; 2]) = win.drew()
+    let n: bloodamp.stats.Numbers = bloodamp.stats.Numbers {
+        facts: p.show.facts.clone(), w: f.w, h: f.h, hdr: f.hdr, step: p.show.step(), took: p.show.pace(), ready: p.show.ahead(), skipped: p.show.skipped, sound: sound.clone(), drawn, at,
+    }
+    if p.show.song is .Some(s) { if p.info(s) is .Some(i) { n.file = i.kind.clone(); n.kbps = i.kbps; n.rate = i.format.rate } }
+    bloodamp.stats.rows(n)
 }
 
 /// What the controls show. While it stays the same, they needn't be drawn again.

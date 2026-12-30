@@ -103,7 +103,7 @@ test "the menu bar offers what there's something for, and its keys come as order
     o.songs = true
     assert o.has(' ') && o.has(bloodamp.x11.UP) && !o.has('v') && !o.has('a')
     o.film = true
-    assert o.has('v') && o.has('a') && o.has('s')
+    assert o.has('v') && o.has('a') && o.has('s') && o.has('t')
     for bits in 0..16u64 { assert bloodamp.cocoa.offer(bits).bits() == bits }
     if std.os.target() is .MacOs {
         provide { bloodamp.mac.Api } {
