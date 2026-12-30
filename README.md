@@ -112,7 +112,7 @@ With several chips on Linux, the first that can decode a film does it, and NVIDI
 
 The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
 
-This is new. It was tried with real chips on a Mac, and on Linux with one from Intel and one from AMD, for H.264 and H.265 and for changing from one to the other. For all else on Linux it was tried with stand-ins for the drivers.
+This is new. It was tried with real chips on a Mac, and on Linux with one from Intel and one from AMD: both for H.264 and H.265 and for changing from one to the other, and the one from AMD for VP9 and AV1 too. For all else on Linux it was tried with stand-ins for the drivers.
 
 ## Windows
 
