@@ -8,6 +8,7 @@
 - With several video chips on Linux, `--chip amd`, `intel` or `nvidia` says which to begin with, and `c` changes to the next one while a film plays.
 - Remembers the volume, the video chip that was chosen, whether the statistics are shown, and the last folder in the browser.
 - Favorite folders: the star beside the path in the browser, or `*`, puts the folder in view among the buttons at the top.
+- A folder on a slow disk or another computer no longer holds up the window and what's playing while the browser looks into it.
 - `t`, or a click on one of the labels beside a film's controls, shows all there is to say about a film while it plays: what its pictures and sound are, whether the video chip or the processor decodes it and why, how long a picture takes, and how many were skipped. On a Mac that's also Film Statistics in the View menu.
 
 ## 0.4.0 - 2026-12-29

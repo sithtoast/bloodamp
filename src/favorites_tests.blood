@@ -32,3 +32,46 @@ test "the star makes the folder in view a favorite, and it's among the places fi
         assert first && found && made && chips.len() == 3 && gone && root
     }
 }
+
+priv fn item(name: str, folder: bool) -> bloodamp.browse.Item { bloodamp.browse.Item { name: name.clone(), path: "/films/$name", folder } }
+
+test "a folder that takes long leaves everything else as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.c.resize(720, 480)
+        w.browser.on = true
+        w.browser.dir = "/films"
+        w.browser.items = [item("New", true), item("Old", true)]
+        let out: Vec<bloodamp.screen.Key> = []
+        let bad: str = ""
+        // Down and Enter: into the first one.
+        w.shelf_key(bloodamp.x11.DOWN, mut out)
+        w.shelf_key(bloodamp.x11.ENTER, mut out)
+        let first: Option<bloodamp.finder.Ask> = w.take_look(1000)
+        if !(first is .Some(a) && a.dirs == ["/films/New"]) || !w.is_looking() || w.take_look(1000).is_some() { bad = "it isn't asked for once" }
+        if w.browser.dir != "/films" || w.browser.items.len() != 2 || w.looks_long(1000 + PATIENT / 2) || !w.looks_long(1000 + PATIENT) { bad = "waiting" }
+        // Into the other one meanwhile. The first answer comes too late.
+        w.shelf_key(bloodamp.x11.DOWN, mut out)
+        w.shelf_key(bloodamp.x11.ENTER, mut out)
+        let _ = w.take_look(2000)
+        w.hear(bloodamp.finder.Found { turn: 1, dir: .Some("/films/New"), items: [] })
+        if w.browser.dir != "/films" || !w.is_looking() { bad = "a late answer counts" }
+        w.hear(bloodamp.finder.Found { turn: 2, dir: .Some("/films/Old"), items: [item("a.mkv", false), item("b.mkv", false)], name: "b.mkv" })
+        if w.browser.dir != "/films/Old" || w.is_looking() || w.browser.files != 2 || !(w.browser.at is .Some(n) && n == 1) { bad = "the right answer doesn't" }
+        if !(w.take_changes().folder is .Some(f) && f == "/films/Old") { bad = "it isn't remembered" }
+        // One that can't be opened changes nothing.
+        w.shelf_key(bloodamp.x11.BACKSPACE, mut out)
+        let _ = w.take_look(3000)
+        w.hear(bloodamp.finder.Found { turn: 3, shut: "/films" })
+        if w.browser.dir != "/films/Old" || w.notice != "films can't be opened" || w.is_looking() { bad = "a shut one" }
+        // After the browser was closed, nothing opens it again.
+        w.shelf_key(bloodamp.x11.BACKSPACE, mut out)
+        let _ = w.take_look(4000)
+        w.stop_browsing()
+        w.hear(bloodamp.finder.Found { turn: 4, dir: .Some("/films") })
+        if w.browser.on || w.browser.dir != "/films/Old" { bad = "it's closed" }
+        w.close()
+        assert bad.is_empty()
+    }
+}

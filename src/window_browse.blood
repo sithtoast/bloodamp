@@ -4,6 +4,8 @@ namespace bloodamp.window
 
 /// No address is longer than this, in bytes.
 priv const MOST_TYPED: u64 = 4000
+/// How long a folder can take before it says so, in billionths of a second.
+priv const PATIENT: u64 = 400_000_000
 
 /// How much room the star has at the end of the path.
 priv const STAR: f32 = 28.0
@@ -21,6 +23,10 @@ pub struct Browser {
     pub favorites: Vec<str> = [],
     /// The folder that was in view last, also the last time that Bloodamp ran.
     pub last: str = "",
+    /// What's to be looked for, which time that is, and since when it has been going on.
+    pub ask: Option<bloodamp.finder.Ask> = .None,
+    pub turn: u64 = 0,
+    pub since: Option<u64> = .None,
     /// How far it's scrolled, in dots, and the item that the pointer or the keys are on.
     pub scroll: f32 = 0.0,
     pub at: Option<u64> = .None,
@@ -52,14 +58,8 @@ pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
 /// Opens the browser where it was last, or else at what's playing, or else where it was the last time, or else among the films.
 pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if !w.x.is_open() { return }
-    w.browser.usual = bloodamp.browse.places(w.home)
-    w.arrange()
-    let videos: str = ""
-    for p in w.browser.usual { if p.name == "Videos" { videos = p.path.clone() } }
     let near: str = if playing.is_empty() || bloodamp.far.is_far(playing) { "" } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
-    for dir in [w.browser.dir.clone(), near, w.browser.last.clone(), videos, w.home.clone(), bloodamp.browse.ROOT] {
-        if !dir.is_empty() && w.look_in(dir, "") { break }
-    }
+    w.look(bloodamp.finder.Ask { turn: 0, dirs: [w.browser.dir.clone(), near, w.browser.last.clone()], home: w.home.clone(), usual: true, fall: true })
     w.browser.on = true
     w.stop_saving()
     w.show_menu(false)
@@ -123,6 +123,7 @@ priv fn Window.save_here(mut w: Window) needs { std.sys.Fs } {
     if name.contains("/") || name.contains("\\") || name.starts_with(".") { w.say("A name can't start with a dot, or have a slash in it"); w.type_address(true); return }
     if w.browser.dir == bloodamp.browse.ROOT && std.os.target() is .Windows { w.say("Pick a folder for it first"); return }
     if !bloodamp.has_ending(name, [".m3u8", ".m3u"]) { name = "$name.m3u8" }
+    if w.browser.dir.is_empty() { w.say("Pick a folder for it first"); return }
     let to: str = std.path.join_in(std.path.host_flavor(), w.browser.dir, name)
     if bloodamp.browse.is_dir(to) { w.say("There's a folder called $name here"); return }
     if w.browser.sure != to && bloodamp.browse.is_there(to) {
@@ -205,20 +206,13 @@ priv fn Window.address_key(mut w: Window, sym: u32) -> bool needs { bloodamp.win
 }
 
 /// Goes to the folder that was typed, or plays the file or web address.
-priv fn Window.open_typed(mut w: Window, text: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
-    let here: Option<str> = bloodamp.browse.typed(text, w.browser.dir, w.home)
-    if here is .Some(dir) && (dir == bloodamp.browse.ROOT || bloodamp.browse.is_dir(dir)) {
-        if !w.look_in(dir, "") { w.say("${bloodamp.player.name(dir)} can't be opened"); return }
-        // The keys are for the folder now, and the box is for the next one.
-        w.browser.typing = false
-        w.browser.marked = false
-        w.browser.address = ""
-        w.browser.caret = 0
+priv fn Window.open_typed(mut w: Window, text: str) needs { bloodamp.win.Api, bloodamp.mac.Api } {
+    if bloodamp.far.is_far(text.trim()) {
+        if bloodamp.far.address(text) is .Some(to) { w.wanted = [to]; w.stop_browsing() } else { w.say("There's no such folder or file, and it isn't a web address") }
         return
     }
-    let .Some(to) = if here.is_some() { here } else { bloodamp.far.address(text) } else { w.say("There's no such folder or file, and it isn't a web address"); return }
-    w.wanted = [to]
-    w.stop_browsing()
+    if text.trim().is_empty() { return }
+    w.look(bloodamp.finder.Ask { turn: 0, dirs: [w.browser.dir.clone()], home: w.home.clone(), typed: text.clone() })
 }
 
 /// Where the address is typed: from the left to the right.
@@ -252,29 +246,59 @@ priv fn Window.draw_address(mut w: Window, s: Shelf) {
     }
 }
 
-/// Shows what's in `dir`, with `name` picked out. False if it can't be read, and then nothing changes.
-priv fn Window.look_in(mut w: Window, dir: str, name: str) -> bool needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+/// Has something looked for in the background. What was asked before that doesn't count any more.
+priv fn Window.look(mut w: Window, move a: bloodamp.finder.Ask) {
+    w.browser.turn += 1
+    a.turn = w.browser.turn
+    w.browser.ask = .Some(a)
     w.changed = true
-    let items: Vec<bloodamp.browse.Item> = try { bloodamp.browse.list(dir)? } catch { _ => return false }
+}
+
+/// What the finder is to look for from now on, if there's something new.
+pub fn Window.take_look(mut w: Window, now: u64) -> Option<bloodamp.finder.Ask> {
+    if w.browser.ask.is_some() { w.browser.since = .Some(now) }
+    std.mem.replace(mut w.browser.ask, .None)
+}
+
+/// Whether something is still being looked for, and whether that's been so for long enough to say it.
+pub fn Window.is_looking(w: Window) -> bool { w.browser.since.is_some() || w.browser.ask.is_some() }
+pub fn Window.looks_long(w: Window, now: u64) -> bool { if w.browser.since is .Some(t) { w.browser.on && now >= t + PATIENT } else { false } }
+
+/// Shows what was found.
+pub fn Window.hear(mut w: Window, move f: bloodamp.finder.Found) {
+    if f.usual is .Some(all) { w.browser.usual = all.clone(); w.arrange(); w.changed = true }
+    if f.turn != w.browser.turn { return }
+    w.browser.since = .None
+    w.changed = true
+    if !w.browser.on { return }
+    if f.file is .Some(to) { w.wanted = [to.clone()]; w.stop_browsing(); return }
+    let .Some(dir) = f.dir else {
+        if !f.shut.is_empty() { w.say("${bloodamp.player.name(f.shut)} can't be opened"); return }
+        // It's no file or folder.
+        if bloodamp.far.address(f.typed) is .Some(to) { w.wanted = [to]; w.stop_browsing() } else { w.say("There's no such folder or file, and it isn't a web address") }
+        return
+    }
+    // The keys are for the folder now, and the box is for the next one.
+    if !f.typed.is_empty() && !w.browser.saving { w.browser.typing = false; w.browser.marked = false; w.browser.address = ""; w.browser.caret = 0 }
     w.browser.dir = dir.clone()
-    if w.browser.last != dir { w.browser.last = dir.clone(); w.changes.folder = .Some(dir.clone()) }
+    if w.browser.last != dir { w.browser.last = dir.clone(); w.changes.folder = .Some(dir) }
     w.notice = ""
-    w.browser.items = items
+    w.browser.items = f.items
     w.browser.files = 0
     w.browser.scroll = 0.0
     w.browser.at = .None
     for i in 0..w.browser.items.len() {
         if !w.browser.items[i].folder && !w.browser.items[i].list { w.browser.files += 1 }
-        if !name.is_empty() && w.browser.items[i].name == name { w.pick(i) }
+        if !f.name.is_empty() && w.browser.items[i].name == f.name { w.pick(i) }
     }
-    true
+    // Something else may be under the pointer now.
+    w.held = .Nothing
+    w.over = w.shelf_spot(w.pointer[0], w.pointer[1])
 }
 
-priv fn Window.go_to(mut w: Window, dir: str, name: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
-    if !w.look_in(dir, name) { w.say("${bloodamp.player.name(dir)} can't be opened") }
-}
+priv fn Window.go_to(mut w: Window, dir: str, name: str) { w.look(bloodamp.finder.Ask { turn: 0, dirs: [dir.clone()], name: name.clone() }) }
 
-priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+priv fn Window.go_up(mut w: Window) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     let from: str = w.browser.dir.clone()
     if bloodamp.browse.up(from) is .Some(dir) { w.go_to(dir, bloodamp.browse.last(from)) }
 }
@@ -347,7 +371,7 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
 }
 
 /// Opens item `n`: goes into a folder, or plays a file.
-priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     if n >= w.browser.items.len() { return }
     let it: bloodamp.browse.Item = w.browser.items[n].clone()
     if it.folder { w.go_to(it.path, "") }
@@ -498,7 +522,7 @@ pub fn Window.draw_browser(mut w: Window) {
         let name: str = w.text.fit(korotkoff.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
         let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
-    if w.browser.items.is_empty() { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
+    if w.browser.items.is_empty() && !w.is_looking() { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
     // Rows can stick out at both ends.
     w.c.fill(0, 0, wide, s.list.to_i64(), GROUND)
     w.c.fill(0, s.end.to_i64(), wide, high - s.end.to_i64(), GROUND)
@@ -589,6 +613,7 @@ pub fn Window.draw_over(mut w: Window) {
     }
     // In the middle of the picture, or of where one would be.
     if !w.waiting.is_empty() && !w.dragged && !w.browser.on { let text: str = w.waiting.clone(); let l: Layout = w.layout(); w.sign(text, l.graph + l.graph_h * 0.5, TRACK) }
+    if w.notice.is_empty() && w.slow { w.sign("This folder takes a while…", high - 74.0 * u, TRACK) }
     if !w.notice.is_empty() { let text: str = w.notice.clone(); w.sign(text, high - 74.0 * u, TRACK) }
     w.draw_about()
 }

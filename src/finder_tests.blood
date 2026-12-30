@@ -1,0 +1,26 @@
+namespace bloodamp.finder
+
+test "the first folder that lets us in is looked into" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, bloodamp.win.Api } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bloodamp")?
+        let base: str = t.path().clone()
+        let (films, me, gone): (str, str, str) = ("$base/films", "$base/me", "$base/gone")
+        let made: bool = try { std.sys.Fs.make_dir_all("$me/Videos")?; std.sys.Fs.make_dir_all(films)?; std.sys.Fs.write("$films/a.mkv", [1])?; true } catch { _ => false }
+        let f: Found = look(Ask { turn: 3, dirs: ["", gone.clone(), films.clone()], name: "a.mkv" })
+        let first: bool = f.turn == 3 && f.dir is .Some(d) && d == films && f.items.len() == 1 && f.name == "a.mkv" && f.usual.is_none()
+        // Without anywhere else to go, it says which one it was.
+        let g: Found = look(Ask { turn: 4, dirs: [gone.clone()], home: me.clone(), usual: true })
+        let shut: bool = g.dir.is_none() && g.shut == gone && g.usual.is_some()
+        let h: Found = look(Ask { turn: 5, dirs: [gone.clone()], home: me.clone(), usual: true, fall: true })
+        let fell: bool = h.dir is .Some(d) && d == (if std.os.target() is .MacOs { me.clone() } else { "$me/Videos" })
+        // What's typed is a folder, a file or neither.
+        let home: bool = look(Ask { turn: 6, dirs: [films.clone()], home: me.clone(), typed: "~" }).dir is .Some(d) && d == me
+        let file: bool = look(Ask { turn: 7, dirs: [films.clone()], home: me.clone(), typed: "a.mkv" }).file is .Some(p) && p == "$films/a.mkv"
+        let n: Found = look(Ask { turn: 8, dirs: [films.clone()], home: me.clone(), typed: "b.mkv" })
+        t.close()?
+        assert made && first
+        assert shut && fell
+        assert home && file && n.file.is_none() && n.dir.is_none() && n.shut.is_empty() && n.typed == "b.mkv"
+    }
+}
