@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- The tests also run on a computer without any fonts. Some of them stopped with an error there. Bloodamp itself always said that it needs a font.
+
 ## 0.5.0 - 2026-12-30
 
 The video chip decodes films on Mac and Linux, films on slow disks and shares play without skipped pictures, and settings are remembered.

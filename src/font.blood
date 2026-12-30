@@ -304,7 +304,7 @@ pub struct Type {
     priv drawn: Map<u64, Picture> = Map.new(),
 }
 
-/// No fonts: nothing can be written with it.
+/// No fonts: what's written with it can't be seen, and takes about the room that letters do.
 pub fn empty() -> Type { Type {} }
 
 /// The families that suit a window best, in order, then those that know the most characters.
@@ -369,12 +369,15 @@ priv fn Type.look_up(t: Type, c: u32) -> (u64, u64) {
     (0, 0)
 }
 
+/// How far a glyph moves on. Without a font it's about as far as letters do.
+priv fn Type.step(t: Type, f: u64, g: u64, size: f32) -> f32 { if t.fonts.is_empty() { size * 0.5 } else { t.fonts[f].advance(g, size) } }
+
 /// Marks that show nothing by themselves, and would only leave a box.
 priv fn silent(c: u32) -> bool { c < 32 || (c >= 0x200b && c <= 0x200f) || c == 0xfe0e || c == 0xfe0f || c == 0xfeff }
 
 pub fn Type.width(t: Type, text: str, size: f32) -> f32 {
     let w: f32 = 0.0
-    for c in text.chars() { if !silent(c) { let (f, g) = t.look_up(c); w += t.fonts[f].advance(g, size) } }
+    for c in text.chars() { if !silent(c) { let (f, g) = t.look_up(c); w += t.step(f, g, size) } }
     w
 }
 
@@ -386,7 +389,7 @@ pub fn Type.fit(t: Type, text: str, size: f32, room: f32) -> str {
     let w: f32 = 0.0
     for c in text.chars() {
         let (f, g) = t.look_up(c)
-        w += if silent(c) { 0.0 } else { t.fonts[f].advance(g, size) }
+        w += if silent(c) { 0.0 } else { t.step(f, g, size) }
         if w > left { break }
         push_char(mut out, c)
     }
@@ -409,7 +412,7 @@ pub fn Type.write(mut t: Type, mut c: bloodamp.canvas.Canvas, text: str, x: f32,
 /// Writes digits that all take the same room, so a clock doesn't shiver.
 pub fn Type.write_even(mut t: Type, mut c: bloodamp.canvas.Canvas, text: str, x: f32, y: f32, size: f32, color: u32) -> f32 {
     let (f, g) = t.look_up('0')
-    let room: f32 = t.fonts[f].advance(g, size)
+    let room: f32 = t.step(f, g, size)
     let pen: f32 = x
     for ch in text.chars() {
         let own: f32 = t.width(char_str(ch), size)
@@ -431,6 +434,7 @@ pub fn char_str(c: u32) -> str { let s: str = ""; push_char(mut s, c); s }
 
 /// Draws one letter and answers how far to move on.
 priv fn Type.letter(mut t: Type, mut c: bloodamp.canvas.Canvas, ch: u32, x: f32, y: f32, size: f32, color: u32) -> f32 {
+    if t.fonts.is_empty() { return t.step(0, 0, size) }
     let (f, g) = t.look_up(ch)
     let key: u64 = (f << 48) | (g << 24) | (size * 16.0).to_u64()
     if t.drawn.len() > 4000 { t.drawn = Map.new() }
@@ -446,6 +450,7 @@ priv const LEAN: f32 = 0.2
 /// Writes white letters with a dark edge, which can be read on any picture. `bloodamp.words` says how those that
 /// lean are marked, and `leans` is whether they do so far.
 pub fn Type.write_edged(mut t: Type, mut c: bloodamp.canvas.Canvas, text: str, x: f32, y: f32, size: f32, edge: f32, mut leans: bool) {
+    if t.fonts.is_empty() { return }
     // All of the edges come first, so that none is on another letter.
     let start: bool = leans
     for turn in 0..2u64 {

@@ -1,0 +1,16 @@
+namespace bloodamp.font
+
+test "without any font, letters take room but can't be seen" {
+    let t: Type = empty()
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(200, 40)
+    let before: u32 = c.px[0]
+    let leans: bool = false
+    t.write_edged(mut c, "Hello", 10.0, 30.0, 20.0, 2.0, mut leans)
+    assert t.write(mut c, "Hello", 10.0, 30.0, 20.0, 0xffffff) == 60.0
+    assert t.write_even(mut c, "1:05", 10.0, 30.0, 20.0, 0xffffff) == 50.0
+    let same: bool = true
+    for d in c.px { if d != before { same = false } }
+    assert same && t.width("Hello", 20.0) == 50.0 && t.width_even("1:05", 20.0) == 40.0
+    assert t.fit("Hello", 20.0, 100.0) == "Hello" && t.fit("Hello", 20.0, 35.0) == "He…"
+}
