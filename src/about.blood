@@ -9,7 +9,7 @@ pub struct Part { pub name: str, pub version: str, pub does: str }
 
 pub fn parts() -> Vec<Part> {
     [
-        Part { name: "Angiogram", version: "0.6.0", does: "pictures" },
+        Part { name: "Angiogram", version: "0.7.0", does: "pictures" },
         Part { name: "Korotkoff", version: "0.4.0", does: "sound" },
         Part { name: "Korotkoff LGPL", version: "0.1.2", does: "DTS, TrueHD and MLP" },
         Part { name: "Ferritin", version: "0.3.4", does: "the graphics chip" },
