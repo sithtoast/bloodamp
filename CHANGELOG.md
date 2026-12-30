@@ -2,6 +2,8 @@
 
 ## Not released yet
 
+- On Windows, too, the video chip decodes H.264, H.265, VP9 and AV1 where it can, with AMD, Intel and probably NVIDIA, which wasn't tried. The label beside the controls, the statistics, `--chip` and `c` work as on Linux. Interlaced films stay with the processor.
+- `c` no longer names and remembers a video chip that can't decode the film after all, such as an interlaced one, and no longer skips pictures then.
 - The tests also run on a computer without any fonts. Some of them stopped with an error there. Bloodamp itself always said that it needs a font.
 
 ## 0.5.0 - 2026-12-30

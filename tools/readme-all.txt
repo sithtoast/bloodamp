@@ -17,7 +17,7 @@ Only in the window:
   s                the next subtitles, or none
   v                shows the list beside a film, and hides it
   t                shows statistics about a film on the picture, and hides them
-  c                has the next video chip decode a film, if there are several. That's only on Linux.
+  c                has the next video chip decode a film, if there are several. That's only on Linux and Windows.
 
 In the browser:
   *                makes the folder in view a favorite, or takes that back. So does the star.
