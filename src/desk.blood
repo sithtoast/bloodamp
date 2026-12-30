@@ -140,7 +140,7 @@ pub fn Display.draws_films(d: Display) -> bool { d.chip.is_some() }
 
 /// Has the display draw picture `p` of a film at `to`, under what `put` gives it. `number` tells it from others. False if
 /// it can't: then it has to be painted on the canvas.
-pub fn Display.film(mut d: Display, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip } {
+pub fn Display.film(mut d: Display, p: angiogram.h264.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip } {
     let chip: Option<bloodamp.metal.Screen> = d.take_chip()
     if move chip is .Some(c) { let ok: bool = c.film(p, number, f, to); d.give_chip(c); ok } else { false }
 }

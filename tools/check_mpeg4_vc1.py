@@ -13,7 +13,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PROGRAM = """namespace bloodamp
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, angiogram.Chip } {
         let a: Vec<str> = std.os.args()
         if a.len() != 4 { std.sys.Stdio.eprintln("pictures FILM MILLISECONDS MOST OUT.yuv"); return 2 }
         let at: u64 = std.num.parse_u64(a[1]) ?? 0
@@ -29,7 +29,7 @@ pub fn main() -> u8 {
             defer news.release()
             let bell: std.sys.Waker = wait.waker()?
             let event: u64 = wait.event()
-            for _ in 0..bloodamp.reel.PICTURES { let _ = asks.send(.Back { p: bloodamp.vp8.Picture {} }) }
+            for _ in 0..bloodamp.reel.PICTURES { let _ = asks.send(.Back { p: angiogram.h264.Picture {} }) }
             let _ = asks.send(.Open { path: a[0].clone(), turn: 1, at: at * 1_000_000 })
             scope {
                 let t: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.reel.work(asks, news, bell, event) }
@@ -46,6 +46,7 @@ pub fn main() -> u8 {
                                 n += 1
                                 let _ = asks.send(.Back { p })
                             },
+                            .Facts { .. } | .Word { .. } => (),
                             .End { .. } => break,
                         },
                         .Err(_) => { std.sys.Stdio.eprintln("nothing comes any more"); break },

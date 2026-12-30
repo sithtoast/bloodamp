@@ -1,5 +1,19 @@
 # Changelog
 
+## Not released yet
+
+- H.265, VP8, VP9 and AV1 are decoded by [Angiogram](https://github.com/sithtoast/angiogram) 0.8.0 now, as all other pictures were already. They look just as before.
+- The computer's video chip decodes films where it can, which leaves the processor with far less to do: H.264, H.265 and AV1 on a Mac, and H.264, H.265, VP9 and AV1 with NVIDIA, AMD and Intel on Linux. Fedora's own drivers for AMD and Intel leave out H.264 and H.265, and RPM Fusion's have them. On Windows it's the processor as before. If the chip fails, or a film is damaged, the processor goes on from the same picture.
+- A label beside a film's controls says whose video chip decodes it: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple, with the sign of a chip. There's none while the processor does it.
+- With several video chips on Linux, `--chip amd`, `intel` or `nvidia` says which to begin with, and `c` changes to the next one while a film plays.
+- Remembers the volume, the video chip that was chosen, whether the statistics are shown, and the last folder in the browser.
+- Favorite folders: the star beside the path in the browser, or `*`, puts the folder in view among the buttons at the top.
+- A folder on a slow disk or another computer no longer holds up the window and what's playing while the browser looks into it.
+- The browser remembers what was in the last folders and shows them at once. The round arrow beside the star, or F5, reads the folder in view again, and one that was read more than five minutes ago is read again by itself.
+- Films on a slow disk or another computer play on without skipped pictures when that takes a few seconds to answer: about the next 64 MB of a film are read ahead, as with films on the web. If even that isn't enough, the film waits instead of falling behind.
+- The volume is even now: at 50% it sounds about half as loud as at 100%. It was much quieter than that before, and so was everything else between silence and 100%.
+- `t`, or a click on one of the labels beside a film's controls, shows all there is to say about a film while it plays: what its pictures and sound are, whether the video chip or the processor decodes it and why, how long a picture takes, and how many were skipped. On a Mac that's also Film Statistics in the View menu.
+
 ## 0.4.0 - 2026-12-29
 
 Apple Lossless, AAC+, playlists, radio and HLS, and the graphics chip on Linux.

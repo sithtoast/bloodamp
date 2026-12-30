@@ -2,7 +2,7 @@
 
 Bloodamp as a whole is Copyright (C) 2026 William Holt and under the GNU General Public License, version 3 or later, which is in [LICENSE](LICENSE). These parts of it come from others, and their notices have to stay with it.
 
-`src/vp8_tables.blood` has the tables of numbers from the reference decoder in [RFC 6386](https://www.rfc-editor.org/rfc/rfc6386), which come under this licence:
+Pictures are decoded by [Angiogram](https://github.com/sithtoast/angiogram), which every version has in it. Its `vp8_tables.blood` has the tables of numbers from the reference decoder in [RFC 6386](https://www.rfc-editor.org/rfc/rfc6386), which come under this licence:
 
 > Copyright (c) 2010, 2011, Google Inc.  All rights reserved.
 >
@@ -35,7 +35,7 @@ Bloodamp as a whole is Copyright (C) 2026 William Holt and under the GNU General
 > WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 > POSSIBILITY OF SUCH DAMAGE.
 
-The tables in `src/vp9_tables.blood`, and the small ones in `vp9_head.blood` and `vp9_read.blood`, follow the [VP9 Bitstream & Decoding Process Specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf), which is Copyright (C) 2017 Google, Inc. and names no licence. The numbers are also in [libvpx](https://chromium.googlesource.com/webm/libvpx/), Google's own decoder, which comes under this licence:
+The tables in its `vp9_tables.blood`, and the small ones in `vp9_head.blood` and `vp9_read.blood`, follow the [VP9 Bitstream & Decoding Process Specification](https://storage.googleapis.com/downloads.webmproject.org/docs/vp9/vp9-bitstream-specification-v0.7-20170222-draft.pdf), which is Copyright (C) 2017 Google, Inc. and names no licence. The numbers are also in [libvpx](https://chromium.googlesource.com/webm/libvpx/), Google's own decoder, which comes under this licence:
 
 > Copyright (c) 2010, The WebM Project authors. All rights reserved.
 >
@@ -108,7 +108,7 @@ Sound is decoded by [Korotkoff](https://github.com/sithtoast/korotkoff), which e
 > NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 > SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-The tables in `src/av1_tables.blood`, and the small ones in the other files whose names start with `av1`, come from the [AV1 Bitstream & Decoding Process Specification](https://aomediacodec.github.io/av1-spec/):
+The tables in Angiogram's `av1_tables.blood`, and the small ones in its other files whose names start with `av1`, come from the [AV1 Bitstream & Decoding Process Specification](https://aomediacodec.github.io/av1-spec/):
 
 > Copyright 2018, The Alliance for Open Media
 >
@@ -204,7 +204,7 @@ They were rewritten as Blood in 2026, some of them rearranged. No code was copie
 
 The rest of Korotkoff LGPL is Copyright (C) 2026 William Holt, and under the same licence. Its text is in [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt). It lets what's under it become part of a program under the GNU General Public License, as Bloodamp is.
 
-Every version has [Angiogram](https://github.com/sithtoast/angiogram) in it, which decodes H.264, MPEG-4 and VC-1, Korotkoff, and [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan. All three are under this licence:
+Angiogram, Korotkoff and [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan, are in every version. All three are under this licence:
 
 > MIT License
 >

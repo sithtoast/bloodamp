@@ -5,9 +5,10 @@ namespace bloodamp
 @derive(cli.Command)
 pub struct Cli {
     @cli.Command(positional: true, value_name: "FILE", help: "files, folders and web addresses to play") files: Vec<str>,
-    @cli.Command(last_wins: true, default: "100", value_name: "PERCENT", help: "how loud to start, 0 to 100") volume: u32,
+    @cli.Command(last_wins: true, value_name: "PERCENT", help: "how loud to start, 0 to 100, instead of as loud as last time") volume: Option<u32>,
     @cli.Command(last_wins: true, default: "0", value_name: "SECONDS", help: "how far into the first song to start") start: u64,
     @cli.Command(help: "play in a window instead of the terminal") window: bool,
+    @cli.Command(last_wins: true, default: "", value_name: "MAKER", help: "whose video chip to decode films with, if there are several: nvidia, amd or intel") chip: str,
     @cli.Command(help: "show what the files are instead of playing them") info: bool,
     @cli.Command(last_wins: true, default: "", value_name: "OUT", help: "write one song to a WAV file instead of playing it") wav: str,
 }
@@ -58,7 +59,7 @@ priv fn complain(why: str) needs { std.sys.Stdio, bloodamp.win.Api, bloodamp.mac
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, angiogram.Chip } {
         let c: Cli = try { cli.parse_versioned<Cli>("bloodamp", bloodamp.about.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         // Files on the web are fetched in the background.
         let far: bloodamp.far.Store = bloodamp.far.store()
@@ -85,8 +86,13 @@ pub fn main() -> u8 {
 }
 
 /// Does what the command line says.
-priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, bloodamp.far.Web } {
+priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, angiogram.Chip, bloodamp.far.Web } {
     let windowed: bool = c.window || std.os.target() is .Windows || bloodamp.mac.bundled()
+    let maker: bloodamp.chip.Maker = .Nobody
+    if !c.chip.is_empty() {
+        let .Some(m) = bloodamp.chip.meant(c.chip) else { complain("--chip takes nvidia, amd or intel, not ${c.chip}"); return 2 }
+        maker = m
+    }
     let songs: Vec<str> = []
     let search: bloodamp.browse.Search = bloodamp.browse.search(c.files)
     while search.step(mut songs) {}
@@ -119,10 +125,14 @@ priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Ap
         }
         return failed
     }
-    let loud: u32 = std.num.min(c.volume, 100)
+    // What's said here is only for this time.
+    let book: str = bloodamp.settings.place()
+    let start: bloodamp.player.Start = bloodamp.player.Start { seconds: c.start, settings: bloodamp.settings.read(book), book }
+    if c.volume is .Some(v) { start.settings.volume = .Some(std.num.min(v, 100)) }
+    if maker != .Nobody { start.settings.chip = .Some(bloodamp.chip.Pick { maker }) }
     try {
-        let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, loud, c.start)? } }
-            else { bloodamp.player.play(move songs, loud, c.start, windowed)? }
+        let failed: u64 = if windowed && std.os.target() is .MacOs { provide { std.sys.Env.Snapshot, bloodamp.screen.NoTty } { bloodamp.player.play_beside(songs, start)? } }
+            else { bloodamp.player.play(move songs, start, windowed)? }
         if failed > 0 { 1 } else { 0 }
     } catch {
         bloodamp.pulse.Error { why } => { complain(why); 1 },

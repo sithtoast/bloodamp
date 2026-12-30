@@ -69,7 +69,7 @@ pub enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.
 pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
 
 /// A codec's name for people.
-priv fn named(codec: str) -> str {
+pub fn named(codec: str) -> str {
     match codec {
         "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265", "V_MPEG4/ISO/ASP" => "MPEG-4", "V_VC1" => "VC-1",
         "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_ALAC" => "ALAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_TRUEHD" => "TrueHD", "A_MLP" => "MLP", "A_MPEG/L2" => "MP2",
@@ -91,7 +91,7 @@ pub fn learn(mut r: bloodamp.reader.Reader) needs { std.sys.Fs } {
         }
         if r.tracks[i].codec != "V_VP9" { continue }
         let number: u64 = r.tracks[i].number
-        let .Some((w, h, matrix, full)) = bloodamp.vp9.look(first(mut r, number, bloodamp.vp9.is_key)) else { r.tracks[i].packed = true; continue }
+        let .Some((w, h, matrix, full)) = angiogram.vp9.look(first(mut r, number, angiogram.vp9.is_key)) else { r.tracks[i].packed = true; continue }
         r.tracks[i].w = w
         r.tracks[i].h = h
         if matrix != 2 { r.tracks[i].matrix = matrix; r.tracks[i].full = full }
@@ -102,8 +102,8 @@ priv fn starts_vc1(p: [u8]) -> bool { angiogram.vc1.is_key(p, p) }
 
 /// The same for AV1, which says it before its first picture, and mostly in the file as well.
 priv fn learn_av1(mut r: bloodamp.reader.Reader, i: u64) needs { std.sys.Fs } {
-    let told: Option<(u64, u64, u64, u64, bool)> = if r.tracks[i].setup.len() > 4 { bloodamp.av1.look(r.tracks[i].setup[4..]) } else { .None }
-    if told.is_none() { let number: u64 = r.tracks[i].number; told = bloodamp.av1.look(first(mut r, number, bloodamp.av1.is_key)) }
+    let told: Option<(u64, u64, u64, u64, bool)> = if r.tracks[i].setup.len() > 4 { angiogram.av1.look(r.tracks[i].setup[4..]) } else { .None }
+    if told.is_none() { let number: u64 = r.tracks[i].number; told = angiogram.av1.look(first(mut r, number, angiogram.av1.is_key)) }
     let .Some((w, h, curve, matrix, full)) = told else { r.tracks[i].packed = true; return }
     r.tracks[i].w = w
     r.tracks[i].h = h
@@ -140,8 +140,8 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
         if matrix == 2 && h >= 720 { matrix = 1 }
         if l.wide != l.high && l.wide > 0 && l.high > 0 { wide = w * l.wide.to_u64(); high = h * l.high.to_u64() }
     } else if t.codec == "V_MPEGH/ISO/HEVC" {
-        hdr = t.curve < 256 && bloodamp.h265.is_hdr(t.curve.to_u32())
-        let d: bloodamp.h265.Decoder = bloodamp.h265.decoder()
+        hdr = t.curve < 256 && angiogram.h265.is_hdr(t.curve.to_u32())
+        let d: angiogram.h265.Decoder = angiogram.h265.decoder()
         if d.set_up(t.setup).is_none() { return .None }
         if d.look() is .Some(l) {
             w = l.w
@@ -159,8 +159,8 @@ pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
         if matrix == 2 && h >= 720 { matrix = 1 }
         if l.2 != l.3 && l.2 > 0 && l.3 > 0 { wide = w * l.2.to_u64(); high = h * l.3.to_u64() }
     } else if t.codec == "V_VP9" || t.codec == "V_AV1" {
-        hdr = t.curve < 256 && bloodamp.h265.is_hdr(t.curve.to_u32())
-        if bloodamp.h265.needs_shades(t.curve.to_u32(), matrix.to_u32()) { matrix = 1; full = false }
+        hdr = t.curve < 256 && angiogram.h265.is_hdr(t.curve.to_u32())
+        if angiogram.h265.needs_shades(t.curve.to_u32(), matrix.to_u32()) { matrix = 1; full = false }
         if matrix == 2 && h >= 720 { matrix = 1 }
     } else if t.codec != "V_VP8" { return .None }
     if w == 0 || h == 0 { return .None }

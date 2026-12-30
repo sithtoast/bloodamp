@@ -151,3 +151,50 @@ test "answers of odd servers are put right" {
     assert said("HTTP/1.1 200 OK\nA: b\r\n\r\n\r\nTransfer-Encoding: identity\r\n") == "HTTP/1.1 200 OK\r\nA: b\r\n\r\n\r\nTransfer-Encoding: identity\r\n"
     for fine in ["HTTP/1.1 200 OK\r\nA: b\r\n\r\nsound", "HTTP/1.1 200 OK", "", "\n", "sound\nand more sound", "ICY 200"] { assert said(fine) == "fine" }
 }
+
+test "films on this machine are read ahead, and nobody who asks for them waits for the disk" {
+    assert is_near("/a/B.MKV") && is_near("c.mp4") && !is_near("/a/b.flac") && !is_near("https://a/b.mkv") && !is_near("/a/mkv")
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bloodamp")?
+        let path: str = "${dir.path()}/a.mkv"
+        let size: u64 = PART * 5 + 77
+        let made: bool = try { std.sys.Fs.write(path, some(0, size))?; true } catch { _ => false }
+        let far: Store = store()
+        let (state, work_) = far.share().halves()
+        let bad: str = if made { "" } else { "no file" }
+        scope {
+            let t: std.tasks.Task<(), std.tasks.NoError> = fork { work(state, work_) }
+            let (files, wake) = far.share().halves()
+            let (web, wake_too) = far.share().halves()
+            provide { Files(files, wake), Live(web, wake_too) } {
+                let whole: Vec<u8> = some(0, size)
+                // Before anyone wants that, it's a file like any other.
+                if (std.sys.Fs.read(path) ?? []) != whole || Web.progress(path).1 != 0 { bad = "as before" }
+                Web.read_ahead()
+                try {
+                    let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+                    defer std.sys.Fs.close_quiet(move fd)
+                    let long: u64 = std.sys.Fs.size(fd)?
+                    let d: std.bytes.Bytes = std.bytes.Bytes.new()
+                    while std.sys.Fs.read_at(fd, PART * 2 + 5 + d.len(), 1000 - d.len(), mut d)? > 0 && d.len() < 1000 {}
+                    if long != size || d.len() != 1000 { bad = "how long it is" }
+                    for i in 0..d.len() { if d.byte(i) != whole[PART * 2 + 5 + i] { bad = "what's in it" } }
+                } catch { _ => bad = "it can't be read" }
+                // The rest comes without being asked for.
+                for _ in 0..500u64 { if !Web.has(path, PART * 2, PART * 3 + 77) { std.sys.Clock.sleep(std.time.millis(4)) } }
+                if !Web.has(path, PART * 2, size) || !Web.trouble(path).is_empty() { bad = "nothing is read ahead" }
+                // One that isn't there says so, right away and not after several tries.
+                let lost: str = "${dir.path()}/b.mkv"
+                let there: bool = try { let fd: std.os.Fd = std.sys.Fs.open(lost, .Read)?; defer std.sys.Fs.close_quiet(move fd); std.sys.Fs.size(fd)? > 0 } catch { _ => false }
+                if there || Web.trouble(lost) != "it can't be read" { bad = "a file that isn't there" }
+                Web.stop()
+            }
+            let _ = t.join()
+        }
+        state.release_mutex()
+        work_.release()
+        far.close()
+        dir.close()?
+        assert bad.is_empty()
+    }
+}

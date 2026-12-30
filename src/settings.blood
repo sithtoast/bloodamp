@@ -1,0 +1,128 @@
+/// What Bloodamp remembers from one time to the next. It's in a file of plain lines, such as `volume = 80`, that anyone can
+/// read and change. Lines that mean nothing here stay as they are.
+namespace bloodamp.settings
+
+/// A file that's longer isn't ours, and nobody has more favorites.
+priv const MOST_BYTES: u64 = 1_000_000
+pub const MOST_FAVORITES: u64 = 50
+
+/// All of it, or only what has changed. What isn't there wasn't set.
+pub struct Settings {
+    pub volume: Option<u32> = .None,
+    /// The video chip that films begin with.
+    pub chip: Option<bloodamp.chip.Pick> = .None,
+    /// Whether the panel about a film is on.
+    pub stats: Option<bool> = .None,
+    /// The folder that the browser was in last, and those that are kept at its top.
+    pub folder: Option<str> = .None,
+    pub favorites: Option<Vec<str>> = .None,
+}
+
+/// Where the file is, or nothing if there's no place for it.
+pub fn place() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let base: str = std.sys.Env.var("APPDATA") ?? ""
+        return if base.is_empty() { "" } else { "$base\\Bloodamp\\settings.txt" }
+    }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if std.os.target() is .MacOs { return if home.starts_with("/") { "$home/Library/Application Support/Bloodamp/settings.txt" } else { "" } }
+    // By the rules for it, a path that doesn't begin at the root doesn't count.
+    let base: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if base.starts_with("/") { return "$base/bloodamp/settings.txt" }
+    if home.starts_with("/") { "$home/.config/bloodamp/settings.txt" } else { "" }
+}
+
+/// A line's name and what's behind it. Only one space there isn't a part of that, as names of folders can begin with some.
+priv fn halves(line: str) -> Option<(str, str)> {
+    let at: u64 = line.find("=") ?? return .None
+    let name: str = line[..at].trim().clone()
+    if name.is_empty() || name.starts_with("#") { return .None }
+    let from: u64 = if at + 1 < line.len() && line.byte(at + 1) == ' ' { at + 2 } else { at + 1 }
+    .Some((name, line[from..].clone()))
+}
+
+/// What a file says. What makes no sense is left out.
+pub fn parse(text: str) -> Settings {
+    let s: Settings = Settings {}
+    let favorites: Vec<str> = []
+    for l in text.lines() {
+        let .Some(h) = halves(l) else { continue }
+        let said: str = h.1.trim().clone()
+        match h.0 {
+            "volume" => { let n: u64 = std.num.parse_u64(said) ?? 101; if n <= 100 { s.volume = .Some(n.to_u32()) } },
+            "chip" => {
+                let at: u64 = said.find(" ") ?? said.len()
+                if bloodamp.chip.meant(said[..at]) is .Some(maker) { s.chip = .Some(bloodamp.chip.Pick { maker, card: std.num.parse_u64(said[at..].trim()) ?? 0 }) }
+            },
+            "statistics" => if said == "on" { s.stats = .Some(true) } else if said == "off" { s.stats = .Some(false) },
+            "folder" => if !h.1.is_empty() { s.folder = .Some(h.1.clone()) },
+            "favorite" => { let known: bool = false; for f in favorites { if f == h.1 { known = true } }; if !h.1.is_empty() && !known && favorites.len() < MOST_FAVORITES { favorites.push(h.1.clone()) } },
+            _ => (),
+        }
+    }
+    if !favorites.is_empty() { s.favorites = .Some(favorites) }
+    s
+}
+
+pub fn Settings.is_empty(s: Settings) -> bool { s.volume.is_none() && s.chip.is_none() && s.stats.is_none() && s.folder.is_none() && s.favorites.is_none() }
+
+/// Puts what `more` has in place of what was there.
+pub fn Settings.add(mut s: Settings, more: Settings) {
+    if more.volume is .Some(v) { s.volume = .Some(v) }
+    if more.chip is .Some(c) { s.chip = .Some(c.clone()) }
+    if more.stats is .Some(b) { s.stats = .Some(b) }
+    if more.folder is .Some(f) { s.folder = .Some(f.clone()) }
+    if more.favorites is .Some(f) { s.favorites = .Some(f.clone()) }
+}
+
+/// The text of a file once `s` has changed.
+pub fn merge(old: str, s: Settings) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if old.is_empty() { out.push_str("# What Bloodamp remembers. Change it while Bloodamp isn't running, or delete the file to begin anew.\n") }
+    for l in old.lines() {
+        if halves(l) is .Some(h) {
+            let anew: bool = match h.0 { "volume" => s.volume.is_some(), "chip" => s.chip.is_some(), "statistics" => s.stats.is_some(), "folder" => s.folder.is_some(), "favorite" => s.favorites.is_some(), _ => false }
+            if anew { continue }
+        }
+        out.push_str("$l\n")
+    }
+    if s.volume is .Some(v) { out.push_str("volume = $v\n") }
+    if s.chip is .Some(c) { out.push_str("chip = ${bloodamp.chip.label(c.maker).0}${if c.card > 0 { " ${c.card}" } else { "" }}\n") }
+    if s.stats is .Some(b) { out.push_str("statistics = ${if b { "on" } else { "off" }}\n") }
+    if s.folder is .Some(f) { if is_line(f) { out.push_str("folder = $f\n") } }
+    if s.favorites is .Some(all) { for f in all { if is_line(f) { out.push_str("favorite = $f\n") } } }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+/// A name may have a new line in it, which has no place in the file.
+priv fn is_line(path: str) -> bool { !path.is_empty() && !path.contains("\n") && !path.contains("\r") }
+
+/// Reads the file. Without one, nothing is set.
+pub fn read(path: str) -> Settings needs { std.sys.Fs } { if old(path) is .Some(t) { parse(t) } else { Settings {} } }
+
+/// What's in the file, which is nothing if there's none. If it can't be read, that's something else.
+priv fn old(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    try {
+        if !std.sys.Fs.exists(path)? { return .Some("") }
+        if std.sys.Fs.stat(path)?.len > MOST_BYTES { return .None }
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+}
+
+/// Changes what's in the file, which another Bloodamp may have changed since it was read. False if that can't be done.
+pub fn save(path: str, s: Settings) -> bool needs { std.sys.Fs } {
+    let .Some(was) = old(path) else { return false }
+    let text: str = merge(was, s)
+    if text == was { return true }
+    // If it's a link to a file elsewhere, it stays one.
+    let to: str = try { std.sys.Fs.resolve(path)? } catch { _ => path.clone() }
+    let (pid, nonce) = std.sys.Fs.temp_seed(to)
+    let part: str = "$to.$pid-$nonce.part"
+    try {
+        if bloodamp.browse.up(to) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write(part, std.bytes.of_str(text))?
+        std.sys.Fs.rename(part, to)?
+        true
+    } catch { _ => { std.sys.Fs.remove(part) ?? (); false } }
+}

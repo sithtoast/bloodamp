@@ -3,8 +3,8 @@
 ///
 /// One loop does everything. The sound server keeps a second of sound or more, decoding takes about a
 /// thousandth of the time playing does, and the next file is read in pieces while this one plays, so
-/// nothing here ever takes long enough to be heard. Only a film's pictures are decoded elsewhere, and what's on
-/// the web is opened there.
+/// nothing here ever takes long enough to be heard. Only a film's pictures are decoded elsewhere. What's on the web is
+/// opened there, and so are films, since the disk they're on can be slow: `bloodamp.far` has what's needed of them ready.
 namespace bloodamp.player
 
 /// How much sound the server keeps ready on Linux. A display can hold up a picture for a whole second there, just before
@@ -15,6 +15,10 @@ priv const PIECE: u64 = 4_194_304
 priv const EARLY_SECONDS: u64 = 20
 priv const JUMP_SECONDS: u64 = 5
 priv const TICK_NS: u64 = 200_000_000
+/// How often the panel about a film says something new.
+priv const STATS_NS: u64 = 500_000_000
+/// How long after the last change the settings are written.
+priv const KEEP_NS: u64 = 1_000_000_000
 /// How often the window moves.
 priv const FRAME_NS: u64 = 16_600_000
 /// How long sound waits for a film's first picture, and for one from the web.
@@ -83,6 +87,14 @@ priv struct Player {
     failed: u64 = 0,
     /// There's a window, which stays when the list is over: nothing plays until it's asked to.
     windowed: bool = false,
+    /// The video chip that films should begin with.
+    chip: bloodamp.chip.Pick = bloodamp.chip.Pick {},
+    /// The file for the settings, or nothing if there's no place for it. And what has changed since it was written, since when,
+    /// and whether it was said that it can't be.
+    book: str = "",
+    kept: bloodamp.settings.Settings = bloodamp.settings.Settings {},
+    kept_at: u64 = 0,
+    unkept: bool = false,
     idle: bool = false,
     spectrum: bloodamp.spectrum.Spectrum = bloodamp.spectrum.empty(),
     /// Songs whose line in the window's list is out of date.
@@ -90,6 +102,9 @@ priv struct Player {
     drawn_at: u64 = 0,
     dialled: Dial = Dial {},
     show: bloodamp.show.Show,
+    /// What the panel about a film says, and since when.
+    told: Vec<(str, str)> = [],
+    told_at: u64 = 0,
     /// What the pictures of each song that's a film look like.
     shapes: Vec<Option<bloodamp.film.Shape>>,
     /// Since when the sound has been waiting for a film's first picture.
@@ -117,7 +132,7 @@ priv struct Player {
     tail: Option<Tail> = .None,
     /// The words that the window has.
     wrote: bloodamp.words.Said = bloodamp.words.Said {},
-    /// Some of the files are on the web. Those are opened by the scout: what's being waited for, what the scout is
+    /// Some of the files are on the web, or films. Those are opened by the scout: what's being waited for, what the scout is
     /// doing, what it's still to be told, and the next song if that's ready.
     far: bool = false,
     wish: Option<Wish> = .None,
@@ -136,12 +151,15 @@ priv struct Player {
     unfolded: std.Map<str, bool> = std.Map.new<str, bool>(),
 }
 
+/// What it begins with: how far into the first song in seconds, and the settings. `book` is the file to keep changes to those in.
+pub struct Start { pub seconds: u64 = 0, pub settings: bloodamp.settings.Settings = bloodamp.settings.Settings {}, pub book: str = "" }
+
 /// Plays `files`, in a window or the terminal. Answers how many couldn't be.
-pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip }
+pub fn play(move files: Vec<str>, start: Start, windowed: bool) -> u64
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
-    if !windowed || !(std.os.target() is .Windows) { return play_on(files, volume, start, windowed, 0)? }
+    if !windowed || !(std.os.target() is .Windows) { return play_on(files, start, windowed, 0)? }
     // On Windows, the window has to be made and looked after by a thread of its own.
     let me: u32 = bloodamp.glass.here()
     let failed: u64 = 0
@@ -150,7 +168,7 @@ pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u6
     scope {
         let t: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.glass.run(me, bloodamp.window.WIDTH, bloodamp.window.HEIGHT, bloodamp.window.LEAST_WIDTH, bloodamp.window.LEAST_HEIGHT) }
         let made: u64 = bloodamp.glass.wait()
-        try { failed = play_on(files, volume, start, true, made)? } catch {
+        try { failed = play_on(files, start, true, made)? } catch {
             bloodamp.pulse.Error { why } => sound = why,
             bloodamp.x11.Error { why } => window = why,
         }
@@ -167,14 +185,14 @@ priv struct Outcome { failed: u64 = 0, sound: str = "", window: str = "" }
 
 /// Plays `files` in a window on macOS. It has to be made and looked after by the program's first thread, so the
 /// rest gets another. That one can't have the system's own terminal or environment.
-pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip }
+pub fn play_beside(files: Vec<str>, start: Start) -> u64
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let made: u64 = bloodamp.cocoa.make(bloodamp.window.WIDTH, bloodamp.window.HEIGHT, bloodamp.window.LEAST_WIDTH, bloodamp.window.LEAST_HEIGHT)
     let how: Outcome = Outcome {}
     scope {
-        let t: std.tasks.Task<Outcome, std.tasks.NoError> = fork { play_in(files, volume, start, made) }
+        let t: std.tasks.Task<Outcome, std.tasks.NoError> = fork { play_in(files, start, made) }
         bloodamp.cocoa.run(made)
         how = t.join_ok()
     }
@@ -184,10 +202,10 @@ pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
 }
 
 /// Plays in window `made`, and then takes it away.
-priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip }
+priv fn play_in(files: Vec<str>, start: Start, made: u64) -> Outcome
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip }
 {
-    let how: Outcome = try { Outcome { failed: play_on(files, volume, start, true, made)? } } catch {
+    let how: Outcome = try { Outcome { failed: play_on(files, start, true, made)? } } catch {
         bloodamp.pulse.Error { why } => Outcome { sound: why },
         bloodamp.x11.Error { why } => Outcome { window: why },
     }
@@ -196,8 +214,8 @@ priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
 }
 
 /// The same, in window `made` if there's one already.
-priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: u64) -> u64
-    needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+priv fn play_on(files: Vec<str>, start: Start, windowed: bool, made: u64) -> u64
+    needs { std.sys.Process, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let infos: Vec<Option<korotkoff.pcm.Info>> = []
@@ -207,17 +225,20 @@ priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: 
     let places: std.Map<str, u64> = std.Map.new<str, u64>()
     for i in 0..files.len() { if !places.contains_str(files[i]) { places.insert(files[i].clone(), i) } }
     let far: bool = false
-    for f in files { if bloodamp.far.is_far(f) { far = true } }
-    let p: Player = Player { files: files.clone(), far, infos, volume, windowed, shapes, show: bloodamp.show.new(), places }
+    for f in files { if bloodamp.far.is_far(f) || bloodamp.far.is_near(f) { far = true } }
+    bloodamp.far.Web.read_ahead()
+    let p: Player = Player { files: files.clone(), far, infos, volume: std.num.min(start.settings.volume ?? 100, 100), windowed, chip: if start.settings.chip is .Some(c) { c.clone() } else { bloodamp.chip.Pick {} }, book: start.book.clone(), shapes, show: bloodamp.show.new(), places }
     let win: bloodamp.window.Window = if windowed {
         try { bloodamp.window.open(made)? } catch { bloodamp.x11.Error { why } => { out.close(); fail bloodamp.x11.Error { why } } }
     } else { bloodamp.window.none() }
+    win.start_with(start.settings)
     for f in p.files { win.rows.push(bloodamp.window.Row { name: name(f) }) }
     let screen: bloodamp.screen.Screen = if windowed { bloodamp.screen.plain() } else { bloodamp.screen.open() }
-    let why: str = try { p.run(mut out, mut screen, mut win, start)?; "" } catch {
+    let why: str = try { p.run(mut out, mut screen, mut win, start.seconds)?; "" } catch {
         bloodamp.pulse.Error { why } => why,
         std.sys.IoError { .. } => "Something went wrong while waiting for the sound server.",
     }
+    p.keep(mut win, true)
     screen.close()
     win.close()
     out.close()
@@ -226,7 +247,7 @@ priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: 
 }
 
 priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64)
-    needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+    needs { std.sys.Process, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
     let watch: std.sys.SignalWatcher = std.sys.Signals.open([.Term, .Hup, .Int])?
@@ -239,24 +260,34 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
     defer news.release()
     let jobs: std.sync.Channel<bloodamp.scout.Job> = std.sync.Channel.unbounded<bloodamp.scout.Job>()
     defer jobs.release()
+    let looks: std.sync.Channel<bloodamp.finder.Ask> = std.sync.Channel.unbounded<bloodamp.finder.Ask>()
+    defer looks.release()
+    let found: std.sync.Channel<bloodamp.finder.Found> = std.sync.Channel.unbounded<bloodamp.finder.Found>()
+    defer found.release()
     let done: std.sync.Channel<bloodamp.scout.Done> = std.sync.Channel.unbounded<bloodamp.scout.Done>()
     defer done.release()
     let bell: std.sys.Waker = wait.waker()?
     let event: u64 = wait.event()
     let why: str = ""
+    let wish: bloodamp.chip.Pick = p.chip.clone()
     scope {
         // In a terminal a film is only heard.
-        let t: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.reel.work(asks, news, bell, event) }) } else { .None }
+        let t: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.reel.work(asks, news, bell, event, wish) }) } else { .None }
         let u: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.scout.work(jobs, done, bell, event) }
-        why = try { p.attend(watch, mut wait, mut out, mut screen, mut win, start, asks, news, jobs, done)?; "" } catch {
+        let v: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.finder.work(looks, found, bell, event) }) } else { .None }
+        why = try { p.attend(watch, mut wait, mut out, mut screen, mut win, start, asks, news, jobs, done, looks, found)?; "" } catch {
             bloodamp.pulse.Error { why } => why,
             std.sys.IoError { .. } => "Something went wrong while waiting for the sound server.",
         }
         let _ = asks.send(.Stop)
         jobs.close()
+        looks.close()
         // Neither has to wait for the web any more.
         bloodamp.far.Web.stop()
         match move t { .Some(t) => { let _ = t.join() }, .None => () }
+        // A folder that takes too long can't be told to stop. Nobody has to wait for that either.
+        if win.is_looking() { p.keep(mut win, true); std.sys.Process.exit(if p.failed > 0 { 1 } else { 0 }) }
+        match move v { .Some(v) => { let _ = v.join() }, .None => () }
         let _ = u.join()
     }
     bell.release()
@@ -264,7 +295,7 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
 }
 
 /// The loop itself.
-priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: bloodamp.wait.Waiter, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64, asks: std.sync.Channel<bloodamp.reel.Ask>, news: std.sync.Channel<bloodamp.reel.News>, jobs: std.sync.Channel<bloodamp.scout.Job>, done: std.sync.Channel<bloodamp.scout.Done>)
+priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: bloodamp.wait.Waiter, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64, asks: std.sync.Channel<bloodamp.reel.Ask>, news: std.sync.Channel<bloodamp.reel.News>, jobs: std.sync.Channel<bloodamp.scout.Job>, done: std.sync.Channel<bloodamp.scout.Done>, looks: std.sync.Channel<bloodamp.finder.Ask>, found: std.sync.Channel<bloodamp.finder.Found>)
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
@@ -294,18 +325,44 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
         if now - asked > TICK_NS / 2 { out.ask_position(); p.keep_far(out); asked = now }
         if p.windowed {
             loop { match news.try_recv() { .Ok(n) => p.show.hear(n), .Err(_) => break } }
+            loop { match found.try_recv() { .Ok(f) => win.hear(f), .Err(_) => break } }
+            if win.take_look(now) is .Some(a) { let _ = looks.send(a) }
             p.follow_film(mut out, mut win)
+            // The pictures that are ready are from the one before. While it's paused, nothing would take them away.
+            if p.show.picked.is_some() && p.paused && !p.idle { p.show.jump(p.film_time(out)) }
+            if !p.show.word.is_empty() { p.remark = p.show.word; p.show.word = "" }
             while !p.show.asks.is_empty() { let _ = asks.send(p.show.asks.remove(0) ?? bloodamp.reel.Ask.Close) }
+            p.keep(mut win, false)
             p.show_window(out, mut win)
             win.tell_menus(!p.paused && !p.idle)
-        } else { p.show(out, mut screen) }
+        } else { p.keep(mut win, false); p.show(out, mut screen) }
     }
+}
+
+/// Writes down the settings that were changed, once that was a moment ago: a slider changes a lot on its way. `now` is for the end.
+priv fn Player.keep(mut p: Player, mut win: bloodamp.window.Window, now: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let more: bloodamp.settings.Settings = win.take_changes()
+    if p.show.picked is .Some(c) { more.chip = .Some(c.clone()); p.show.picked = .None }
+    let at: u64 = std.sys.Clock.now()
+    if !more.is_empty() { p.kept.add(more); p.kept_at = at }
+    if p.kept.is_empty() || p.book.is_empty() || !now && at < p.kept_at + KEEP_NS { return }
+    let done: bool = bloodamp.settings.save(p.book, p.kept)
+    if !done && !p.unkept { p.unkept = true; p.remark = "The settings can't be saved" }
+    p.kept = bloodamp.settings.Settings {}
+}
+
+/// Sets how loud it is, in percent.
+priv fn Player.set_volume(mut p: Player, percent: u32, mut out: bloodamp.sound.Server) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Clock } {
+    p.volume = percent
+    out.set_volume(loudness(percent))
+    p.kept.volume = .Some(percent)
+    p.kept_at = std.sys.Clock.now()
 }
 
 /// Reads and opens song `n`. False, having said why, if it can't be played. One from the web has to be ready.
 priv fn Player.open(mut p: Player, n: u64, mut screen: bloodamp.screen.Screen) -> bool needs { std.sys.Fs, std.sys.Stdio, bloodamp.mac.Api } {
     let path: str = p.files[n].clone()
-    if bloodamp.far.is_far(path) {
+    if p.is_far(n) {
         let taken: Option<bloodamp.scout.Done> = std.mem.replace(mut p.ready, .None)
         return if taken is .Some(d) { d.n == n && p.take(d, mut screen) } else { false }
     }
@@ -353,8 +410,8 @@ priv fn Player.choices(p: Player) -> bloodamp.scout.Choices { bloodamp.scout.Cho
 priv fn Player.is_air(p: Player) -> bool { p.song is .Some(s) && s.is_air() }
 priv fn Player.is_live(p: Player) -> bool { p.song is .Some(s) && s.is_live() }
 
-/// Whether song `n` is on the web.
-priv fn Player.is_far(p: Player, n: u64) -> bool { p.far && n < p.files.len() && bloodamp.far.is_far(p.files[n]) }
+/// Whether song `n` is on the web, or a film, which is read just like that.
+priv fn Player.is_far(p: Player, n: u64) -> bool { p.far && n < p.files.len() && (bloodamp.far.is_far(p.files[n]) || bloodamp.far.is_near(p.files[n])) }
 
 /// Goes to a place in a song on the web as soon as that can be had. Until then nothing is heard.
 priv fn Player.send_for(mut p: Player, mut out: bloodamp.sound.Server, w: Wish) needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Net, std.sys.Clock } {
@@ -802,7 +859,7 @@ priv fn Player.choose(mut p: Player, mut out: bloodamp.sound.Server, mut screen:
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { bloodamp.pulse.Error }
 {
     let at: u64 = p.film_time(out) / 1_000_000
-    if p.is_far(p.number) && p.song is .Some(s) {
+    if p.is_far(p.number) && (sound || bloodamp.far.is_far(p.files[p.number])) && p.song is .Some(s) {
         // It may take something from elsewhere in the film.
         let there: bool = false
         for c in s.choices() { if c.sound == sound && c.n == n && !c.bad { there = true } }
@@ -889,7 +946,7 @@ priv fn Player.find_more(mut p: Player, mut out: bloodamp.sound.Server, mut scre
         if n == p.files.len() {
             if n >= MOST_FILES { more = false; break }
             p.places.insert(f.clone(), n)
-            if bloodamp.far.is_far(f) { p.far = true }
+            if bloodamp.far.is_far(f) || bloodamp.far.is_near(f) { p.far = true }
             p.files.push(f.clone())
             p.infos.push(.None)
             p.shapes.push(.None)
@@ -943,8 +1000,8 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
         .Pause if p.idle => p.go(mut out, mut screen, 0, 0)?,
         .Pause if p.cut => { p.paused = false; p.go(mut out, mut screen, song, p.film_time(out) / 1_000_000)? },
         .Pause => { p.paused = !p.paused; if p.wish.is_none() { out.pause(p.is_still()) } },
-        .Louder => { p.volume = std.num.min(p.volume + 5, 100); out.set_volume(loudness(p.volume)) },
-        .Softer => { p.volume -= std.num.min(p.volume, 5); out.set_volume(loudness(p.volume)) },
+        .Louder => p.set_volume(std.num.min(p.volume + 5, 100), mut out),
+        .Softer => p.set_volume(p.volume - std.num.min(p.volume, 5), mut out),
         .Next => if song + 1 < p.files.len() { p.go(mut out, mut screen, song + 1, 0)? } else if !p.windowed { p.over = true },
         // Like most players: first back to the start, then to the song before.
         .Previous => {
@@ -959,7 +1016,7 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
         .Back => p.go(mut out, mut screen, song, (second - std.num.min(second, JUMP_SECONDS)) * 1000)?,
         .Forward => p.go(mut out, mut screen, song, (second + JUMP_SECONDS) * 1000)?,
         .Seek { ms } => p.go(mut out, mut screen, song, ms)?,
-        .Volume { percent } => { p.volume = std.num.min(percent, 100); out.set_volume(loudness(p.volume)) },
+        .Volume { percent } => p.set_volume(std.num.min(percent, 100), mut out),
         .Song { n } => {
             if p.paused { p.paused = false; if p.wish.is_none() { out.pause(p.is_still()) } }
             p.go(mut out, mut screen, n, 0)?
@@ -976,6 +1033,8 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
             }
             if p.remark.is_empty() && p.show.shape.is_some() { p.remark = if k == .Voice { "This film has no other sound" } else { "This film has no subtitles" } }
         },
+        // In a terminal there are no pictures.
+        .Chip => if p.windowed && p.show.shape.is_some() { p.show.asks.push(.Swap) },
         .Choose { sound, n } => {
             p.reopen(mut out, mut screen)?
             // Who picks something from a list has seen what it's called.
@@ -1112,6 +1171,7 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
 }
 
 priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window) needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Clock, std.tasks.Tasks } {
+    p.show.watched = win.seen() && !win.is_browsing()
     if p.over || !win.seen() || win.has_output() { return }
     let now: u64 = std.sys.Clock.now()
     if !p.trouble.is_empty() { win.say(p.trouble); p.trouble = "" }
@@ -1124,6 +1184,7 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
         || past_ns >= TICK_NS && win.shows_controls(now) && !win.is_browsing() && p.dial(out) != p.dialled
         || p.show.shape.is_some() && !win.is_browsing() && p.said(out).0 != p.wrote
         || past_ns >= TICK_NS && !win.has_waiting(p.waiting())
+        || win.shows_stats() && now - p.told_at >= STATS_NS
     if !due { return }
     for n in p.learned {
         if p.infos[n] is .Some(i) {
@@ -1132,7 +1193,7 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
             win.rows[n].long = if i.frames > 0 { bloodamp.screen.clock(i.frames / i.format.rate.to_u64()) } else { "" }
         }
         // The web may have it another time.
-        else if !p.is_far(n) { win.rows[n].bad = true }
+        else if !bloodamp.far.is_far(p.files[n]) { win.rows[n].bad = true }
     }
     p.learned.clear()
     let heard: u64 = out.heard_now()
@@ -1142,11 +1203,28 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
     if win.shows_bars() { p.spectrum.look(heard, bars, past, p.paused || p.idle) }
     let v: bloodamp.window.View = p.view(out)
     v.picture = [p.show.now.turn, p.show.now.at]
+    if p.show.has { v.maker = p.show.now.maker }
+    if win.shows_stats() {
+        // Not with every picture: nobody could read that, and the panel has to be drawn again each time.
+        if p.told.is_empty() || now - p.told_at >= STATS_NS { v.stats = p.stats(win, v.sound); p.told_at = now } else { v.stats = p.told.clone() }
+    }
     win.draw(v, p.spectrum, p.show.now.p)
     p.wrote = v.words
+    p.told = v.stats
     p.show.fresh = false
     p.drawn_at = now
     p.dialled = p.dial(out)
+}
+
+/// All there is to say about the film that's on.
+priv fn Player.stats(p: Player, win: bloodamp.window.Window, sound: str) -> Vec<(str, str)> {
+    let .Some(f) = p.show.shape else { return [] }
+    let (drawn, at): (bool, [u64; 2]) = win.drew()
+    let n: bloodamp.stats.Numbers = bloodamp.stats.Numbers {
+        facts: p.show.facts.clone(), w: f.w, h: f.h, hdr: f.hdr, step: p.show.step(), took: p.show.pace(), ready: p.show.ahead(), skipped: p.show.skipped, sound: sound.clone(), drawn, at,
+    }
+    if p.show.song is .Some(s) { if p.info(s) is .Some(i) { n.file = i.kind.clone(); n.kbps = i.kbps; n.rate = i.format.rate } }
+    bloodamp.stats.rows(n)
 }
 
 /// What the controls show. While it stays the same, they needn't be drawn again.
@@ -1155,8 +1233,14 @@ priv fn Player.dial(p: Player, out: bloodamp.sound.Server) -> Dial needs { std.s
     Dial { song, frame: if p.wish is .Some(w) { w.ms } else { frame }, volume: p.volume, still: p.paused || p.idle }
 }
 
-/// PulseAudio's volumes are already on a curve that suits the ear.
-priv fn loudness(percent: u32) -> u32 { bloodamp.pulse.FULL_VOLUME / 100 * percent + (if percent == 100 { bloodamp.pulse.FULL_VOLUME % 100 } else { 0 }) }
+/// How loud `percent` is on PulseAudio's scale. Half of that is an eighth of the amplitude, 18 dB less, and far too quiet to be
+/// called half: that's what 10 dB less sounds like.
+pub fn loudness(percent: u32) -> u32 {
+    if percent == 0 { return 0 }
+    if percent >= 100 { return bloodamp.pulse.FULL_VOLUME }
+    // Its scale is the cube root of the amplitude, which is to be 10 to the power of -0.5 at a half.
+    (std.f64.pow(percent.to_f64() / 100.0, 0.5537) * bloodamp.pulse.FULL_VOLUME.to_f64() + 0.5).to_u32()
+}
 
 /// The last part of a path, safe to print. An address on the web can go on after that, and may have none.
 pub fn name(path: str) -> str {

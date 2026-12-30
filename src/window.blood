@@ -34,6 +34,8 @@ priv const KEY_V: u32 = 118
 priv const KEY_U: u32 = 117
 /// What this is.
 priv const KEY_I: u32 = 105
+/// All there is to say about a film.
+priv const KEY_T: u32 = 116
 /// Saves the list as a playlist.
 priv const KEY_P: u32 = 112
 
@@ -62,6 +64,10 @@ pub struct View {
     pub choices: Vec<bloodamp.tracks.Choice> = [],
     /// What a film's sound is, in a few letters.
     pub sound: str = "",
+    /// Whose video chip decodes a film's pictures, if one does.
+    pub maker: bloodamp.chip.Maker = .Nobody,
+    /// The lines of the panel that says all about a film, if that's on.
+    pub stats: Vec<(str, str)> = [],
     /// Which of a film's pictures is on, to tell it from the others.
     pub picture: [u64; 2] = [0; 2],
     /// What it's waiting for, if that takes a while.
@@ -77,9 +83,15 @@ pub enum Spot {
     Song { n: u64 }
     /// The button for a film's sounds and words, what it opens, and what there is to choose there.
     Tracks, Menu
+    /// One of the labels beside a film's controls.
+    Badge { n: u64 }
     Choice { n: u64 }
     /// These are in the browser: its close button, the folder above, all files, the list's handle, where to type an address.
     Shut, Up, All, Rail, Address
+    /// What makes the folder in view a favorite.
+    Star
+    /// The button that reads the folder in view again.
+    Again
     Place { n: u64 }
     Item { n: u64 }
 }
@@ -128,6 +140,10 @@ pub linear struct Window {
     /// What `sent` says isn't what the display has.
     priv unsure: bool = false,
     pub browser: Browser = Browser {},
+    /// It says that a folder takes long.
+    priv slow: bool = false,
+    /// The settings that were changed here, until the player takes them.
+    priv changes: bloodamp.settings.Settings = bloodamp.settings.Settings {},
     priv home: str = "",
     /// Files and folders that were picked or dropped, to be played.
     priv wanted: Vec<str> = [],
@@ -144,6 +160,13 @@ pub linear struct Window {
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
     priv menu_from: u64 = 0,
+    /// The labels beside a film's controls, as they were last drawn.
+    priv badges: Vec<Badge> = [],
+    /// The panel that says all about a film is wanted, and what it said last. How the picture was drawn is for that, too.
+    priv stats: bool = false,
+    priv told: Vec<(str, str)> = [],
+    priv by_chip: bool = false,
+    priv drawn: [u64; 2] = [0; 2],
     /// It says which Bloodamp this is.
     priv about: bool = false,
     priv now: u64 = 0,
@@ -166,6 +189,16 @@ pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferri
     x.close()
 }
 
+/// What it's to be like, by the settings.
+pub fn Window.start_with(mut w: Window, s: bloodamp.settings.Settings) {
+    w.stats = s.stats ?? false
+    if s.folder is .Some(f) { w.browser.last = f.clone() }
+    if s.favorites is .Some(f) { w.browser.favorites = f.clone() }
+}
+
+/// The settings that were changed since this was asked last.
+pub fn Window.take_changes(mut w: Window) -> bloodamp.settings.Settings { std.mem.replace(mut w.changes, bloodamp.settings.Settings {}) }
+
 pub fn Window.is_open(w: Window) -> bool { w.x.is_open() }
 pub fn Window.raw_fd(w: Window) -> i32 { w.x.raw_fd() }
 pub fn Window.has_output(w: Window) -> bool { w.x.has_output() }
@@ -175,7 +208,7 @@ pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 pub fn Window.seen(w: Window) -> bool { w.seen }
 /// Whether something other than the passing of time calls for drawing.
 pub fn Window.changed(w: Window, now: u64) -> bool {
-    w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end
+    w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end || w.looks_long(now) != w.slow
 }
 
 /// Says something for a few seconds. With nothing to say, it stops saying what it did.
@@ -310,7 +343,7 @@ priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
 /// The middle of the button that opens the browser.
 priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.right - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
 
-priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
+pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     let l: Layout = w.layout()
     let x: f32 = px.to_f32()
     let y: f32 = py.to_f32()
@@ -334,6 +367,7 @@ priv fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
         if (off + 50.0 * u).abs() <= 20.0 * u { return .Previous }
         if (off - 50.0 * u).abs() <= 20.0 * u { return .Next }
         if x >= l.volume_l - 6.0 * u && x <= l.volume_r + 6.0 * u && (y - l.controls).abs() <= 12.0 * u { return .Volume }
+        if w.badge_at(l, x, y) is .Some(n) { return .Badge { n } }
     }
     if w.film.is_some() && y >= l.graph && y < l.graph + l.graph_h { return .Picture }
     .Nothing
@@ -406,6 +440,7 @@ priv fn Window.take_key(mut w: Window, sym: u32, v: View, mut out: Vec<bloodamp.
     if sym == KEY_O { w.browse(v.path) }
     else if sym == KEY_U { let only: bool = !w.browser.on; w.browse(v.path); w.type_address(only) }
     else if sym == KEY_I { w.show_about(true) }
+    else if sym == KEY_T { w.swap_stats() }
     else if sym == KEY_P { if w.rows.is_empty() { w.say("There's no list to save yet") } else { w.browse(v.path); w.ask_name() } }
     else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
     else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
@@ -446,6 +481,7 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
             out.push(.Choose { sound: w.choices[n].sound, n: w.choices[n].n })
             w.show_menu(false)
         },
+        .Badge { .. } => w.swap_stats(),
         .List => w.show_list(w.filled),
         .Screen => w.swap_full(),
         .Picture => {
@@ -507,13 +543,14 @@ priv fn key(sym: u32) -> Option<bloodamp.screen.Key> {
 }
 
 /// Draws everything, and sends what's different from last time. `p` is a film's picture, if there's one yet.
-pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: bloodamp.vp8.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
+pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: angiogram.h264.Picture) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     if !w.x.is_open() { return }
     if w.x.is_stuck(w.c.w, w.c.h) { w.x.leave_chip(); w.stale = true; w.bare = false; w.wrote = .None }
     w.playing = v.playing
     w.set_choices(v)
     w.now = v.now
     if v.now >= w.notice_end { w.notice = "" }
+    if w.looks_long(v.now) != w.slow { w.slow = !w.slow; w.changed = true }
     if w.waiting != v.waiting { w.waiting = v.waiting.clone(); w.changed = true }
     w.lit = w.shows_controls(v.now)
     w.x.pointer(w.lit || w.browser.on)
@@ -537,6 +574,7 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
     w.draw_time(v, l)
     w.draw_controls(v, l)
     w.draw_list(v, l)
+    w.draw_stats(v, l)
     w.draw_menu(l)
     w.draw_over()
     w.changed = false
@@ -544,18 +582,19 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: blo
 }
 
 /// A film's picture in all of the window, with the controls on it if they're wanted.
-priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
+priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     let .Some(f) = w.film else { return }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
     // If the display draws the film, the canvas only has what's on it. Most pictures change nothing there.
     let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
-    let same: bool = plain && !w.changed && !w.stale && w.wrote is .Some(s) && s == v.words
+    let same: bool = plain && !w.changed && !w.stale && w.told == v.stats && w.wrote is .Some(s) && s == v.words
     if same && w.x.film(p, v.picture, f, at) { return }
+    w.told = v.stats.clone()
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
-    let clear: bool = (!w.lit || within) && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty()
+    let clear: bool = (!w.lit || within) && v.stats.is_empty() && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
     if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
     let under: bool = w.lay_film(v, p, f, at)
@@ -576,6 +615,7 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
     let end: f32 = w.c.h.to_f32()
     if w.lit { end = l.time - 22.0 * l.u } else if !w.notice.is_empty() { end -= 96.0 * l.u }
     w.draw_words(v.words, at, if w.lit { 66.0 * l.u } else { 0.0 }, end)
+    w.draw_stats(v, l)
     w.draw_menu(l)
     w.draw_over()
     w.changed = false
@@ -590,8 +630,10 @@ priv fn Window.draw_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, l: Lay
 
 /// Has the display draw a film's picture under the canvas at `to`, which lets it through there. If it doesn't do that, the
 /// picture goes on the canvas, and this answers false.
-priv fn Window.lay_film(mut w: Window, v: View, p: bloodamp.vp8.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip, std.tasks.Tasks } {
-    if !w.x.film(p, v.picture, f, to) { w.painter.paint(mut w.c, p, f, to); return false }
+priv fn Window.lay_film(mut w: Window, v: View, p: angiogram.h264.Picture, f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip, std.tasks.Tasks } {
+    w.drawn = [to.w, to.h]
+    w.by_chip = w.x.film(p, v.picture, f, to)
+    if !w.by_chip { w.painter.paint(mut w.c, p, f, to); return false }
     w.c.fill(to.x.to_i64(), to.y.to_i64(), to.w.to_i64(), to.h.to_i64(), bloodamp.canvas.THROUGH)
     true
 }
@@ -712,7 +754,7 @@ priv fn Window.slider(mut w: Window, from: f32, to: f32, y: f32, at: f32, u: f32
     w.c.round(x - r, y - r, r * 2.0, r * 2.0, r, TEXT)
 }
 
-priv fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
+pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let y: f32 = l.controls
     let m: f32 = l.middle

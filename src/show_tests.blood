@@ -1,0 +1,28 @@
+namespace bloodamp.show
+
+priv fn still(at: u64) -> bloodamp.reel.News { .Picture { s: bloodamp.reel.Still { turn: 1, at: at * 1_000_000 } } }
+
+/// A film whose pictures stop coming at 160 ms and go on at 1160, and how many it says were skipped.
+priv fn hurried(watched: bool) -> u64 {
+    let s: Show = new()
+    s.open(0, "/a.mkv", .Some(bloodamp.film.Shape { w: 16, h: 16 }), 0)
+    for i in 0..5u64 { s.hear(still(i * 40)); s.tick(i * 40_000_000); s.fresh = false }
+    s.watched = watched
+    s.tick(1_100_000_000)
+    s.hear(still(1160))
+    s.skipped
+}
+
+test "pictures that nobody could have seen don't count as skipped" {
+    assert hurried(true) == 24
+    assert hurried(false) == 0
+}
+
+test "half the volume sounds like half" {
+    let full: f64 = bloodamp.pulse.FULL_VOLUME.to_f64()
+    assert bloodamp.player.loudness(0) == 0 && bloodamp.player.loudness(100) == bloodamp.pulse.FULL_VOLUME && bloodamp.player.loudness(1) > 0
+    // 10 dB less, by PulseAudio's cube.
+    let amp: f64 = std.f64.pow(bloodamp.player.loudness(50).to_f64() / full, 3.0)
+    assert amp > 0.314 && amp < 0.318
+    for i in 0..100u32 { assert bloodamp.player.loudness(i) < bloodamp.player.loudness(i + 1) }
+}

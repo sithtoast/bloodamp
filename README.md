@@ -38,6 +38,10 @@ tools/build
 
 The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
 
+The star at the end of the path, or `*`, makes the folder in view a favorite, and takes that back. Favorites are the first buttons at the top, as many as there's room for. With nothing playing, the browser opens in the folder that you were in the last time.
+
+The browser remembers what was in the last 40 folders until Bloodamp is closed, so going back to one takes no time, even on another computer. The round arrow beside the star, or F5, reads the folder in view again. One that was read more than five minutes ago is read again by itself, and stays in view until that's done.
+
 `p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list. In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
 
 `i` says which version this is, and which versions of its packages it's made with: Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar.
@@ -54,10 +58,14 @@ A video fills the window, which takes on its size. The controls show while the m
 | `v` | shows the list of songs beside the picture, and hides it again |
 | `s` | the next subtitles, or none |
 | `a` | the next audio track. This works in the terminal too. |
+| `t` | shows statistics about the film on the picture, and hides them again |
+| `c` | has the next video chip decode the film, if there are several |
 
 There are buttons for these at the top right. The one with two lines of text shows all the audio tracks and subtitles to pick from, and is only there if a film has a choice.
 
 At the bottom left, labels say whether the film is SD, HD (from 1280×720) or UHD (from 3840×2160), whether it's HDR, and what its sound is, such as TrueHD 7.1. A small window only shows those it has room for.
+
+`t`, a click on one of those labels, or Film Statistics in the View menu on a Mac, shows more while the film plays: what its pictures and sound are, whether the video chip or the processor decodes it, and why the chip doesn't, if so. It also says how long a picture takes to decode and how much time there is for it, how many are ready ahead, how many were skipped, and what draws them. The times are for the last few seconds, and skipped pictures are counted since the film was opened.
 
 An `.srt` file belongs to a film if it's in the same folder and has the same name, perhaps with a language after it: `Film.srt` or `Film.en.srt` for `Film.mkv`. Others can be dropped on the film. Subtitles start switched on if they're in a file with exactly the film's name, if the film says they translate its foreign parts, or if it says to show them and they're in another language than the sound. After that, what you choose goes for the next films too, until you quit.
 
@@ -75,9 +83,36 @@ HLS streams (`.m3u8`) play as sound, whether they're on the air or finished. If 
 
 ## Other options
 
-`--volume` and `--start` set where it begins, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
+`--volume` and `--start` set how loud and where it begins, `--chip` says [whose video chip](#the-video-chip) to use, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
 
 Songs with the same sample rate and number of channels follow each other without a gap. Others have a short pause between them.
+
+## What it remembers
+
+The volume, the video chip you chose, whether the statistics are shown, your favorite folders and the last one in the browser are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
+
+- Linux: `~/.config/bloodamp/settings.txt`, or in `$XDG_CONFIG_HOME`
+- macOS: `~/Library/Application Support/Bloodamp/settings.txt`
+- Windows: `%APPDATA%\Bloodamp\settings.txt`
+
+## The video chip
+
+Most computers have a chip that decodes films, and Bloodamp uses it through [Angiogram](https://github.com/sithtoast/angiogram) for these:
+
+| | H.264 | H.265 | VP9 | AV1 |
+| --- | --- | --- | --- | --- |
+| macOS | yes, unless it's interlaced | yes | no | yes, from the M3 on |
+| Linux with NVIDIA | yes | yes | yes | yes |
+| Linux with AMD or Intel | yes, unless it's interlaced | yes | yes | yes |
+| Windows | no | no | no | no |
+
+It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with the sign of a chip and its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
+
+With several chips on Linux, the first that can decode a film does it, and NVIDIA's comes first. `--chip amd`, `--chip intel` or `--chip nvidia` begins with another. `c` goes on to the next one while a film plays, from the same picture, and says what it's called. The picture may stop for a moment then. Bloodamp remembers what you chose with `c`. If that one can't decode a film, the first that can does.
+
+The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
+
+This is new. It was tried with real chips on a Mac, and on Linux with one from Intel and one from AMD: both for H.264 and H.265 and for changing from one to the other, and the one from AMD for VP9 and AV1 too. For all else on Linux it was tried with stand-ins for the drivers.
 
 ## Windows
 
@@ -135,10 +170,10 @@ An app you build yourself has a signature without a name. That's enough on the M
 - AVI and WMV files, whatever is in them, and pictures in DivX 3 or WMV3 (VC-1 of the simple and main profile)
 - A picture as bright as an HDR screen could show it
 - MP4 films that are locked (DRM) or that were never finished. Of those edited together from several stretches, only the first starts where it should.
-- Every 4K film without a hitch. H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
+- Every 4K film without a hitch. Without a video chip, H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
 - Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
 - Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
-- Decoding on the graphics card
+- Decoding with the video chip on Windows
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
@@ -147,6 +182,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - MP2 and MP3 files that change sample rate partway: only the parts at the first rate are played
 - Tracker music sounds close to other players, not the same: they all differ in small ways. Songs that rely on a tracker's odder habits can be off.
 - In the window: kerning, and scripts written from right to left. Letters that no font at hand has show as boxes.
+- A film takes up to 96 MB of memory for what's read ahead of it and what was just seen
 - Music files are read into memory whole, so a very large WAV takes as much memory as its size
 
 ## Layout
@@ -156,17 +192,15 @@ An app you build yourself has a signature without a name. That's enough on the M
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
 - `src/webm.blood`, `mp4.blood`: WebM and MP4 files, read in pieces. `reader.blood` picks one, and `film.blood` plays the sound in them.
-- `src/far.blood`: files on the web, which everything else reads as if they were on this machine. `scout.blood` opens them in the background, so the player never waits.
+- `src/far.blood`: files on the web, which everything else reads as if they were on this machine, and films on this machine, which are read ahead the same way. `scout.blood` opens both in the background, so the player never waits.
 - `src/air.blood`: the sound of radio stations and HLS, read as it's played. `pieces.blood` reads what an HLS stream says about its pieces, and unlocks them, and `pages.blood` takes Ogg apart as it comes.
 - `src/words.blood`: subtitles, from films and `.srt` files. `tracks.blood` decides which sound and subtitles a film starts with, `tongue.blood` knows the names of languages, and `window_tracks.blood` shows the menu and draws the subtitles. `window_badges.blood` draws the labels beside a film's controls.
 - `src/about.blood`: the version, and those of the packages. A test fails if `package.blood` or `package.lock` says otherwise. `window_about.blood` shows them, and `trinity.blood` draws the packages' sign.
-- H.264 pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoder here. Its `src/h264.blood` is where to start reading. H.265 and VP9 use some of its parts too.
-- MPEG-4 and VC-1 pictures come from Angiogram as well. `src/older.blood` puts them in the order they're shown, works out when that is, and hands them to `src/whole.blood`. That makes whole pictures of interlaced ones, for H.264 too: one for each of the two moments in them.
-- `src/h265.blood`: H.265 pictures. `h265_head.blood` reads what a stream says about itself, `h265_read.blood` how squares are divided and guessed, and `h265_rest.blood` what's corrected after that. `h265_make.blood` makes pictures from it, with `h265_move.blood` for how parts move, `h265_guess.blood` for squares that go by their surroundings and `h265_smooth.blood` for the seams. `h265_refs.blood` keeps the pictures that others refer to, `h265_tone.blood` brings them down to 8 bits, and `h265_tables.blood` has the numbers.
-- `src/browse.blood`: what's in folders, and what a drag brought. `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
-- `src/vp8.blood`, `vp8_guess.blood`, `vp8_smooth.blood`, `vp8_tables.blood`: VP8 pictures. What they share with H.264 is in Angiogram.
-- `src/vp9.blood`: VP9 pictures. `vp9_head.blood` reads what comes before each, `vp9_read.blood` the blocks, `vp9_make.blood` makes them, `vp9_turn.blood` turns numbers into dots, `vp9_smooth.blood` smooths the seams, and `vp9_show.blood` brings them down to 8 bits. `vp9_tables.blood` has the numbers.
-- `src/av1.blood`: AV1 pictures. `av1_head.blood` reads what comes before each, `av1_odds.blood` how likely everything is, `av1_read.blood` the blocks, with `av1_near.blood` for how those around them move and `av1_numbers.blood` for what's corrected. `av1_make.blood` makes them, with `av1_still.blood` for squares that go by their surroundings, `av1_move.blood` for those that move and `av1_turn.blood` for corrections. `av1_smooth.blood` smooths the seams, `av1_clean.blood` clears rings and restores what was lost, and `av1_show.blood` adds film grain and brings them down to 8 bits. `av1_tables.blood` has the numbers.
+- Pictures come from [Angiogram](https://github.com/sithtoast/angiogram), a package that began as the decoders here. Its `src/h264.blood`, `h265.blood`, `vp8.blood`, `vp9.blood`, `av1.blood`, `mpeg4.blood` and `vc1.blood` are where to start reading.
+- `src/older.blood` puts MPEG-4 and VC-1 pictures in the order they're shown, works out when that is, and hands them to `src/whole.blood`. That makes whole pictures of interlaced ones, for H.264 too: one for each of the two moments in them.
+- `src/settings.blood`: what's remembered from one time to the next
+- `src/browse.blood`: what's in folders, and what a drag brought. `finder.blood` looks into them in the background, and `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
+- `src/chip.blood` has the video chip decode a film, and says when it can't go on. `stats.blood` makes the lines of the statistics, and `window_stats.blood` draws them.
 - `src/reel.blood` decodes pictures in the background, `show.blood` picks the one to show by the sound that's heard, and `paint.blood` scales and colours it. `metal.blood` has the graphics chip do that, with the same numbers, and draws the rest of the window over it. Its shader is there twice: as text for Metal, and as numbers for Vulkan, which `spirv-as` makes from `metal.spvasm`. Without a chip that Metal or Vulkan can use, `paint.blood` does it there too.
 - `src/player.blood`, `screen.blood`, `main.blood`: the player, the terminal and the command line
 - `tools/pack` tests, builds and packs the downloads for Linux and Windows from WSL, and `tools/build-mac` the app and the download for macOS on a Mac. `tools/readme-*.txt` become their `README.txt`, and `CHANGELOG.md` says what's new.

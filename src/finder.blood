@@ -1,0 +1,61 @@
+/// Looks into folders in the background. That can take a while on another computer, or with a disk that has to start turning
+/// first, and the window and what's playing can't wait for it.
+namespace bloodamp.finder
+
+/// Look into the first of `dirs` that lets us in. With `usual`, find the usual places as well, and with `fall` try
+/// the videos among them, folder `home` and the root after `dirs`. `again` if it's for a folder that's in view already. Or with `typed`, find what that means in folder `dirs[0]`.
+pub struct Ask { pub turn: u64, pub dirs: Vec<str> = [], pub home: str = "", pub typed: str = "", pub usual: bool = false, pub fall: bool = false, pub name: str = "", pub again: bool = false }
+
+pub struct Found {
+    pub turn: u64,
+    /// The folder, or nothing if none could be opened, and what's in it. `name` is what to pick out there.
+    pub dir: Option<str> = .None,
+    pub items: Vec<bloodamp.browse.Item> = [],
+    pub name: str = "",
+    pub usual: Option<Vec<bloodamp.browse.Place>> = .None,
+    /// What was typed, and the file that it is.
+    pub typed: str = "",
+    pub file: Option<str> = .None,
+    pub again: bool = false,
+    /// Which folder it was that couldn't be opened.
+    pub shut: str = "",
+}
+
+/// Does what it's asked until there's no more to come.
+pub fn work(asks: std.sync.Channel<Ask>, found: std.sync.Channel<Found>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, std.sys.Fs } {
+    let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
+    defer w.release()
+    loop {
+        let a: Ask = try { asks.recv()? } catch { _ => return }
+        // Whoever asks again has no more use for what came before.
+        loop { match asks.try_recv() { .Ok(b) => { if a.usual { b.usual = true; b.home = a.home.clone() }; a = b }, .Err(_) => break } }
+        let _ = found.send(look(a))
+        w.ring()
+    }
+}
+
+pub fn look(a: Ask) -> Found needs { bloodamp.win.Api, std.sys.Fs } {
+    let f: Found = Found { turn: a.turn, name: a.name.clone(), typed: a.typed.clone(), again: a.again }
+    let dirs: Vec<str> = a.dirs.clone()
+    if !a.typed.is_empty() {
+        let .Some(to) = bloodamp.browse.typed(a.typed, if a.dirs.is_empty() { "" } else { a.dirs[0] }, a.home) else { return f }
+        if to != bloodamp.browse.ROOT && !bloodamp.browse.is_dir(to) { f.file = .Some(to); return f }
+        dirs = [to]
+    }
+    if a.usual {
+        let all: Vec<bloodamp.browse.Place> = bloodamp.browse.places(a.home)
+        if a.fall {
+            for p in all { if p.name == "Videos" { dirs.push(p.path.clone()) } }
+            dirs.push(a.home.clone())
+            dirs.push(bloodamp.browse.ROOT.clone())
+        }
+        f.usual = .Some(all)
+    }
+    for d in dirs {
+        if d.is_empty() { continue }
+        let there: bool = try { f.items = bloodamp.browse.list(d)?; true } catch { _ => false }
+        if there { f.dir = .Some(d.clone()); return f }
+        if f.shut.is_empty() { f.shut = d.clone() }
+    }
+    f
+}

@@ -21,11 +21,11 @@ priv fn tiny_halves() -> Vec<u8> {
 priv const SHOWN: [u64; 5] = [0, 1, 4, 2, 3];
 
 /// All pictures of those, and their times in milliseconds. Without `whole` as they are.
-priv fn take_halves(whole: bool) -> (Vec<bloodamp.vp8.Picture>, Vec<u64>) {
+priv fn take_halves(whole: bool) -> (Vec<angiogram.h264.Picture>, Vec<u64>) {
     let d: Vec<u8> = tiny_halves()
     let v: angiogram.h264.Decoder = angiogram.h264.decoder()
     let w: bloodamp.whole.Weaver = bloodamp.whole.weaver()
-    let (out, times): (Vec<bloodamp.vp8.Picture>, Vec<u64>) = ([], [])
+    let (out, times): (Vec<angiogram.h264.Picture>, Vec<u64>) = ([], [])
     let starts: [u64; 6] = [0, 167, 281, 403, 525, 618]
     for i in 0..6u64 {
         if i == 5 { v.end() }
@@ -43,11 +43,11 @@ priv fn take_halves(whole: bool) -> (Vec<bloodamp.vp8.Picture>, Vec<u64>) {
             v.decode(p, 4, SHOWN[i] * 40_000_000)
         }
         if whole {
-            let p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {}
-            while bloodamp.whole.next_h264(mut v, mut w, i == 5, mut p) is .Some(t) { times.push(t / 1_000_000); out.push(std.mem.replace(mut p, bloodamp.vp8.Picture {})) }
+            let p: angiogram.h264.Picture = angiogram.h264.Picture {}
+            while bloodamp.whole.next_h264(mut v, mut w, i == 5, mut p) is .Some(t) { times.push(t / 1_000_000); out.push(std.mem.replace(mut p, angiogram.h264.Picture {})) }
         } else {
             let q: angiogram.h264.Picture = angiogram.h264.Picture {}
-            while v.picture(mut q) is .Some(t) { times.push(t / 1_000_000); out.push(bloodamp.vp8.Picture { w: q.w, h: q.h, y: q.y.clone(), u: q.u.clone(), v: q.v.clone() }) }
+            while v.picture(mut q) is .Some(t) { times.push(t / 1_000_000); out.push(std.mem.replace(mut q, angiogram.h264.Picture {})) }
         }
     }
     (out, times)

@@ -1,0 +1,80 @@
+namespace bloodamp.stats
+
+test "pictures a second go by the usual names" {
+    assert a_second(41_708_333) == "23.976" && a_second(41_666_667) == "24" && a_second(40_000_000) == "25" && a_second(33_366_700) == "29.97"
+    assert a_second(20_000_000) == "50" && a_second(16_683_350) == "59.94" && a_second(66_666_667) == "15" && a_second(80_000_000) == "12.50" && a_second(0) == ""
+    // As in a file that only knows thousandths of a second.
+    assert a_second((5_005_000_000 - 1_000_000) / 120) == "23.976"
+}
+
+test "how many bits pictures have" {
+    let hevc: Vec<u8> = std.Vec.filled(23, 0u8)
+    hevc[17] = 0xfa
+    assert bits(bloodamp.webm.Track { codec: "V_MPEGH/ISO/HEVC", setup: hevc }, []) == 10
+    assert bits(bloodamp.webm.Track { codec: "V_AV1", setup: [0x81, 0, 0x0c, 0] }, []) == 8 && bits(bloodamp.webm.Track { codec: "V_AV1", setup: [0x81, 0, 0x4c, 0] }, []) == 10
+    assert bits(bloodamp.webm.Track { codec: "V_VP9" }, [0x82, 0x49, 0x83, 0x42, 0, 0]) == 8 && bits(bloodamp.webm.Track { codec: "V_VP9" }, [0x92, 0x49, 0x83, 0x42, 0, 0]) == 10
+    assert bits(bloodamp.webm.Track { codec: "V_VP9" }, [0x92, 0x49, 0x83, 0x42, 0x80, 0]) == 12 && bits(bloodamp.webm.Track { codec: "V_VP9" }, []) == 0
+    assert bits(bloodamp.webm.Track { codec: "V_MPEG4/ISO/AVC" }, []) == 8 && bits(bloodamp.webm.Track { codec: "V_MPEGH/ISO/HEVC" }, []) == 0
+}
+
+priv fn line(all: Vec<(str, str)>, about: str) -> str { for r in all { if r.0 == about { return r.1.clone() } }; "" }
+
+test "the panel says who decodes a film, and why the chip doesn't" {
+    let n: Numbers = Numbers {
+        facts: Facts { codec: "V_MPEGH/ISO/HEVC", bits: 10, curve: 16, chip: "Quadro P2000" }, file: "Matroska", kbps: 25_340, w: 3840, h: 1608, hdr: true, step: 41_708_333, took: 2_140_000,
+        ready: 4, skipped: 1, sound: "TrueHD 7.1", rate: 48000, drawn: true, at: [1920, 804],
+    }
+    let all: Vec<(str, str)> = rows(n)
+    assert line(all, "File") == "Matroska, 25.3 Mbit/s" && line(all, "Pictures") == "H.265, 3840 × 1608, 23.976 a second" && line(all, "Depth") == "10 bits, HDR (PQ)"
+    assert line(all, "Decoder") == "video chip, Quadro P2000" && line(all, "No chip") == ""
+    assert line(all, "Time") == "2.1 ms a picture, with 41.7 ms to do it" && line(all, "Ready") == "4 of 5 pictures ahead" && line(all, "Skipped") == "1 picture"
+    assert line(all, "Sound") == "TrueHD 7.1, 48 kHz" && line(all, "Drawn by").ends_with(", at 1920 × 804")
+    n.facts = Facts { codec: "V_VP8", bits: 8, why: "not used for VP8" }
+    n.hdr = false
+    n.rate = 44100
+    n.kbps = 0
+    all = rows(n)
+    assert line(all, "Decoder") == "the processor" && line(all, "No chip") == "not used for VP8" && line(all, "Depth") == "8 bits, no HDR"
+    assert line(all, "Sound") == "TrueHD 7.1, 44.1 kHz" && line(all, "File") == "Matroska"
+    // Before anything is known.
+    assert rows(Numbers {}).len() == 10 && line(rows(Numbers {}), "Time") == "…"
+}
+
+priv fn still(turn: u64, ms: u64) -> bloodamp.reel.News { .Picture { s: bloodamp.reel.Still { turn, at: ms * 1_000_000, took: if ms == 0 { 900_000_000 } else { 3_000_000 } } } }
+
+test "pictures that nobody saw are counted" {
+    let s: bloodamp.show.Show = bloodamp.show.new()
+    s.open(0, "/a", .Some(bloodamp.film.Shape { w: 2, h: 2 }), 0)
+    s.hear(.Facts { turn: 1, f: Facts { codec: "V_VP8" } })
+    assert s.step() == 0 && s.pace() == 0
+    for i in 0..5u64 { s.hear(still(1, i * 40)) }
+    // The first took much longer, but doesn't count.
+    assert s.step() == 40_000_000 && s.pace() == 3_000_000 && s.ahead() == 5 && s.facts.codec == "V_VP8"
+    s.tick(0)
+    s.fresh = false
+    s.tick(40_000_000)
+    s.fresh = false
+    assert s.skipped == 0
+    // Two are due at once.
+    s.tick(125_000_000)
+    assert s.skipped == 1
+    // Behind a closed window that's nobody's loss.
+    s.watched = false
+    s.tick(170_000_000)
+    assert s.skipped == 1 && s.ahead() == 0
+    s.watched = true
+    s.fresh = false
+    // Far behind, it goes ahead: from 160 to 1160, where 24 are left out.
+    s.tick(1_100_000_000)
+    s.hear(still(1, 1160))
+    assert s.skipped == 25
+    // A jump leaves nothing out, and starts the times again. What's known of the film stays.
+    s.jump(5_000_000_000)
+    s.hear(.Facts { turn: 1, f: Facts { codec: "V_VP8", why: "it's late" } })
+    s.hear(still(2, 5000))
+    assert s.skipped == 25 && s.step() == 0 && s.facts.why == "it's late"
+    // Another film has its own.
+    s.open(1, "/b", .Some(bloodamp.film.Shape { w: 2, h: 2 }), 0)
+    s.hear(.Facts { turn: 2, f: Facts { codec: "V_AV1" } })
+    assert s.skipped == 0 && s.facts.codec == ""
+}

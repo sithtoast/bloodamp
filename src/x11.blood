@@ -40,6 +40,7 @@ pub const DOWN: u32 = 0xff54
 pub const ESCAPE: u32 = 0xff1b
 pub const PAGE_UP: u32 = 0xff55
 pub const PAGE_DOWN: u32 = 0xff56
+pub const F5: u32 = 0xffc2
 pub const END: u32 = 0xff57
 pub const ENTER: u32 = 0xff0d
 pub const PAD_ENTER: u32 = 0xff8d

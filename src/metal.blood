@@ -356,7 +356,7 @@ pub fn Screen.put(mut s: Screen, px: [u32], stride: u64, x: u64, y: u64, w: u64,
 
 /// Shows picture `p` at `to`, wherever the canvas lets it through. `number` tells it from others. False if it can't, and then
 /// it's for `bloodamp.paint` to do.
-pub fn Screen.film(mut s: Screen, p: bloodamp.vp8.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip } {
+pub fn Screen.film(mut s: Screen, p: angiogram.h264.Picture, number: [u64; 2], f: bloodamp.film.Shape, to: bloodamp.paint.Box) -> bool needs { ferritin.any.Chip } {
     let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)
     if p.w == 0 || p.h == 0 || p.w > s.most || p.h > s.most || to.w == 0 || to.h == 0 || to.w > s.most || to.h > s.most { return false }
     if p.y.len() < p.w * p.h || p.u.len() < half.0 * half.1 || p.v.len() < half.0 * half.1 { return false }

@@ -1,0 +1,96 @@
+/// What there is to say about a film while it plays, for whoever wants to know exactly.
+namespace bloodamp.stats
+
+/// What whoever decodes the pictures knows about them.
+pub struct Facts {
+    /// The kind, as in files, how many bits its numbers have, and its curve as H.273 has it: 16 and 18 are for HDR.
+    pub codec: str = "",
+    pub bits: u64 = 0,
+    pub curve: u64 = 2,
+    /// The video chip that does the work, or why none does.
+    pub chip: str = "",
+    pub why: str = "",
+}
+
+/// All that the panel is made from.
+pub struct Numbers {
+    pub facts: Facts = Facts {},
+    /// What the file is, and how much of it there is for each second.
+    pub file: str = "",
+    pub kbps: u32 = 0,
+    pub w: u64 = 0,
+    pub h: u64 = 0,
+    pub hdr: bool = false,
+    /// How long a picture is on, and how long it takes to decode, in billionths of a second. 0 is for not knowing yet.
+    pub step: u64 = 0,
+    pub took: u64 = 0,
+    pub ready: u64 = 0,
+    pub skipped: u64 = 0,
+    /// What the sound is, and how many numbers a second it has.
+    pub sound: str = "",
+    pub rate: u32 = 0,
+    /// Whether the graphics chip draws the picture, and at which size.
+    pub drawn: bool = false,
+    pub at: [u64; 2] = [0; 2],
+}
+
+/// The lines of the panel: what each is about, and what there is to say.
+pub fn rows(n: Numbers) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let file: str = if n.kbps == 0 { n.file.clone() } else { "${n.file}, ${tenths(n.kbps.to_u64() / 100)} Mbit/s" }
+    out.push(("File", file))
+    let codec: str = if n.facts.codec.is_empty() { "" } else { "${bloodamp.film.named(n.facts.codec)}, " }
+    let speed: str = if n.step == 0 { "" } else { ", ${a_second(n.step)} a second" }
+    out.push(("Pictures", "$codec${n.w} × ${n.h}$speed"))
+    let hdr: str = match n.facts.curve { 16 => "HDR (PQ)", 18 => "HDR (HLG)", _ => if n.hdr { "HDR" } else { "no HDR" } }
+    out.push(("Depth", if n.facts.bits == 0 { hdr } else { "${n.facts.bits} bits, $hdr" }))
+    out.push(("Decoder", if n.facts.codec.is_empty() { "…" } else if n.facts.chip.is_empty() { "the processor" } else { "video chip, ${n.facts.chip}" }))
+    if n.facts.chip.is_empty() && !n.facts.why.is_empty() { out.push(("No chip", n.facts.why.clone())) }
+    let room: str = if n.step == 0 { "" } else { ", with ${tenths(n.step / 100_000)} ms to do it" }
+    out.push(("Time", if n.took == 0 { "…" } else { "${tenths(n.took / 100_000)} ms a picture$room" }))
+    out.push(("Ready", "${n.ready} of ${bloodamp.reel.PICTURES - 1} pictures ahead"))
+    out.push(("Skipped", if n.skipped == 1 { "1 picture" } else { "${n.skipped} pictures" }))
+    out.push(("Sound", if n.sound.is_empty() { "none" } else { "${n.sound}, ${thousands(n.rate)} kHz" }))
+    let by: str = if !n.drawn { "the processor" } else if std.os.target() is .MacOs { "graphics chip, with Metal" } else { "graphics chip, with Vulkan" }
+    out.push(("Drawn by", "$by, at ${n.at[0]} × ${n.at[1]}"))
+    let system: str = if std.os.target() is .MacOs { "macOS" } else if std.os.target() is .Windows { "Windows" } else { "Linux" }
+    out.push(("Bloodamp", "${bloodamp.about.VERSION} with Angiogram ${bloodamp.about.parts()[0].version}, $system"))
+    out
+}
+
+/// 253 as "25.3".
+priv fn tenths(n: u64) -> str { "${n / 10}.${n % 10}" }
+
+/// 44100 as "44.1".
+priv fn thousands(rate: u32) -> str { if rate % 1000 == 0 { "${rate / 1000}" } else { tenths((rate.to_u64() + 50) / 100) } }
+
+/// How many pictures a second there are if each is on for `step`. Files round their times, so it's one of the usual numbers if
+/// it's as good as that.
+pub fn a_second(step: u64) -> str {
+    if step == 0 { return "" }
+    let much: u64 = (1_000_000_000_000 + step / 2) / step
+    for (usual, name) in [(23_976u64, "23.976"), (24_000, "24"), (25_000, "25"), (29_970, "29.97"), (30_000, "30"), (50_000, "50"), (59_940, "59.94"), (60_000, "60")] {
+        if much * 2000 >= usual * 1999 && much * 2000 <= usual * 2001 { return name.clone() }
+    }
+    if much % 1000 < 5 { return "${much / 1000}" }
+    let part: u64 = much % 1000 / 10
+    "${much / 1000}.${if part < 10 { "0" } else { "" }}$part"
+}
+
+/// How many bits the numbers of a track's pictures have, or 0 if that can't be told. `first` is a packet that needs none before it.
+pub fn bits(t: bloodamp.webm.Track, first: [u8]) -> u64 {
+    match t.codec {
+        "V_MPEGH/ISO/HEVC" => if t.setup.len() > 17 { (t.setup[17] & 7).to_u64() + 8 } else { 0 },
+        "V_AV1" => if t.setup.len() < 4 { 0 } else if t.setup[2] & 0x40 == 0 { 8 } else if t.setup[2] & 0x20 == 0 { 10 } else { 12 },
+        "V_VP9" => {
+            if first.len() < 6 || first[0] >> 6 != 2 { return 0 }
+            // The first two kinds always have 8. The others say it behind three fixed bytes.
+            match first[0] >> 4 & 3 {
+                1 => if first[4] & 0x80 == 0 { 10 } else { 12 },
+                3 => if first[4] & 0x40 == 0 { 10 } else { 12 },
+                _ => 8,
+            }
+        },
+        _ => 8,
+    }
+}

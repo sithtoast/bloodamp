@@ -1,0 +1,67 @@
+namespace bloodamp.window
+
+test "labels are found where they are, and the panel stays within the window" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let f: bloodamp.film.Shape = bloodamp.film.Shape { w: 3840, h: 1608, wide: 3840.0, high: 1608.0, hdr: true }
+        let v: View = View { sound: "TrueHD 7.1", maker: .Apple, playing: true, volume: 80, at_ms: 61_000, long_ms: 5_400_000 }
+        let said: Vec<Badge> = badges(f, v)
+        assert said.len() == 4 && said[0].text == "UHD" && said[1].text == "HDR" && said[2].text == "TrueHD 7.1" && said[3].text == "Apple"
+        assert badges(bloodamp.film.Shape { w: 640, h: 480 }, View {}).len() == 1
+
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.film = .Some(f)
+        w.playing = true
+        let trouble: str = ""
+        for filled in [true, false] {
+            w.filled = filled
+            for wide in [1280u64, 720, 430] {
+                w.c.resize(wide, 720)
+                w.over = .Nothing
+                let l: Layout = w.layout()
+                w.c.fill(0, 0, wide.to_i64(), 720, GROUND)
+                w.draw_controls(v, l)
+                if wide == 1280 && w.badges.len() != 4 { trouble = "some labels are missing" }
+                for i in 0..w.badges.len() {
+                    let x: i64 = (w.badges[i].x + w.badges[i].wide * 0.5).to_i64()
+                    let y: i64 = l.controls.to_i64()
+                    if w.spot(x, y) != (Spot.Badge { n: i }) { trouble = "label $i isn't found" }
+                    if w.spot(x, y - (15.0 * l.u).to_i64()) == (Spot.Badge { n: i }) { trouble = "label $i is found above it" }
+                    w.over = .Badge { n: i }
+                    // The controls stay with the mouse on one.
+                    if !w.shows_controls(1_000_000_000_000_000) { trouble = "the controls go away" }
+                }
+                // With the processor in the chip's place, the last label is gone.
+                if wide == 1280 {
+                    w.over = .Badge { n: 3 }
+                    w.draw_controls(View { maker: .Nobody, ..v.clone() }, l)
+                    if w.over != .Nothing { trouble = "the mouse is on a label that's gone" }
+                }
+            }
+        }
+        // The panel is only there with a film, and only if it's wanted. In a small window it's still within it.
+        let lines: View = View { stats: [("Decoder", "video chip, Apple"), ("Sound", "something that's far too long for any small window to say all of it in one line")], ..v.clone() }
+        for wide in [1280u64, 390, 60] {
+            w.c.resize(wide, 320)
+            w.filled = true
+            if w.shows_stats() { trouble = "the panel is there by itself" }
+            w.draw_stats(lines, w.layout())
+            for p in w.c.px { if p != 0 { trouble = "the panel is drawn by itself" } }
+            w.swap_stats()
+            w.c.fill(0, 0, wide.to_i64(), 320, 0xffffff)
+            w.draw_stats(lines, w.layout())
+            let some: bool = false
+            for i in 0..w.c.px.len() { if w.c.px[i] != 0xffffff { some = true; if i % wide < 8 || i % wide >= wide - 8 { trouble = "the panel sticks out" } } }
+            if some != (wide > 60) { trouble = "the panel is missing, or too large" }
+            w.swap_stats()
+        }
+        // Without a film there are none.
+        w.film = .None
+        w.draw_controls(v, w.layout())
+        if !w.badges.is_empty() { trouble = "there are labels without a film" }
+        w.swap_stats()
+        if w.shows_stats() { trouble = "there's a panel without a film" }
+        w.close()
+        assert trouble == ""
+    }
+}

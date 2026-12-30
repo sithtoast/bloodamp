@@ -3,7 +3,7 @@
 namespace bloodamp.whole
 
 pub struct Shot {
-    pub p: bloodamp.vp8.Picture = bloodamp.vp8.Picture {},
+    pub p: angiogram.h264.Picture = angiogram.h264.Picture {},
     pub at: u64 = 0,
     /// Whether it holds two moments, and whether the topmost row belongs to the first.
     pub woven: bool = false,
@@ -47,7 +47,7 @@ priv fn Weaver.part(mut w: Weaver, n: Shot, after: Shot) {
     let half: u64 = if gap > 20_000 && gap <= 100_100_000 { gap / 2 } else { 16_683_333 }
     let same: bool = after.p.w == n.p.w && after.p.h == n.p.h
     for first in [true, false] {
-        let out: bloodamp.vp8.Picture = bloodamp.vp8.Picture { w: n.p.w, h: n.p.h, y: std.Vec.filled(n.p.y.len(), 0u8), u: std.Vec.filled(n.p.u.len(), 0u8), v: std.Vec.filled(n.p.v.len(), 0u8) }
+        let out: angiogram.h264.Picture = angiogram.h264.Picture { w: n.p.w, h: n.p.h, y: std.Vec.filled(n.p.y.len(), 0u8), u: std.Vec.filled(n.p.u.len(), 0u8), v: std.Vec.filled(n.p.v.len(), 0u8) }
         let odd: bool = n.top_first != first
         let half_w: u64 = (n.p.w + 1) / 2
         let had: bool = if w.before is .Some(b) { b.p.w == n.p.w && b.p.h == n.p.h } else { false }
@@ -59,14 +59,14 @@ priv fn Weaver.part(mut w: Weaver, n: Shot, after: Shot) {
     }
 }
 
-priv fn whole(before: bloodamp.vp8.Picture, now: bloodamp.vp8.Picture, after: bloodamp.vp8.Picture, half: u64, odd: bool, first: bool, mut out: bloodamp.vp8.Picture) {
+priv fn whole(before: angiogram.h264.Picture, now: angiogram.h264.Picture, after: angiogram.h264.Picture, half: u64, odd: bool, first: bool, mut out: angiogram.h264.Picture) {
     angiogram.deinterlace.part(before.y, now.y, after.y, now.w, odd, first, mut out.y)
     angiogram.deinterlace.part(before.u, now.u, after.u, half, odd, first, mut out.u)
     angiogram.deinterlace.part(before.v, now.v, after.v, half, odd, first, mut out.v)
 }
 
 /// The next picture that's done, if there's one, and when it's shown.
-pub fn Weaver.picture(mut w: Weaver, mut p: bloodamp.vp8.Picture) -> Option<u64> {
+pub fn Weaver.picture(mut w: Weaver, mut p: angiogram.h264.Picture) -> Option<u64> {
     if w.ready.is_empty() { return .None }
     let s: Shot = w.ready.remove(0) ?? return .None
     let at: u64 = s.at
@@ -74,23 +74,17 @@ pub fn Weaver.picture(mut w: Weaver, mut p: bloodamp.vp8.Picture) -> Option<u64>
     .Some(at)
 }
 
-/// Angiogram has a type of its own for H.264, so the planes go there and back. With `over`, there's nothing more to come.
-pub fn next_h264(mut d: angiogram.h264.Decoder, mut w: Weaver, over: bool, mut p: bloodamp.vp8.Picture) -> Option<u64> {
+/// The next H.264 picture, whole. With `over`, there's nothing more to come.
+pub fn next_h264(mut d: angiogram.h264.Decoder, mut w: Weaver, over: bool, mut p: angiogram.h264.Picture) -> Option<u64> {
     loop {
         if w.picture(mut p) is .Some(t) { return .Some(t) }
-        let q: angiogram.h264.Picture = angiogram.h264.Picture { y: std.mem.take(mut p.y), u: std.mem.take(mut p.u), v: std.mem.take(mut p.v) }
-        let time: Option<u64> = d.picture(mut q)
-        p.w = q.w
-        p.h = q.h
-        p.y = std.mem.take(mut q.y)
-        p.u = std.mem.take(mut q.u)
-        p.v = std.mem.take(mut q.v)
-        let .Some(at) = time else {
+        let .Some(at) = d.picture(mut p) else {
             if !over || w.is_empty() { return .None }
             w.end()
             continue
         }
-        if !q.interlaced && w.is_empty() { return .Some(at) }
-        w.show(Shot { p: std.mem.replace(mut p, bloodamp.vp8.Picture {}), at, woven: q.interlaced, top_first: q.top_first })
+        if !p.interlaced && w.is_empty() { return .Some(at) }
+        let (woven, top_first) = (p.interlaced, p.top_first)
+        w.show(Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven, top_first })
     }
 }

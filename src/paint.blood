@@ -138,7 +138,7 @@ pub fn plan(pw: u64, ph: u64, s: bloodamp.film.Shape, to: Box) -> Plan {
 }
 
 /// Paints the part of `p` that `s` says to show into `to`, which has to lie on the canvas.
-pub fn Painter.paint(mut a: Painter, mut c: bloodamp.canvas.Canvas, p: bloodamp.vp8.Picture, s: bloodamp.film.Shape, to: Box) needs { std.tasks.Tasks } {
+pub fn Painter.paint(mut a: Painter, mut c: bloodamp.canvas.Canvas, p: angiogram.h264.Picture, s: bloodamp.film.Shape, to: Box) needs { std.tasks.Tasks } {
     if p.w == 0 || p.h == 0 || to.w == 0 || to.h == 0 || to.x + to.w > c.w || to.y + to.h > c.h { return }
     let l: Plan = plan(p.w, p.h, s, to)
     let half: (u64, u64) = ((p.w + 1) / 2, (p.h + 1) / 2)

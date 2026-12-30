@@ -3,11 +3,13 @@ Lock {
     LockedDep {
       name: "angiogram"
       url: "https://github.com/sithtoast/angiogram"
-      version: "0.3.1"
-      commit: "2b6d76c9c5db5ca694e82485704d82c6c960e4d6"
-      hash: "blake3:f9cb47088d73131a58915f554d4f007232aecc800fbb6b06b7d6a306f8a52988"
+      version: "0.8.0"
+      ref: "refs/tags/v0.8.0"
+      commit: "81797f7e1d8f60c18ac8c949a0d9174924ce51ae"
+      hash: "blake3:d9e983adf98a7abe8738a365d70f93efa8429bd3f3402fc368b4217dd8ccb8e0"
+      caps: [.Scheduler]
       allow_ffi: true
-      allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture"]
+      allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture", "angiogram_nvidia_coded", "angiogram_nvidia_header", "angiogram_nvidia_shown"]
     }
     LockedDep {
       name: "ferritin"
@@ -44,18 +46,18 @@ Lock {
     LockedDep {
       name: "korotkoff"
       url: "https://github.com/sithtoast/korotkoff.git"
-      version: "0.3.0"
-      ref: "refs/tags/v0.3.0"
-      commit: "dcdbb98bc5d2db68403c4e4932329da2534c697b"
-      hash: "blake3:f362760e4205d6880d50bea373b433bfcfacf546c15ecbdd55b8b910cfc41eeb"
+      version: "0.4.0"
+      ref: "refs/tags/v0.4.0"
+      commit: "74a31bdc8fef8cc3ad9e19e5a5a8922b964d40f8"
+      hash: "blake3:5bd207e3d5697149e2456dc7484fae57846b9e7caf40f6cfa603f7732b0c7522"
     }
     LockedDep {
       name: "korotkoff_lgpl"
       url: "https://github.com/sithtoast/korotkoff-lgpl.git"
-      version: "0.1.1"
-      ref: "refs/tags/v0.1.1"
-      commit: "fce2b7e520bda50ecc5d66db700538007be37441"
-      hash: "blake3:a986839473242cc5beafadd9c0e5872b5fa27548f8da97098fac3037eca4b635"
+      version: "0.1.2"
+      ref: "refs/tags/v0.1.2"
+      commit: "08d9a42dce5e5d726c209859fe17ee3bf71df6fb"
+      hash: "blake3:c7639c1560d71d2b58e45c53982947bfefefe400c0e152822e7debe834db137f"
       deps: ["korotkoff"]
     }
     LockedDep {

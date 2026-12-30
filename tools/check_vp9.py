@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 # Decodes packets that each start with how long they are, and writes each picture after its size.
 PROGRAM = """namespace bloodamp
 
-priv fn take(mut v: bloodamp.vp9.Decoder, mut out: Vec<u8>, quiet: bool) needs { std.sys.Host, std.tasks.Tasks } {
+priv fn take(mut v: angiogram.vp9.Decoder, mut out: Vec<u8>, quiet: bool) needs { std.sys.Host, std.tasks.Tasks } {
     loop {
         out.clear()
         let .Some((w, h, deep)) = v.exactly(mut out) else { break }
@@ -24,7 +24,7 @@ pub fn main() -> u8 {
         let a: Vec<str> = std.os.args()
         if a.len() < 1 { std.sys.Stdio.eprintln("pictures PACKETS [quiet]"); return 2 }
         let d: Vec<u8> = std.sys.Fs.read(a[0]) ?? []
-        let v: bloodamp.vp9.Decoder = bloodamp.vp9.decoder(2)
+        let v: angiogram.vp9.Decoder = angiogram.vp9.decoder(2)
         let out: Vec<u8> = []
         let at: u64 = 0
         while at + 4 <= d.len() {
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("CHECK_TMP")) as tmp:
     tool = os.path.join(tmp, "pictures")
     if os.environ.get("USE_TOOL"): shutil.copy(os.environ["USE_TOOL"], tool)
     else:
-        wrong = alone.build(tmp, tool, PROGRAM, ["vp8*", "vp9*", "h265*"], ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
+        wrong = alone.build(tmp, tool, PROGRAM, ".Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler")
         if wrong: sys.exit(wrong)
         if os.environ.get("KEEP_TOOL"): shutil.copy(tool, os.environ["KEEP_TOOL"])
 
