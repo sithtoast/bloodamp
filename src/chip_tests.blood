@@ -7,6 +7,8 @@ test "a chip's maker is told by its name" {
     assert named("Radeon RX 570 Series", 129) == .Amd
     assert named("Intel graphics", 128) == .Intel
     assert named("Something else", 128) == .Nobody
+    // Only Windows has a number for these.
+    assert named("NVIDIA GeForce RTX 5070", 1) == (if std.os.target() is .Windows { .Nvidia } else { .Nobody })
     assert label(.Nobody).0.is_empty()
     for m in [Maker.Apple, .Nvidia, .Amd, .Intel] { assert !label(m).0.is_empty() && label(m).1 != label(m).2 }
 }
