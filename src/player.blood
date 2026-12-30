@@ -85,6 +85,8 @@ priv struct Player {
     failed: u64 = 0,
     /// There's a window, which stays when the list is over: nothing plays until it's asked to.
     windowed: bool = false,
+    /// Whose video chip films should begin with.
+    maker: bloodamp.chip.Maker = .Nobody,
     idle: bool = false,
     spectrum: bloodamp.spectrum.Spectrum = bloodamp.spectrum.empty(),
     /// Songs whose line in the window's list is out of date.
@@ -141,12 +143,12 @@ priv struct Player {
     unfolded: std.Map<str, bool> = std.Map.new<str, bool>(),
 }
 
-/// Plays `files`, in a window or the terminal. Answers how many couldn't be.
-pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u64
+/// Plays `files`, in a window or the terminal. Answers how many couldn't be. A video chip from `maker` decodes films, if it can.
+pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool, maker: bloodamp.chip.Maker) -> u64
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
-    if !windowed || !(std.os.target() is .Windows) { return play_on(files, volume, start, windowed, 0)? }
+    if !windowed || !(std.os.target() is .Windows) { return play_on(files, volume, start, windowed, 0, maker)? }
     // On Windows, the window has to be made and looked after by a thread of its own.
     let me: u32 = bloodamp.glass.here()
     let failed: u64 = 0
@@ -155,7 +157,7 @@ pub fn play(move files: Vec<str>, volume: u32, start: u64, windowed: bool) -> u6
     scope {
         let t: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.glass.run(me, bloodamp.window.WIDTH, bloodamp.window.HEIGHT, bloodamp.window.LEAST_WIDTH, bloodamp.window.LEAST_HEIGHT) }
         let made: u64 = bloodamp.glass.wait()
-        try { failed = play_on(files, volume, start, true, made)? } catch {
+        try { failed = play_on(files, volume, start, true, made, maker)? } catch {
             bloodamp.pulse.Error { why } => sound = why,
             bloodamp.x11.Error { why } => window = why,
         }
@@ -172,14 +174,14 @@ priv struct Outcome { failed: u64 = 0, sound: str = "", window: str = "" }
 
 /// Plays `files` in a window on macOS. It has to be made and looked after by the program's first thread, so the
 /// rest gets another. That one can't have the system's own terminal or environment.
-pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
+pub fn play_beside(files: Vec<str>, volume: u32, start: u64, maker: bloodamp.chip.Maker) -> u64
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
     let made: u64 = bloodamp.cocoa.make(bloodamp.window.WIDTH, bloodamp.window.HEIGHT, bloodamp.window.LEAST_WIDTH, bloodamp.window.LEAST_HEIGHT)
     let how: Outcome = Outcome {}
     scope {
-        let t: std.tasks.Task<Outcome, std.tasks.NoError> = fork { play_in(files, volume, start, made) }
+        let t: std.tasks.Task<Outcome, std.tasks.NoError> = fork { play_in(files, volume, start, made, maker) }
         bloodamp.cocoa.run(made)
         how = t.join_ok()
     }
@@ -189,10 +191,10 @@ pub fn play_beside(files: Vec<str>, volume: u32, start: u64) -> u64
 }
 
 /// Plays in window `made`, and then takes it away.
-priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
+priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64, maker: bloodamp.chip.Maker) -> Outcome
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks, bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip }
 {
-    let how: Outcome = try { Outcome { failed: play_on(files, volume, start, true, made)? } } catch {
+    let how: Outcome = try { Outcome { failed: play_on(files, volume, start, true, made, maker)? } } catch {
         bloodamp.pulse.Error { why } => Outcome { sound: why },
         bloodamp.x11.Error { why } => Outcome { window: why },
     }
@@ -201,7 +203,7 @@ priv fn play_in(files: Vec<str>, volume: u32, start: u64, made: u64) -> Outcome
 }
 
 /// The same, in window `made` if there's one already.
-priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: u64) -> u64
+priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: u64, maker: bloodamp.chip.Maker) -> u64
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, angiogram.Chip, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, bloodamp.x11.Error }
 {
@@ -213,7 +215,7 @@ priv fn play_on(files: Vec<str>, volume: u32, start: u64, windowed: bool, made: 
     for i in 0..files.len() { if !places.contains_str(files[i]) { places.insert(files[i].clone(), i) } }
     let far: bool = false
     for f in files { if bloodamp.far.is_far(f) { far = true } }
-    let p: Player = Player { files: files.clone(), far, infos, volume, windowed, shapes, show: bloodamp.show.new(), places }
+    let p: Player = Player { files: files.clone(), far, infos, volume, windowed, maker, shapes, show: bloodamp.show.new(), places }
     let win: bloodamp.window.Window = if windowed {
         try { bloodamp.window.open(made)? } catch { bloodamp.x11.Error { why } => { out.close(); fail bloodamp.x11.Error { why } } }
     } else { bloodamp.window.none() }
@@ -249,9 +251,10 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
     let bell: std.sys.Waker = wait.waker()?
     let event: u64 = wait.event()
     let why: str = ""
+    let maker: bloodamp.chip.Maker = p.maker
     scope {
         // In a terminal a film is only heard.
-        let t: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.reel.work(asks, news, bell, event) }) } else { .None }
+        let t: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.reel.work(asks, news, bell, event, maker) }) } else { .None }
         let u: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.scout.work(jobs, done, bell, event) }
         why = try { p.attend(watch, mut wait, mut out, mut screen, mut win, start, asks, news, jobs, done)?; "" } catch {
             bloodamp.pulse.Error { why } => why,
@@ -300,6 +303,7 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
         if p.windowed {
             loop { match news.try_recv() { .Ok(n) => p.show.hear(n), .Err(_) => break } }
             p.follow_film(mut out, mut win)
+            if !p.show.word.is_empty() { p.remark = p.show.word; p.show.word = "" }
             while !p.show.asks.is_empty() { let _ = asks.send(p.show.asks.remove(0) ?? bloodamp.reel.Ask.Close) }
             p.show_window(out, mut win)
             win.tell_menus(!p.paused && !p.idle)
@@ -981,6 +985,8 @@ priv fn Player.press(mut p: Player, k: bloodamp.screen.Key, mut out: bloodamp.so
             }
             if p.remark.is_empty() && p.show.shape.is_some() { p.remark = if k == .Voice { "This film has no other sound" } else { "This film has no subtitles" } }
         },
+        // In a terminal there are no pictures.
+        .Chip => if p.windowed && p.show.shape.is_some() { p.show.asks.push(.Swap) },
         .Choose { sound, n } => {
             p.reopen(mut out, mut screen)?
             // Who picks something from a list has seen what it's called.

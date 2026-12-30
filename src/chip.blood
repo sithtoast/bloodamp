@@ -53,8 +53,8 @@ pub linear struct Decoder {
     pub curve: u64,
 }
 
-/// Gets the chip ready for a track. It fails if there's none that can do it.
-pub fn open(t: bloodamp.webm.Track) -> Decoder needs { angiogram.Chip } fails { angiogram.Error } {
+/// Gets a chip ready for a track. It fails if that can't do it. `card` is its number, or 0 for the first that can.
+pub fn open(t: bloodamp.webm.Track, card: u64 = 0) -> Decoder needs { angiogram.Chip } fails { angiogram.Error } {
     let codec: angiogram.Codec = match t.codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, "V_AV1" => .Av1, _ => fail angiogram.Error { what: "that's not for the chip" } }
     if std.os.target() is .Windows || codec == .Vp9 && std.os.target() is .MacOs { fail angiogram.Error { what: "there's no chip for that here" } }
     let (size, bits, wide): (u64, u64, bool) = (0, 8, false)
@@ -79,8 +79,8 @@ pub fn open(t: bloodamp.webm.Track) -> Decoder needs { angiogram.Chip } fails { 
     let plain = Vec.new_linear<angiogram.Decoder>()
     let either = Vec.new_linear<angiogram.EitherDecoder>()
     let wrong: Option<str> = try {
-        if codec == .Vp9 || codec == .Av1 { either.push_linear(angiogram.open_either(codec, std.num.min(t.curve, 255).to_u32(), if codec == .Vp9 { 2u32 } else { std.num.min(t.matrix, 255).to_u32() })?) }
-        else { plain.push_linear(angiogram.open_decoder(codec, true, bits > 8)?) }
+        if codec == .Vp9 || codec == .Av1 { either.push_linear(angiogram.open_either(codec, std.num.min(t.curve, 255).to_u32(), if codec == .Vp9 { 2u32 } else { std.num.min(t.matrix, 255).to_u32() }, true, false, card)?) }
+        else { plain.push_linear(angiogram.open_decoder(codec, true, bits > 8, card)?) }
         .None
     } catch { angiogram.Error { what, .. } => .Some(what) }
     let d: Decoder = Decoder {
@@ -286,20 +286,51 @@ priv fn heads(s: [u8], codec: angiogram.Codec) -> Vec<u8> {
     out
 }
 
-/// Whose chip it is that decodes this kind. Asking takes a moment, so `known` keeps what there is. It's to be asked before a
-/// decoder is open.
-pub fn maker(codec: str, mut known: Option<Vec<angiogram.ChipInfo>>) -> Maker needs { angiogram.Chip } {
-    if !can(codec) { return .Nobody }
-    if std.os.target() is .MacOs { return .Apple }
-    let kind: angiogram.Codec = kind_of(codec)
+/// A chip that can do a film. `card` is its number for Angiogram.
+pub struct Pick { pub maker: Maker = .Nobody, pub card: u64 = 0, pub name: str = "" }
+
+/// All chips that decode this kind. Asking takes a moment, so `known` keeps what there is. It's to be asked before a decoder is
+/// open.
+pub fn fit(codec: str, mut known: Option<Vec<angiogram.ChipInfo>>) -> Vec<Pick> needs { angiogram.Chip } {
+    if !can(codec) { return [] }
+    if std.os.target() is .MacOs { return [Pick { maker: .Apple, name: "Apple" }] }
     if known.is_none() { known = .Some(try { angiogram.find_chips()? } catch { angiogram.Error { .. } => [] }) }
-    let .Some(all) = known else { return .Nobody }
-    // It's the first that can, and NVIDIA's come first.
-    for c in all { for k in c.decodes { if k == kind { return named(c.name, c.card) } } }
-    .Nobody
+    if known is .Some(all) { sift(codec, all) } else { [] }
 }
 
-/// Why there's no chip for a kind that `maker` knows none for.
+/// Those of `all` that decode this kind, and whose maker is known. NVIDIA's come first.
+pub fn sift(codec: str, all: [angiogram.ChipInfo]) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    let kind: angiogram.Codec = kind_of(codec)
+    for c in all {
+        let maker: Maker = named(c.name, c.card)
+        let does: bool = false
+        for k in c.decodes { if k == kind { does = true } }
+        if does && maker != .Nobody { out.push(Pick { maker, card: c.card, name: c.name.clone() }) }
+    }
+    out
+}
+
+/// Which of them to begin with: the very one that was used last, or else one from the maker that's wished for, or else the first.
+pub fn first(all: [Pick], wish: Pick) -> u64 {
+    for i in 0..all.len() { if all[i].maker == wish.maker && all[i].card == wish.card { return i } }
+    for i in 0..all.len() { if all[i].maker == wish.maker { return i } }
+    0
+}
+
+priv fn same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if std.text.ascii_lower(a.byte(i)) != std.text.ascii_lower(b.byte(i)) { return false } }
+    true
+}
+
+/// The maker that someone means by a name, whatever its capitals.
+pub fn meant(name: str) -> Option<Maker> {
+    for m in [Maker.Apple, .Nvidia, .Amd, .Intel] { if same(label(m).0, name) { return .Some(m) } }
+    .None
+}
+
+/// Why there's no chip for a kind that `fit` knows none for.
 pub fn lack(codec: str, known: Option<Vec<angiogram.ChipInfo>>) -> str {
     if !can(codec) { return "not used for ${bloodamp.film.named(codec)}" }
     if std.os.target() is .Windows { return "not used on Windows yet" }
@@ -309,12 +340,6 @@ pub fn lack(codec: str, known: Option<Vec<angiogram.ChipInfo>>) -> str {
 
 /// Whether there are chips that do this kind.
 priv fn can(codec: str) -> bool { match codec { "V_VP9" => !(std.os.target() is .MacOs), "V_MPEG4/ISO/AVC" | "V_MPEGH/ISO/HEVC" | "V_AV1" => true, _ => false } }
-
-/// What the chip that does this kind is called.
-pub fn name(codec: str, known: Option<Vec<angiogram.ChipInfo>>) -> str {
-    if known is .Some(all) { for c in all { for k in c.decodes { if k == kind_of(codec) { return c.name.clone() } } } }
-    "Apple"
-}
 
 priv fn kind_of(codec: str) -> angiogram.Codec { match codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, _ => .Av1 } }
 

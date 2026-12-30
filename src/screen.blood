@@ -7,6 +7,8 @@ pub enum Key {
     Quit, Pause, Next, Previous, Back, Forward, Louder, Softer, Start
     /// A film's next sound, and its next words.
     Voice, Words
+    /// The next video chip.
+    Chip
     /// What only a pointer can ask for.
     Seek { ms: u64 }
     Volume { percent: u32 }
@@ -124,6 +126,7 @@ pub fn letter(c: u8) -> Option<Key> {
         '0' => .Some(.Start),
         'a' => .Some(.Voice),
         's' => .Some(.Words),
+        'c' => .Some(.Chip),
         _ => .None,
     }
 }

@@ -16,6 +16,8 @@ pub enum Ask {
     /// It's `to` by now. If that's far ahead, go straight to where it can go on from.
     Hurry { to: u64 },
     Back { p: angiogram.h264.Picture },
+    /// Have the next video chip go on with it.
+    Swap,
     Close,
     Stop,
 }
@@ -24,6 +26,8 @@ pub enum News {
     Picture { s: Still },
     /// What the pictures are, and who decodes them.
     Facts { turn: u64, f: bloodamp.stats.Facts },
+    /// What came of `Swap`, for people.
+    Word { turn: u64, text: str },
     /// There's nothing more to come.
     End { turn: u64 },
 }
@@ -47,6 +51,10 @@ priv linear struct Worker {
     chip: Vec<bloodamp.chip.Decoder>,
     maker: bloodamp.chip.Maker = .Nobody,
     chips: Option<Vec<angiogram.ChipInfo>> = .None,
+    /// Those that can do this film, and which of them does or did last. And the one that films should begin with.
+    picks: Vec<bloodamp.chip.Pick> = [],
+    pick: u64 = 0,
+    wish: bloodamp.chip.Pick = bloodamp.chip.Pick {},
     /// What there is to say about the film, and whether that's still to be said. And how long the next picture has taken so far.
     facts: bloodamp.stats.Facts = bloodamp.stats.Facts {},
     unsaid: bool = false,
@@ -93,11 +101,11 @@ priv linear struct Worker {
 /// Added to times on their way through those decoders, which only count up from 0.
 priv const EARLY: i64 = 1_000_000_000_000_000
 
-/// Does what it's asked until it's told to stop.
-pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// Does what it's asked until it's told to stop. Films begin with a video chip from `maker`, if there's one that can do them.
+pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std.sys.Waker, event: u64, maker: bloodamp.chip.Maker = .Nobody) needs { bloodamp.win.Api, angiogram.Chip, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
     defer w.release()
-    let me: Worker = Worker { chip: Vec.new_linear<bloodamp.chip.Decoder>() }
+    let me: Worker = Worker { chip: Vec.new_linear<bloodamp.chip.Decoder>(), wish: bloodamp.chip.Pick { maker } }
     loop {
         let idle: bool = me.ended || me.free.is_empty()
         let next: Option<Ask> = if idle { match asks.recv_timeout(10_000_000_000) { .Ok(a) => .Some(a), .Err(_) => .None } }
@@ -114,6 +122,7 @@ pub fn work(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, bell: std
                 .Seek { turn, at } => { asked = true; me.turn = turn; me.seek(at) },
                 .Hurry { to } => me.hurry(to),
                 .Back { p } => me.free.push(p),
+                .Swap => { let turn: u64 = me.turn; let _ = news.send(.Word { turn, text: me.swap() }); w.ring() },
                 .Close => { me.reader = .None; me.time = .None; me.drop_chip(); me.reset(); me.ended = true; continue },
                 .Stop => break,
             },
@@ -153,8 +162,48 @@ priv fn Worker.restart(mut m: Worker) needs { angiogram.Chip } {
 /// Lets go of the picture that's waiting.
 priv fn Worker.drop(mut m: Worker) { match move std.mem.replace(mut m.held, .None) { .Some(s) => { let Still { p, .. } = move s; m.free.push(p) }, .None => () } }
 
+/// Has a chip do the film: number `from` of those that can, or else one of those after it, of `many` in all. False if none does.
+priv fn Worker.use_chip(mut m: Worker, t: bloodamp.webm.Track, from: u64, many: u64) -> bool needs { angiogram.Chip } {
+    m.facts.why = ""
+    for i in 0..many {
+        let n: u64 = (from + i) % m.picks.len()
+        let why: str = try { m.chip.push_linear(bloodamp.chip.open(t, m.picks[n].card)?); "" } catch { angiogram.Error { what, .. } => what }
+        if why.is_empty() { m.pick = n; m.maker = m.picks[n].maker; m.facts.why = ""; return true }
+        if m.facts.why.is_empty() { m.facts.why = why }
+    }
+    false
+}
+
+/// Has the next chip go on with the film, from the last picture that was sent off. Answers what came of it.
+priv fn Worker.swap(mut m: Worker) -> str needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
+    let track: Option<bloodamp.webm.Track> = .None
+    if m.reader is .Some(r) { for t in r.tracks { if t.number == m.track { track = .Some(t.clone()) } } }
+    let .Some(t) = track else { return "" }
+    if m.picks.is_empty() { return "No video chip here can decode this film" }
+    let used: bool = !m.chip.is_empty()
+    if m.picks.len() == 1 { return "There's no other video chip that can decode this film" }
+    m.drop_chip()
+    // If no other can do it either, it's the same again.
+    let _ = m.use_chip(t, m.pick + 1, if used { m.picks.len() } else { m.picks.len() - 1 })
+    m.unsaid = true
+    m.go_on()
+    if m.chip.is_empty() { return "No other video chip can decode this film" }
+    m.wish = m.picks[m.pick].clone()
+    "Video chip: ${m.wish.name}"
+}
+
+/// Goes on from the last picture that was sent off, with another decoder.
+priv fn Worker.go_on(mut m: Worker) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
+    // If none was sent off since the last time this happened, it's the same one.
+    let sent: Option<u64> = if m.sent.is_some() { m.sent } else { m.done }
+    m.seek(sent ?? std.num.max(m.from, 0).to_u64())
+    m.done = sent
+}
+
 priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
     m.reader = .None
+    m.picks = []
+    m.pick = 0
     m.drop_chip()
     m.reset()
     try {
@@ -172,9 +221,9 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, std.sys.Clock,
             if r.tracks[i].codec == "V_AV1" { m.av1 = angiogram.av1.decoder(std.num.min(r.tracks[i].curve, 255).to_u32(), std.num.min(r.tracks[i].matrix, 255).to_u32()); m.kind = .Av1; m.size = .Some(0) }
             if bloodamp.older.kind_of(r.tracks[i].codec) is .Some(k) { m.older = bloodamp.older.decoder(k, r.tracks[i].setup); m.kind = .Older; m.size = .Some(0) }
             if m.size.is_some() && m.kind != .Older {
-                m.maker = bloodamp.chip.maker(r.tracks[i].codec, mut m.chips)
-                if m.maker == .Nobody { m.facts.why = bloodamp.chip.lack(r.tracks[i].codec, m.chips) }
-                else { try { m.chip.push_linear(bloodamp.chip.open(r.tracks[i])?) } catch { angiogram.Error { what, .. } => { m.facts.why = what } } }
+                m.picks = bloodamp.chip.fit(r.tracks[i].codec, mut m.chips)
+                if m.picks.is_empty() { m.facts.why = bloodamp.chip.lack(r.tracks[i].codec, m.chips) }
+                else { let _ = m.use_chip(r.tracks[i], bloodamp.chip.first(m.picks, m.wish), m.picks.len()) }
             }
             else { m.facts.why = bloodamp.chip.lack(r.tracks[i].codec, m.chips) }
             m.reader = .Some(r)
@@ -278,9 +327,7 @@ priv fn Worker.step_later(mut m: Worker, size: u64, news: std.sync.Channel<News>
         m.facts.why = m.chip[0].why.clone()
         m.unsaid = true
         m.drop_chip()
-        let sent: Option<u64> = m.sent
-        m.seek(sent ?? std.num.max(m.from, 0).to_u64())
-        m.done = sent
+        m.go_on()
         if m.ended { let _ = news.send(.End { turn: m.turn }); w.ring() }
         return
     }
@@ -310,7 +357,7 @@ priv fn Worker.tell(mut m: Worker, maker: bloodamp.chip.Maker, news: std.sync.Ch
     if m.reader is .Some(r) { for t in r.tracks { if t.number == m.track { f.bits = if m.first.is_empty() { bloodamp.stats.bits(t, []) } else { bloodamp.stats.bits(t, m.first) } } } }
     if !m.chip.is_empty() {
         if m.chip[0].curve != 2 { f.curve = m.chip[0].curve; m.facts.curve = f.curve }
-        if maker != .Nobody { f.chip = bloodamp.chip.name(f.codec, m.chips) }
+        if maker != .Nobody { f.chip = m.picks[m.pick].name.clone() }
         // Angiogram has decoders of its own to go on with.
         else { f.why = "it can't do this film" }
     }

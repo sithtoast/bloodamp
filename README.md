@@ -55,6 +55,7 @@ A video fills the window, which takes on its size. The controls show while the m
 | `s` | the next subtitles, or none |
 | `a` | the next audio track. This works in the terminal too. |
 | `t` | shows statistics about the film on the picture, and hides them again |
+| `c` | has the next video chip decode the film, if there are several |
 
 There are buttons for these at the top right. The one with two lines of text shows all the audio tracks and subtitles to pick from, and is only there if a film has a choice.
 
@@ -78,7 +79,7 @@ HLS streams (`.m3u8`) play as sound, whether they're on the air or finished. If 
 
 ## Other options
 
-`--volume` and `--start` set where it begins, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
+`--volume` and `--start` set where it begins, `--chip` says [whose video chip](#the-video-chip) to use, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
 
 Songs with the same sample rate and number of channels follow each other without a gap. Others have a short pause between them.
 
@@ -95,9 +96,11 @@ Most computers have a chip that decodes films, and Bloodamp uses it through [Ang
 
 It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with the sign of a chip and its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
 
+With several chips on Linux, the first that can decode a film does it, and NVIDIA's comes first. `--chip amd`, `--chip intel` or `--chip nvidia` begins with another. `c` goes on to the next one while a film plays, from the same picture, and says what it's called. The picture may stop for a moment then. That goes for the next films too, until you quit. If the one you chose can't decode a film, the first that can does.
+
 The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
 
-This is new. It was tried with a real chip on a Mac only. On Linux it was tried with stand-ins for the drivers.
+This is new. It was tried with real chips on a Mac, and on Linux with one from Intel for H.264 and H.265. For all else on Linux, and for changing from one chip to another, it was tried with stand-ins for the drivers.
 
 ## Windows
 

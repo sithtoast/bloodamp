@@ -46,7 +46,7 @@ pub fn main() -> u8 {
                                 n += 1
                                 let _ = asks.send(.Back { p })
                             },
-                            .Facts { .. } => (),
+                            .Facts { .. } | .Word { .. } => (),
                             .End { .. } => break,
                         },
                         .Err(_) => { std.sys.Stdio.eprintln("nothing comes any more"); break },

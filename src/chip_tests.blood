@@ -11,6 +11,28 @@ test "a chip's maker is told by its name" {
     for m in [Maker.Apple, .Nvidia, .Amd, .Intel] { assert !label(m).0.is_empty() && label(m).1 != label(m).2 }
 }
 
+test "films begin with the chip that's wished for, if it can do them" {
+    let all: Vec<angiogram.ChipInfo> = [
+        angiogram.ChipInfo { name: "NVIDIA GeForce RTX 5070", decodes: [.H264, .Hevc], encodes: [], card: 0 },
+        angiogram.ChipInfo { name: "Something else", decodes: [.H264, .Hevc, .Av1], encodes: [], card: 127 },
+        angiogram.ChipInfo { name: "Intel graphics", decodes: [.H264, .Hevc, .Av1], encodes: [], card: 128 },
+        angiogram.ChipInfo { name: "AMD Radeon RX 7900 XTX", decodes: [.Hevc, .Av1], encodes: [], card: 129 },
+        angiogram.ChipInfo { name: "AMD Radeon RX 6400", decodes: [.Hevc], encodes: [], card: 130 },
+    ]
+    let some: Vec<Pick> = sift("V_MPEGH/ISO/HEVC", all)
+    assert some.len() == 4 && some[0].maker == .Nvidia && some[1].card == 128 && some[3].name == "AMD Radeon RX 6400"
+    assert first(some, Pick {}) == 0 && first(some, Pick { maker: .Intel }) == 1 && first(some, Pick { maker: .Amd }) == 2 && first(some, Pick { maker: .Amd, card: 130 }) == 3
+    assert first(some, Pick { maker: .Apple }) == 0
+    // One that can't do it doesn't keep the others from it.
+    let film: Vec<Pick> = sift("V_MPEG4/ISO/AVC", all)
+    assert film.len() == 2 && first(film, Pick { maker: .Amd }) == 0 && sift("V_VP9", all).is_empty()
+}
+
+test "makers go by their names" {
+    assert meant("amd") is .Some(.Amd) && meant("AMD") is .Some(.Amd) && meant("Intel") is .Some(.Intel) && meant("nvidia") is .Some(.Nvidia) && meant("apple") is .Some(.Apple)
+    assert meant("").is_none() && meant("am").is_none() && meant("voodoo").is_none()
+}
+
 test "parameter sets get the marks that a chip wants, also if some are missing" {
     // avcC: one with three bytes, and one with two.
     let avcc: Vec<u8> = [1, 100, 0, 40, 255, 225, 0, 3, 103, 7, 8, 1, 0, 2, 104, 9]

@@ -31,6 +31,10 @@ pub struct Show {
     pub skipped: u64 = 0,
     pub watched: bool = true,
     priv behind: bool = false,
+    /// Another decoder has just begun, whose first picture took longer.
+    priv other: bool = false,
+    /// What's to be said about the video chip.
+    pub word: str = "",
 }
 
 /// How many pictures those numbers are made from.
@@ -103,7 +107,8 @@ priv fn Show.count(mut s: Show, at: u64, took: u64) {
         let gap: u64 = at - std.num.min(s.times[s.times.len() - 1], at)
         if step > 0 && gap > step * 3 / 2 { s.skipped += (gap + step / 2) / step - 1; s.forget() }
     }
-    if !s.times.is_empty() { s.took.push(took) }
+    if !s.times.is_empty() && !s.other { s.took.push(took) }
+    s.other = false
     s.times.push(at)
     if s.times.len() > LATEST { let _ = s.times.remove(0) ?? 0 }
     if s.took.len() > LATEST { let _ = s.took.remove(0) ?? 0 }
@@ -119,7 +124,8 @@ pub fn Show.ahead(s: Show) -> u64 { s.queue.len() }
 pub fn Show.hear(mut s: Show, move n: bloodamp.reel.News) {
     match move n {
         .Picture { s: q } => if q.turn == s.turn && s.shape.is_some() { s.count(q.at, q.took); s.queue.push(q) } else { s.back(q) },
-        .Facts { turn, f } => if turn >= s.opened && s.shape.is_some() { s.facts = f },
+        .Facts { turn, f } => if turn >= s.opened && s.shape.is_some() { s.facts = f; s.took.clear(); s.other = true },
+        .Word { turn, text } => if turn >= s.opened && s.shape.is_some() { s.word = text },
         .End { turn } => if turn == s.turn { s.ended = true; if s.queue.is_empty() { s.waiting = false } },
     }
 }
