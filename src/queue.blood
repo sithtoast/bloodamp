@@ -34,6 +34,8 @@ pub struct Server {
     /// The queue has been started, and its clock runs.
     priv started: bool = false,
     priv running: bool = false,
+    /// The system's place when it was last asked for. While that stands still, so does the clock.
+    priv mark: i64 = 0,
     priv corked: bool = false,
     priv draining: bool = false,
     pub drained: bool = false,
@@ -140,6 +142,7 @@ priv fn Server.start_over(mut s: Server) needs { std.sys.Clock } {
     s.heard_at = std.sys.Clock.now()
     s.started = false
     s.running = false
+    s.mark = s.base.to_i64()
     s.draining = false
     s.drained = false
 }
@@ -225,17 +228,23 @@ pub fn Server.look(mut s: Server) needs { std.sys.Clock, bloodamp.mac.Api } {
         if !s.drained { s.empty() }
         return
     }
-    if !s.started || now < s.heard_at + 10_000_000 { return }
-    let p: bloodamp.mac.Place = bloodamp.mac.Place {}
-    if bloodamp.mac.Api.queue_place(s.queue, 0, mut p, 0) != 0 { return }
-    let told: i64 = s.base.to_i64() + p.at.to_i64()
+    if s.corked || !s.started || now < s.heard_at + 10_000_000 { return }
+    let .Some(told) = s.place() else { return }
     let guess: i64 = s.heard_now().to_i64()
     let off: i64 = told - guess
     // The system's clock can jump a little. Ours runs smoothly after it.
-    let at: i64 = if !s.running || off.abs() > (s.rate / 12).to_i64() { told } else { guess + off / 8 }
+    let at: i64 = if !s.running { guess + std.num.max(told - s.mark, 0) } else if off.abs() > (s.rate / 12).to_i64() { told } else { guess + off / 8 }
     s.heard = std.num.clamp(at, s.base.to_i64(), s.given.to_i64()).to_u64()
     s.heard_at = now
-    s.running = !s.corked && told > s.base.to_i64()
+    s.running = s.running || told > s.mark
+    s.mark = told
+}
+
+/// The frame that the queue says is being heard.
+priv fn Server.place(s: Server) -> Option<i64> needs { bloodamp.mac.Api } {
+    let p: bloodamp.mac.Place = bloodamp.mac.Place {}
+    if bloodamp.mac.Api.queue_place(s.queue, 0, mut p, 0) != 0 { return .None }
+    .Some(s.base.to_i64() + p.at.to_i64())
 }
 
 pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
@@ -248,8 +257,11 @@ pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock, bloodamp.mac
     if s.queue == 0 || s.corked == on { return }
     s.heard = s.heard_now()
     s.heard_at = std.sys.Clock.now()
+    // The system's place is a little off from the clock that the pictures follow. If that hopped there now, one could be
+    // left out. So it stays while it's paused, and goes on from there once the sound does, which can take a while.
     s.running = false
     s.corked = on
+    if !on && s.started { s.mark = s.place() ?? s.mark }
     if on { if s.started { let _ = bloodamp.mac.Api.queue_pause(s.queue) } }
     else if s.started || s.busy > 0 { s.start() }
 }
