@@ -1,6 +1,6 @@
 # Bloodamp
 
-A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project itself contains no C code. [Angiogram](https://github.com/sithtoast/angiogram), which decodes the pictures, has a little on Linux, where it passes calls on to the video chip's driver. It runs on Linux, Windows and macOS.
+A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project itself contains no C code. [Angiogram](https://github.com/sithtoast/angiogram), which decodes the pictures, has a little on Linux and Windows, where it passes calls on to the video chip's driver. It runs on Linux, Windows and macOS.
 
 It plays:
 
@@ -110,7 +110,7 @@ It also depends on the chip: older ones know fewer kinds. The processor decodes 
 
 With several chips on Linux or Windows, the first that can decode a film does it. On Linux, NVIDIA's comes first. `--chip amd`, `--chip intel` or `--chip nvidia` begins with another. `c` goes on to the next one while a film plays, from the same picture, and says what it's called. The picture may stop for a moment then. Bloodamp remembers what you chose with `c`. If that one can't decode a film, the first that can does, and if none can, `c` says so.
 
-The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. On Windows, the chips don't say when a part of an H.264 or H.265 film is damaged, so the damage is shown until the next keyframe, which is mostly a few seconds. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
+The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. On Windows, the chips don't say when a part of an H.264 or H.265 film is damaged, so the damage is shown until the next keyframe, which is mostly a few seconds. With an AMD chip there, some pictures can also be wrong if three or more films in AV1 play at once, and in rare cases after damaged H.264. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
 
 This is new. It was tried with real chips on a Mac, and on Linux and Windows 11 with one from Intel and one from AMD (a Radeon RX 7900 XTX), for all four kinds and for changing from one to the other. With NVIDIA it was only tried on Linux, with a stand-in for the driver, and not at all on Windows.
 
