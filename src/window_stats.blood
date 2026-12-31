@@ -19,8 +19,8 @@ pub fn Window.swap_stats(mut w: Window) {
     w.changed = true
 }
 
-/// Whether the graphics chip drew the picture last time, and at which size.
-pub fn Window.drew(w: Window) -> (bool, [u64; 2]) { (w.by_chip, w.drawn) }
+/// The graphics chip that drew the picture last time, if one did, and at which size.
+pub fn Window.drew(w: Window) -> (str, [u64; 2]) { (if w.by_chip { w.x.chip_name() } else { "" }, w.drawn) }
 
 pub fn Window.draw_stats(mut w: Window, v: View, l: Layout) {
     if !w.shows_stats() || v.stats.is_empty() { return }

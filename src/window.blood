@@ -206,6 +206,8 @@ pub fn Window.send(mut w: Window) needs { std.sys.Net, std.sys.Clock, bloodamp.m
 pub fn Window.lost(w: Window) -> Option<str> { w.x.lost() }
 /// Whether anyone could see it.
 pub fn Window.seen(w: Window) -> bool { w.seen }
+/// Whether anyone could be watching the film in it. Not all displays say that others cover the window, but then they show less of it.
+pub fn Window.is_watched(w: Window) -> bool { w.seen && !w.x.is_slow() && !w.is_browsing() }
 /// Whether something other than the passing of time calls for drawing.
 pub fn Window.changed(w: Window, now: u64) -> bool {
     w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end || w.looks_long(now) != w.slow

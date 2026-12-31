@@ -22,19 +22,21 @@ priv fn line(all: Vec<(str, str)>, about: str) -> str { for r in all { if r.0 ==
 test "the panel says who decodes a film, and why the chip doesn't" {
     let n: Numbers = Numbers {
         facts: Facts { codec: "V_MPEGH/ISO/HEVC", bits: 10, curve: 16, chip: "Quadro P2000" }, file: "Matroska", kbps: 25_340, w: 3840, h: 1608, hdr: true, step: 41_708_333, took: 2_140_000,
-        ready: 4, skipped: 1, sound: "TrueHD 7.1", rate: 48000, drawn: true, at: [1920, 804],
+        ready: 4, skipped: 1, sound: "TrueHD 7.1", rate: 48000, drawer: "Radeon RX 7900 XTX", at: [1920, 804],
     }
     let all: Vec<(str, str)> = rows(n)
     assert line(all, "File") == "Matroska, 25.3 Mbit/s" && line(all, "Pictures") == "H.265, 3840 × 1608, 23.976 a second" && line(all, "Depth") == "10 bits, HDR (PQ)"
     assert line(all, "Decoder") == "video chip, Quadro P2000" && line(all, "No chip") == ""
     assert line(all, "Time") == "2.1 ms a picture, with 41.7 ms to do it" && line(all, "Ready") == "4 of 5 pictures ahead" && line(all, "Skipped") == "1 picture"
-    assert line(all, "Sound") == "TrueHD 7.1, 48 kHz" && line(all, "Drawn by").ends_with(", at 1920 × 804")
+    assert line(all, "Sound") == "TrueHD 7.1, 48 kHz" && line(all, "Drawn by").starts_with("Radeon RX 7900 XTX, with ") && line(all, "Drawn by").ends_with(", at 1920 × 804")
     n.facts = Facts { codec: "V_VP8", bits: 8, why: "not used for VP8" }
     n.hdr = false
     n.rate = 44100
     n.kbps = 0
+    n.drawer = ""
     all = rows(n)
     assert line(all, "Decoder") == "the processor" && line(all, "No chip") == "not used for VP8" && line(all, "Depth") == "8 bits, no HDR"
+    assert line(all, "Drawn by") == "the processor, at 1920 × 804"
     assert line(all, "Sound") == "TrueHD 7.1, 44.1 kHz" && line(all, "File") == "Matroska"
     // Before anything is known.
     assert rows(Numbers {}).len() == 10 && line(rows(Numbers {}), "Time") == "…"

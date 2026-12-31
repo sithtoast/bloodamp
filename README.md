@@ -65,7 +65,7 @@ There are buttons for these at the top right. The one with two lines of text sho
 
 At the bottom left, labels say whether the film is SD, HD (from 1280×720) or UHD (from 3840×2160), whether it's HDR, and what its sound is, such as TrueHD 7.1. A small window only shows those it has room for.
 
-`t`, a click on one of those labels, or Film Statistics in the View menu on a Mac, shows more while the film plays: what its pictures and sound are, whether the video chip or the processor decodes it, and why the chip doesn't, if so. It also says how long a picture takes to decode and how much time there is for it, how many are ready ahead, how many were skipped, and what draws them. The times are for the last few seconds, and skipped pictures are counted since the film was opened.
+`t`, a click on one of those labels, or Film Statistics in the View menu on a Mac, shows more while the film plays: what its pictures and sound are, whether the video chip or the processor decodes it, and why the chip doesn't, if so. It also says how long a picture takes to decode and how much time there is for it, how many are ready ahead, how many were skipped, and which graphics chip draws them, if one does. The times are for the last few seconds, and skipped pictures are counted since the film was opened.
 
 An `.srt` file belongs to a film if it's in the same folder and has the same name, perhaps with a language after it: `Film.srt` or `Film.en.srt` for `Film.mkv`. Others can be dropped on the film. Subtitles start switched on if they're in a file with exactly the film's name, if the film says they translate its foreign parts, or if it says to show them and they're in another language than the sound. After that, what you choose goes for the next films too, until you quit.
 

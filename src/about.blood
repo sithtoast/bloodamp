@@ -12,6 +12,6 @@ pub fn parts() -> Vec<Part> {
         Part { name: "Angiogram", version: "0.9.0", does: "pictures" },
         Part { name: "Korotkoff", version: "0.4.0", does: "sound" },
         Part { name: "Korotkoff LGPL", version: "0.1.2", does: "DTS, TrueHD and MLP" },
-        Part { name: "Ferritin", version: "0.3.4", does: "the graphics chip" },
+        Part { name: "Ferritin", version: "0.3.5", does: "the graphics chip" },
     ]
 }

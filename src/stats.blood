@@ -29,8 +29,8 @@ pub struct Numbers {
     /// What the sound is, and how many numbers a second it has.
     pub sound: str = "",
     pub rate: u32 = 0,
-    /// Whether the graphics chip draws the picture, and at which size.
-    pub drawn: bool = false,
+    /// The graphics chip that draws the picture, or nothing if the processor does, and at which size.
+    pub drawer: str = "",
     pub at: [u64; 2] = [0; 2],
 }
 
@@ -51,7 +51,7 @@ pub fn rows(n: Numbers) -> Vec<(str, str)> {
     out.push(("Ready", "${n.ready} of ${bloodamp.reel.PICTURES - 1} pictures ahead"))
     out.push(("Skipped", if n.skipped == 1 { "1 picture" } else { "${n.skipped} pictures" }))
     out.push(("Sound", if n.sound.is_empty() { "none" } else { "${n.sound}, ${thousands(n.rate)} kHz" }))
-    let by: str = if !n.drawn { "the processor" } else if std.os.target() is .MacOs { "graphics chip, with Metal" } else { "graphics chip, with Vulkan" }
+    let by: str = if n.drawer.is_empty() { "the processor" } else if std.os.target() is .MacOs { "${n.drawer}, with Metal" } else { "${n.drawer}, with Vulkan" }
     out.push(("Drawn by", "$by, at ${n.at[0]} × ${n.at[1]}"))
     let system: str = if std.os.target() is .MacOs { "macOS" } else if std.os.target() is .Windows { "Windows" } else { "Linux" }
     out.push(("Bloodamp", "${bloodamp.about.VERSION} with Angiogram ${bloodamp.about.parts()[0].version}, $system"))

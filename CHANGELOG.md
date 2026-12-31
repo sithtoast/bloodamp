@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The statistics of a film name the graphics chip that draws it, such as "AMD Radeon RX 7900 XTX, with Vulkan".
+- On Linux, pausing a film, going on, and jumping in it no longer leave out pictures. The clock that pictures follow stands still until the sound goes on, as on Mac and Windows since 0.6.0, and it's more exact.
+- On Linux, a window that others cover, or that's minimized, no longer holds up the player for up to a second at a time, and what nobody could see there no longer counts as skipped. Once it's back, the film runs smoothly again after about half a second instead of two.
+- Uses [Ferritin](https://github.com/sithtoast/ferritin) 0.3.5.
+
 ## 0.6.0 - 2026-12-30
 
 The video chip decodes films on Windows, too.

@@ -160,6 +160,7 @@ test "a window that's too large for the graphics chip isn't drawn by it, nor aft
             defer bloodamp.end_window(window)
             let s: Screen = open(window)?
             defer s.close()
+            assert !s.name.is_empty() && s.name == plain(s.name)
             assert s.most >= 4096 && s.draws(4096, 4096) && !s.draws(s.most + 1, 1) && !s.draws(1, s.most + 1)
             // A chip that can do less.
             s.most = 4096
@@ -243,6 +244,11 @@ test "without the graphics chip, a window on Windows hides the child that it dre
 
 namespace bloodamp.metal
 
+test "a graphics chip goes by its name, without what its driver adds" {
+    assert plain("AMD Radeon RX 7900 XTX (RADV NAVI31)") == "AMD Radeon RX 7900 XTX" && plain("Intel(R) Arc(TM) Graphics (ARL)") == "Intel Arc Graphics"
+    assert plain("AMD Radeon(TM) Graphics") == "AMD Radeon Graphics" && plain("NVIDIA GeForce RTX 5070 Ti") == "NVIDIA GeForce RTX 5070 Ti" && plain("Apple M5 Pro") == "Apple M5 Pro" && plain("") == ""
+}
+
 test "what the display had no picture for is shown the next time" {
     if std.os.target() is .MacOs {
         provide { bloodamp.mac.Api, ferritin.any.Chip } {
@@ -269,24 +275,28 @@ test "a window that the display shows nothing of draws less, until someone is th
     let p: Pace = Pace {}
     let ms: u64 = 1_000_000
     // Pictures that don't have to wait can follow each other at once, and one that takes a moment is no reason to stop.
-    p.drew(5000 * ms, 5002 * ms)
-    p.drew(5002 * ms, 5152 * ms)
-    assert p.is_due(5152 * ms)
-    p.drew(5152 * ms, 6202 * ms)
-    assert !p.is_due(7201 * ms) && p.is_due(7202 * ms)
+    p.drew(5000 * ms, 5002 * ms, .Shown)
+    p.drew(5002 * ms, 5092 * ms, .Shown)
+    assert p.is_due(5092 * ms) && !p.is_slow()
+    // Neither is a window that has just changed its size, nor having nothing to draw.
+    p.drew(5092 * ms, 5093 * ms, .Missed)
+    p.drew(5093 * ms, 5193 * ms, .Nothing)
+    assert p.is_due(5193 * ms) && !p.is_slow()
+    p.drew(5200 * ms, 5300 * ms, .Missed)
+    assert !p.is_due(5549 * ms) && p.is_due(5550 * ms) && p.is_slow()
     // The next comes sooner, and if that was too soon, it starts over.
-    p.drew(7202 * ms, 7203 * ms)
-    assert !p.is_due(7702 * ms) && p.is_due(7703 * ms)
-    p.drew(7703 * ms, 8203 * ms)
-    assert !p.is_due(9202 * ms) && p.is_due(9203 * ms)
-    // Once none has to wait any more, it takes two seconds.
-    let now: u64 = 9203 * ms
+    p.drew(5550 * ms, 5551 * ms, .Shown)
+    assert !p.is_due(5675 * ms) && p.is_due(5676 * ms) && p.is_slow()
+    p.drew(5676 * ms, 5776 * ms, .Missed)
+    assert !p.is_due(6025 * ms) && p.is_due(6026 * ms)
+    // Once the display shows them all, it takes half a second.
+    let now: u64 = 6026 * ms
     let many: u64 = 0
-    while now < 11_203 * ms { if p.is_due(now) { p.drew(now, now); many += 1 }; now += ms }
-    assert many > 60 && p.is_due(now)
-    p.drew(now, now + 900 * ms)
+    while now < 6526 * ms { if p.is_due(now) { p.drew(now, now, .Shown); many += 1 }; now += ms }
+    assert many > 20 && p.is_due(now) && !p.is_slow()
+    p.drew(now, now + 100 * ms, .Missed)
     p.wake()
-    assert p.is_due(now + 900 * ms)
+    assert p.is_due(now + 100 * ms) && !p.is_slow()
 }
 
 namespace bloodamp.x11

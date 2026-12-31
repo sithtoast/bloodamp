@@ -9,7 +9,7 @@ pub linear struct Display {
 }
 
 /// How often the graphics chip draws on Linux. A window that nobody sees can get as little as a picture a second there, without
-/// the program being told that it's hidden. Drawing more would keep the player waiting, which also keeps the sound ready.
+/// the program being told that it's hidden. Trying more often would only keep the player waiting, which has more to do.
 @derive(Copy)
 pub struct Pace {
     /// The least time from one picture to the next, in billionths of a second, and when the last was done.
@@ -17,18 +17,24 @@ pub struct Pace {
     priv last: u64 = 0
 }
 
-/// A picture that takes this long had to wait for the display, and after one like that there's so much time until the next.
-priv const WAITED_NS: u64 = 200_000_000
-priv const REST_NS: u64 = 1_000_000_000
+/// How long to wait for the display on Linux, in thousandths of a second. One that shows the window has a picture sooner than that.
+priv const PATIENCE_MS: u64 = 100
+/// If it had none after this long, that was for waiting, and there's so much time until the next try. Without a wait it only means
+/// that the window has just changed its size.
+priv const WAITED_NS: u64 = 50_000_000
+priv const REST_NS: u64 = 250_000_000
 
 /// Whether it's time for a picture.
 pub fn Pace.is_due(p: Pace, now: u64) -> bool { now - std.num.min(now, p.last) >= p.gap }
-/// One was drawn between these two moments. As long as they don't have to wait, the next can come sooner and sooner: two seconds
-/// after the window is back they all do, and if it isn't, one that's too early only waits for half a second.
-pub fn Pace.drew(mut p: Pace, from: u64, to: u64) {
-    p.gap = if to - from >= WAITED_NS { REST_NS } else if p.gap > REST_NS / 32 { p.gap / 2 } else { 0 }
+/// This came of one, between these two moments. As long as the display shows them, the next can come sooner and sooner: half a second
+/// after the window is back they all do.
+pub fn Pace.drew(mut p: Pace, from: u64, to: u64, sent: bloodamp.metal.Sent) {
+    if sent is .Nothing { return }
+    if sent is .Shown { p.gap = if p.gap > REST_NS / 32 { p.gap / 2 } else { 0 } } else if to - from >= WAITED_NS { p.gap = REST_NS }
     p.last = to
 }
+/// Whether the display shows so little that nobody can be watching.
+pub fn Pace.is_slow(p: Pace) -> bool { p.gap > 0 }
 /// Someone is at the window, so it can be seen.
 pub fn Pace.wake(mut p: Pace) { p.gap = 0 }
 
@@ -81,13 +87,15 @@ pub fn Display.send(mut d: Display, seen: bool) needs { std.sys.Net, std.sys.Clo
         d.x.send()
         let from: u64 = std.sys.Clock.now()
         if move chip is .Some(c) {
-            if seen && d.x.is_fit() && d.pace.is_due(from) && c.send(scale) { d.pace.drew(from, std.sys.Clock.now()) }
+            if seen && d.x.is_fit() && d.pace.is_due(from) { let sent: bloodamp.metal.Sent = c.send(scale, PATIENCE_MS); d.pace.drew(from, std.sys.Clock.now(), sent) }
             d.give_chip(c)
         }
         return
     }
     if move chip is .Some(c) { if seen { let _ = c.send(scale) }; d.give_chip(c) } else if std.os.target() is .MacOs { d.m.send() }
 }
+/// Whether the display shows hardly anything of the window, most likely since others cover it.
+pub fn Display.is_slow(d: Display) -> bool { d.chip.is_some() && d.pace.is_slow() }
 pub fn Display.lost(d: Display) -> Option<str> { d.x.lost.clone() }
 
 /// How many dots stand for one: 1, or more on a dense screen.
@@ -134,6 +142,9 @@ pub fn Display.is_stuck(d: Display, w: u64, h: u64) -> bool {
 /// It doesn't come back to it: the few chips that can't draw a large window would go back and forth while someone resizes it,
 /// and one that has failed would most likely do so again.
 pub fn Display.leave_chip(mut d: Display) needs { ferritin.any.Chip } { if move d.take_chip() is .Some(c) { c.close() } }
+
+/// What the graphics chip is called that draws the window, or nothing if there's none.
+pub fn Display.chip_name(d: Display) -> str { if d.chip is .Some(c) { c.name.clone() } else { "" } }
 
 /// Whether films can be left to `film`.
 pub fn Display.draws_films(d: Display) -> bool { d.chip.is_some() }
