@@ -78,7 +78,7 @@ pub fn a_second(step: u64) -> str {
 }
 
 /// How many bits the numbers of a track's pictures have, or 0 if that can't be told. `first` is a packet that needs none before it.
-pub fn bits(t: bloodamp.webm.Track, first: [u8]) -> u64 {
+pub fn bits(t: cannula.Track, first: [u8]) -> u64 {
     match t.codec {
         "V_MPEGH/ISO/HEVC" => if t.setup.len() > 17 { (t.setup[17] & 7).to_u64() + 8 } else { 0 },
         "V_AV1" => if t.setup.len() < 4 { 0 } else if t.setup[2] & 0x40 == 0 { 8 } else if t.setup[2] & 0x20 == 0 { 10 } else { 12 },

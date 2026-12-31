@@ -72,7 +72,7 @@ pub fn first_words(l: [bloodamp.words.List], like: Like, heard: str) -> Option<u
 }
 
 /// The order to try sounds in: the language that was chosen, then those that the film says to take, then the rest.
-pub fn voices(t: [bloodamp.webm.Track], like: Like) -> Vec<u64> {
+pub fn voices(t: [cannula.Track], like: Like) -> Vec<u64> {
     let out: Vec<u64> = []
     for turn in 0..3u64 {
         for i in 0..t.len() {
