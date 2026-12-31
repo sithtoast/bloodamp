@@ -593,7 +593,7 @@ pub fn work(state: std.sync.Shared<std.sync.Mutex<State>>, work: std.sync.Shared
             .Nothing => s.nap(),
             .Fetch { id } => {
                 if s.is_near(id) { s.serve_near(id) }
-                else { provide { Tidy } { provide { http.DnsLookup, http.tls.Live } { provide { TidyTls } { s.serve(id) } } } }
+                else { provide { Tidy } { provide { http.DnsLookup, tls.Unaudited, http.tls.Live } { provide { TidyTls } { s.serve(id) } } } }
                 s.state.with_mutex { t => t.busy -= 1; for i in 0..t.files.len() { if t.files[i].id == id { t.files[i].taken = false } } }
             },
         }
