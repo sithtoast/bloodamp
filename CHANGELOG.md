@@ -1,11 +1,13 @@
 # Changelog
 
-## Not released yet
+## 0.6.0 - 2026-12-30
+
+The video chip decodes films on Windows, too.
 
 - On Windows, too, the video chip decodes H.264, H.265, VP9 and AV1 where it can, with AMD, Intel and probably NVIDIA, which wasn't tried. The label beside the controls, the statistics, `--chip` and `c` work as on Linux. Interlaced films stay with the processor. The [README](README.md#the-video-chip) says what to watch for.
 - Pictures are decoded by [Angiogram](https://github.com/sithtoast/angiogram) 0.9.0 now. With AMD's and Intel's chips on Linux, very short pieces of a VP9 film, as in a small one where nothing moves, are no longer lost.
 - `c` no longer names and remembers a video chip that can't decode the film after all, such as an interlaced one, and no longer skips pictures then.
-- On Mac and Windows, pausing a film could leave out a picture, most often on a Mac. The clock that pictures follow now stands still while it's paused, and goes on from there once the sound does.
+- On Mac and Windows, pausing a film could leave out a picture, most often on a Mac. The clock that pictures follow now stands still while it's paused, and goes on from there once the sound does. Several very quick pauses in a row can still leave out a picture or two.
 - The tests also run on a computer without any fonts. Some of them stopped with an error there. Bloodamp itself always said that it needs a font.
 
 ## 0.5.0 - 2026-12-30
