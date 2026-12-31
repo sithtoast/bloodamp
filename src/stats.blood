@@ -54,7 +54,7 @@ pub fn rows(n: Numbers) -> Vec<(str, str)> {
     let by: str = if !n.drawn { "the processor" } else if std.os.target() is .MacOs { "graphics chip, with Metal" } else { "graphics chip, with Vulkan" }
     out.push(("Drawn by", "$by, at ${n.at[0]} × ${n.at[1]}"))
     let system: str = if std.os.target() is .MacOs { "macOS" } else if std.os.target() is .Windows { "Windows" } else { "Linux" }
-    out.push(("Bloodamp", "${bloodamp.about.VERSION} with Angiogram ${bloodamp.about.parts()[0].version}, $system"))
+    out.push(("Bloodamp", "${bloodamp.about.VERSION} with Angiogram ${bloodamp.about.version("Angiogram")}, $system"))
     out
 }
 

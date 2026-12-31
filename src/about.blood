@@ -16,3 +16,6 @@ pub fn parts() -> Vec<Part> {
         Part { name: "Ferritin", version: "0.3.4", does: "the graphics chip" },
     ]
 }
+
+/// The version of the package with that name, or nothing if there's none.
+pub fn version(name: str) -> str { for p in parts() { if p.name == name { return p.version.clone() } }; "" }
