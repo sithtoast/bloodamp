@@ -2,7 +2,7 @@
 Package {
     name: "bloodamp"
     version: "0.6.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
     deps: [

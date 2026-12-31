@@ -133,7 +133,7 @@ This is new. So far it was tried with one real chip, from NVIDIA, and with `llvm
 
 ## macOS
 
-`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.28, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. Films are drawn with [Ferritin](https://github.com/sithtoast/ferritin), which calls Metal and is Blood too. `tools/build` fetches that the first time. The green button gives any window a screen of its own, and `f` does so for a film.
+`tools/build` makes `./bloodamp`, which plays in the terminal or, with `--window`, in a window of its own, as on Linux. It needs Blood 0.0.29, which its installer puts in `~/.blood`, and Xcode's Command Line Tools. Films are drawn with [Ferritin](https://github.com/sithtoast/ferritin), which calls Metal and is Blood too. `tools/build` fetches that the first time. The green button gives any window a screen of its own, and `f` does so for a film.
 
 The menu bar has what the keys do too: opening files and web addresses, the playback, a film's sounds and subtitles, and the list beside a film. The commonest have keys with Command there, which work wherever the keys on their own go at the time.
 
@@ -150,7 +150,7 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Linux with PulseAudio, or PipeWire's version of it. WSL has this built in.
 - For the window: an X display, which Wayland desktops offer through Xwayland, and any common TrueType font
 - For the graphics chip to draw the window on Linux: a driver with Vulkan 1.1, `libvulkan.so.1` and `libxcb.so.1`. It works without them too.
-- To build on Linux: Blood 0.0.28, which `tools/env` expects in `~/.local/blood`
+- To build on Linux: Blood 0.0.29, which `tools/env` expects in `~/.local/blood`
 
 ## What it doesn't do yet
 
