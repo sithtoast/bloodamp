@@ -34,6 +34,8 @@ pub struct Server {
     priv heard: u64 = 0,
     priv heard_at: u64 = 0,
     priv running: bool = false,
+    /// It has been played since it was last emptied, and paused after that.
+    priv begun: bool = false,
     priv corked: bool = false,
     priv draining: bool = false,
     pub drained: bool = false,
@@ -109,6 +111,7 @@ priv fn Server.start_over(mut s: Server) needs { std.sys.Clock } {
     s.heard = s.given
     s.heard_at = std.sys.Clock.now()
     s.running = false
+    s.begun = false
     s.draining = false
     s.drained = false
 }
@@ -181,7 +184,7 @@ pub fn Server.look(mut s: Server) needs { std.sys.Clock, bloodamp.win.Api } {
     if s.draining && s.busy == 0 && s.pending.is_empty() { s.draining = false; s.drained = true; s.heard = s.given; s.running = false; return }
 
     let now: u64 = std.sys.Clock.now()
-    if now < s.heard_at + 10_000_000 { return }
+    if s.corked || now < s.heard_at + 10_000_000 { return }
     let p: bloodamp.win.Place = bloodamp.win.Place {}
     if bloodamp.win.Api.wave_place(s.wave, mut p, 12) != 0 { return }
     let told: i64 = (s.base + (if p.kind == 4 { p.at.to_u64() / s.out_frame() } else { p.at.to_u64() })).to_i64()
@@ -191,7 +194,7 @@ pub fn Server.look(mut s: Server) needs { std.sys.Clock, bloodamp.win.Api } {
     let at: i64 = if !s.running || off.abs() > (s.rate / 12).to_i64() { told } else { guess + off / 8 }
     s.heard = std.num.clamp(at, 0, s.given.to_i64()).to_u64()
     s.heard_at = now
-    s.running = !s.corked && s.busy > 0 && told > s.base.to_i64()
+    s.running = s.busy > 0 && told > s.base.to_i64()
 }
 
 pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
@@ -204,7 +207,10 @@ pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock, bloodamp.win
     if s.wave == 0 { return }
     s.heard = s.heard_now()
     s.heard_at = std.sys.Clock.now()
-    s.running = false
+    // The system's place is a little off from the clock that the pictures follow. If that hopped there now, one could be
+    // left out. So it stays while it's paused, and goes on from there.
+    s.begun = s.begun || on && !s.corked && s.busy > 0
+    s.running = !on && s.begun && s.busy > 0
     s.corked = on
     let _ = if on { bloodamp.win.Api.wave_pause(s.wave) } else { bloodamp.win.Api.wave_go_on(s.wave) }
 }
