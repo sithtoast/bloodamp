@@ -174,7 +174,6 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
 - Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
 - Showing pictures in step with the screen's refresh, so fast movement can tear
-- FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
 - S3M files for AdLib cards. In a song that mixes both, only the sampled instruments are heard.
 - MOD files with 15 samples, or without a known mark, and XM files from before FastTracker 2.04
