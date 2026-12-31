@@ -12,6 +12,15 @@ Lock {
       allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture", "angiogram_nvidia_coded", "angiogram_nvidia_header", "angiogram_nvidia_shown"]
     }
     LockedDep {
+      name: "cannula"
+      url: "https://github.com/sithtoast/cannula"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "188d8c9da91247f148c9b03f49b9c1285a85c214"
+      hash: "blake3:e5b4dcb9eae7e240c4f57fdf170c8d07fd4c8311d54d4f98656d296d25ef73ea"
+      caps: [.Fs]
+    }
+    LockedDep {
       name: "ferritin"
       url: "https://github.com/sithtoast/ferritin"
       version: "0.3.4"

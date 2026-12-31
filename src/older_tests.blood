@@ -80,10 +80,10 @@ priv const VC1_SUM: u64 = 0x66dd_d3cf_981d_e155
 priv const MPEG4_SUM: u64 = 0xf1e0_364c_360c_af01
 
 /// All packets of a film's pictures, with their times.
-priv fn packets_of(path: str) -> (bloodamp.webm.Track, Vec<(Vec<u8>, u64)>) needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
-    let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+priv fn packets_of(path: str) -> (cannula.Track, Vec<(Vec<u8>, u64)>) needs { std.sys.Fs } fails { cannula.Error } {
+    let r: cannula.Reader = cannula.open(path)?
     bloodamp.film.learn(mut r)
-    let t: bloodamp.webm.Track = r.tracks[0].clone()
+    let t: cannula.Track = r.tracks[0].clone()
     let out: Vec<(Vec<u8>, u64)> = []
     let d: Vec<u8> = []
     while r.next(t.number, mut d) is .Some(at) { out.push((d.clone(), at.to_u64())) }

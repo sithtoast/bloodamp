@@ -56,7 +56,7 @@ pub linear struct Decoder {
 }
 
 /// Gets a chip ready for a track. It fails if that can't do it. `card` is its number, or 0 for the first that can.
-pub fn open(t: bloodamp.webm.Track, card: u64 = 0) -> Decoder needs { angiogram.Chip } fails { angiogram.Error } {
+pub fn open(t: cannula.Track, card: u64 = 0) -> Decoder needs { angiogram.Chip } fails { angiogram.Error } {
     let codec: angiogram.Codec = match t.codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, "V_AV1" => .Av1, _ => fail angiogram.Error { what: "that's not for the chip" } }
     if codec == .Vp9 && std.os.target() is .MacOs { fail angiogram.Error { what: "there's no chip for that here" } }
     let (size, bits, wide): (u64, u64, bool) = (0, 8, false)

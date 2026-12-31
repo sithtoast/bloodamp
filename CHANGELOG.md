@@ -1,5 +1,10 @@
 # Changelog
 
+## Not released yet
+
+- MKV, WebM, MP4 and MOV files are opened by [Cannula](https://github.com/sithtoast/cannula) 0.1.0 now, a package that began as the readers here. Films look and sound just as before. `i` in the window lists it, too.
+- MPEG-4 films in MKV play under more of the names that old programs gave it, such as `M4S2` and `3IV2`.
+
 ## 0.6.0 - 2026-12-30
 
 The video chip decodes films on Windows, too.

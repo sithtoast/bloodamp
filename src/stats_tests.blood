@@ -10,11 +10,11 @@ test "pictures a second go by the usual names" {
 test "how many bits pictures have" {
     let hevc: Vec<u8> = std.Vec.filled(23, 0u8)
     hevc[17] = 0xfa
-    assert bits(bloodamp.webm.Track { codec: "V_MPEGH/ISO/HEVC", setup: hevc }, []) == 10
-    assert bits(bloodamp.webm.Track { codec: "V_AV1", setup: [0x81, 0, 0x0c, 0] }, []) == 8 && bits(bloodamp.webm.Track { codec: "V_AV1", setup: [0x81, 0, 0x4c, 0] }, []) == 10
-    assert bits(bloodamp.webm.Track { codec: "V_VP9" }, [0x82, 0x49, 0x83, 0x42, 0, 0]) == 8 && bits(bloodamp.webm.Track { codec: "V_VP9" }, [0x92, 0x49, 0x83, 0x42, 0, 0]) == 10
-    assert bits(bloodamp.webm.Track { codec: "V_VP9" }, [0x92, 0x49, 0x83, 0x42, 0x80, 0]) == 12 && bits(bloodamp.webm.Track { codec: "V_VP9" }, []) == 0
-    assert bits(bloodamp.webm.Track { codec: "V_MPEG4/ISO/AVC" }, []) == 8 && bits(bloodamp.webm.Track { codec: "V_MPEGH/ISO/HEVC" }, []) == 0
+    assert bits(cannula.Track { codec: "V_MPEGH/ISO/HEVC", setup: hevc }, []) == 10
+    assert bits(cannula.Track { codec: "V_AV1", setup: [0x81, 0, 0x0c, 0] }, []) == 8 && bits(cannula.Track { codec: "V_AV1", setup: [0x81, 0, 0x4c, 0] }, []) == 10
+    assert bits(cannula.Track { codec: "V_VP9" }, [0x82, 0x49, 0x83, 0x42, 0, 0]) == 8 && bits(cannula.Track { codec: "V_VP9" }, [0x92, 0x49, 0x83, 0x42, 0, 0]) == 10
+    assert bits(cannula.Track { codec: "V_VP9" }, [0x92, 0x49, 0x83, 0x42, 0x80, 0]) == 12 && bits(cannula.Track { codec: "V_VP9" }, []) == 0
+    assert bits(cannula.Track { codec: "V_MPEG4/ISO/AVC" }, []) == 8 && bits(cannula.Track { codec: "V_MPEGH/ISO/HEVC" }, []) == 0
 }
 
 priv fn line(all: Vec<(str, str)>, about: str) -> str { for r in all { if r.0 == about { return r.1.clone() } }; "" }

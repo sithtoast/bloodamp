@@ -28,6 +28,12 @@ test "Bloodamp says which version it is, and which its packages are" {
             said += 1
         }
         assert known.len() == said
+        // The panel with a film's numbers names one of them, too.
+        let shown: bool = false
+        for r in bloodamp.stats.rows(bloodamp.stats.Numbers {}) {
+            for k in known { if r.0 == "Bloodamp" && k.0 == "angiogram" && r.1.contains(" with Angiogram ${k.1}, ") { shown = true } }
+        }
+        assert shown
     }
 }
 

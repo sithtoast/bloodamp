@@ -66,7 +66,7 @@ priv fn tiny_mp4() -> Vec<u8> {
 test "an MP4 file says what's in it" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         std.sys.Fs.write("/a.mp4", tiny_mp4())?
-        let r: bloodamp.reader.Reader = bloodamp.reader.open("/a.mp4")?
+        let r: cannula.Reader = cannula.open("/a.mp4")?
         assert r.kind == "MP4" && r.title == "Tést film" && r.artist == "Bloodamp" && r.length == 1_000_000_000
         assert r.tracks.len() == 2 && r.tracks[0].codec == "V_MPEG4/ISO/AVC" && r.tracks[1].codec == "A_AAC"
         let s: bloodamp.film.Shape = bloodamp.film.shape(r.tracks[0]) ?? bloodamp.film.Shape {}
@@ -88,7 +88,7 @@ test "an MP4 file says what's in it" {
 test "H.264 pictures come out as they went in" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         std.sys.Fs.write("/a.mp4", tiny_mp4())?
-        let r: bloodamp.reader.Reader = bloodamp.reader.open("/a.mp4")?
+        let r: cannula.Reader = cannula.open("/a.mp4")?
         let v: angiogram.h264.Decoder = angiogram.h264.decoder()
         assert (v.set_up(r.tracks[0].setup) ?? 0) == 4
         let d: Vec<u8> = []

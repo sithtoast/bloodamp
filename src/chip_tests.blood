@@ -70,7 +70,7 @@ test "a track that isn't for the chip is refused" {
     provide { std.tasks.PoolTasks, angiogram.Chip } {
         for codec in ["V_VP8", "V_MPEG4/ISO/ASP", "V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC", ""] {
             // Without what a file says before the first picture, those that it could do are refused as well.
-            let refused: bool = try { open(bloodamp.webm.Track { codec: codec.clone() })?.close(); false } catch { angiogram.Error { .. } => true }
+            let refused: bool = try { open(cannula.Track { codec: codec.clone() })?.close(); false } catch { angiogram.Error { .. } => true }
             assert refused
         }
     }

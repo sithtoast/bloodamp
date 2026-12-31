@@ -72,7 +72,7 @@ priv linear struct Worker {
     sent: Option<u64> = .None,
     /// Up to here, the chip's pictures were sent off already before it failed.
     done: Option<u64> = .None,
-    reader: Option<bloodamp.reader.Reader> = .None,
+    reader: Option<cannula.Reader> = .None,
     track: u64 = 0,
     /// One decoder for each kind of pictures. For all but VP8, which one it is. For H.264 and H.265, how many bytes say
     /// how long the parts of a packet are, or 0 for the others.
@@ -170,7 +170,7 @@ priv fn Worker.restart(mut m: Worker) needs { angiogram.Chip } {
 priv fn Worker.drop(mut m: Worker) { match move std.mem.replace(mut m.held, .None) { .Some(s) => { let Still { p, .. } = move s; m.free.push(p) }, .None => () } }
 
 /// Has a chip do the film: number `from` of those that can, or else one of those after it, of `many` in all. False if none does.
-priv fn Worker.use_chip(mut m: Worker, t: bloodamp.webm.Track, from: u64, many: u64) -> bool needs { angiogram.Chip } {
+priv fn Worker.use_chip(mut m: Worker, t: cannula.Track, from: u64, many: u64) -> bool needs { angiogram.Chip } {
     m.facts.why = ""
     for i in 0..many {
         let n: u64 = (from + i) % m.picks.len()
@@ -185,7 +185,7 @@ priv fn Worker.use_chip(mut m: Worker, t: bloodamp.webm.Track, from: u64, many: 
 /// Has the next chip go on with the film, from the last picture that was sent off. Answers what came of it, and
 /// whether there's one that does.
 priv fn Worker.swap(mut m: Worker) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, angiogram.Chip } {
-    let track: Option<bloodamp.webm.Track> = .None
+    let track: Option<cannula.Track> = .None
     if m.reader is .Some(r) { for t in r.tracks { if t.number == m.track { track = .Some(t.clone()) } } }
     let .Some(t) = track else { return ("", false) }
     if m.picks.is_empty() { return ("No video chip here can decode this film", false) }
@@ -229,7 +229,7 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, std.sys.Clock,
     m.drop_chip()
     m.reset()
     try {
-        let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+        let r: cannula.Reader = cannula.open(path)?
         bloodamp.film.learn(mut r)
         if bloodamp.film.pictures(r) is .Some(i) {
             m.track = r.tracks[i].number
@@ -250,7 +250,7 @@ priv fn Worker.open(mut m: Worker, path: str) needs { std.sys.Fs, std.sys.Clock,
             else { m.facts.why = bloodamp.chip.lack(r.tracks[i].codec, m.chips) }
             m.reader = .Some(r)
         }
-    } catch { korotkoff.pcm.Error { .. } => () }
+    } catch { cannula.Error { .. } => () }
 }
 
 /// Reads the next packet into `m.later`.
@@ -305,7 +305,7 @@ priv fn Worker.hurry(mut m: Worker, to: u64) needs { std.sys.Fs, std.sys.Clock, 
     let .Some(now) = m.time else { return }
     let at: i64 = to.to_i64()
     if at < now + 500_000_000 { return }
-    let place: Option<bloodamp.reader.Place> = if m.reader is .Some(r) { .Some(r.place(m.track)) } else { .None }
+    let place: Option<cannula.Place> = if m.reader is .Some(r) { .Some(r.place(m.track)) } else { .None }
     if m.look(to) is .Some(t) { if t > now && t <= at { m.restart(); m.take(.Some(t)); return } }
     // It has to be done the long way, but for the pictures that nothing else needs.
     m.late = at

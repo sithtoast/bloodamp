@@ -16,16 +16,12 @@ priv const FAR_PACKED: u64 = 67_108_864
 priv const EACH: u64 = 1_000_000_000
 priv const CLOSE: u64 = 4_000_000_000
 
-/// What's found in a stream of packets: that one can start here, that sound starts and what it is, or a packet of it.
-/// `head` is all that has to be known of the sound to go on with it elsewhere, and `from` is where that was.
-pub enum Bit { Start { at: u64 }, Track { t: bloodamp.webm.Track, title: str, from: u64, head: Vec<u8> }, Packet { data: Vec<u8> } }
-
 /// What the sound comes in.
 @derive(Copy, Eq)
 priv enum Form { Unknown, Bare, Packed, Mp4, Ogg }
 
 /// Sound that started at byte `from`.
-priv struct Link { from: u64, t: bloodamp.webm.Track, title: str, head: Vec<u8> }
+priv struct Link { from: u64, t: cannula.Track, title: str, head: Vec<u8> }
 
 @derive(Copy, Eq)
 priv enum Kind { Mp3, Mp2, Aac }
@@ -65,9 +61,9 @@ pub struct Decoder {
     pub pos: u64 = 0,
     priv missed: u64 = 0,
     /// For MP4 and Ogg: what takes them apart, what was found, and how much of that is done with.
-    priv mp4: bloodamp.mp4.Flow = bloodamp.mp4.flow(),
+    priv mp4: cannula.mp4.Flow = cannula.mp4.flow(),
     priv ogg: bloodamp.pages.Flow = bloodamp.pages.flow(),
-    priv bits: Vec<Bit> = [],
+    priv bits: Vec<cannula.mp4.Bit> = [],
     priv done: u64 = 0,
     /// What the sound itself says is on.
     pub on: str = "",
@@ -139,7 +135,7 @@ priv fn Decoder.begin(mut d: Decoder) fails { korotkoff.pcm.Error } {
     let first: Vec<u8> = []
     let last: u64 = d.done
     for i in d.done + 1..d.bits.len() { match d.bits[i] { .Packet { data } => { first = data.clone(); break }, .Track { .. } => last = i, .Start { .. } => () } }
-    let was: Bit = std.mem.replace(mut d.bits[last], .Start { at: 0 })
+    let was: cannula.mp4.Bit = std.mem.replace(mut d.bits[last], .Start { at: 0 })
     d.done = last + 1
     let .Track { t, title, from, head } = move was else { return }
     let h: bloodamp.film.Heard = try { bloodamp.film.voice_of(t, first)? } catch {
@@ -304,7 +300,7 @@ priv fn Decoder.take(mut d: Decoder, came: [u8]) {
     d.raw.push_bytes(came)
     if d.form == .Unknown {
         if d.raw.len() < 189 { return }
-        d.form = if d.raw[0] == 0x47 && d.raw[188] == 0x47 { .Packed } else if bloodamp.mp4.flows(d.raw) { .Mp4 } else if korotkoff.ogg.is_ogg(d.raw) { .Ogg } else { .Bare }
+        d.form = if d.raw[0] == 0x47 && d.raw[188] == 0x47 { .Packed } else if cannula.mp4.flows(d.raw) { .Mp4 } else if korotkoff.ogg.is_ogg(d.raw) { .Ogg } else { .Bare }
     }
     if d.form != .Packed {
         let all: Vec<u8> = std.mem.replace(mut d.raw, [])
@@ -430,7 +426,7 @@ priv fn Decoder.packet(mut d: Decoder) -> Option<Vec<u8>> {
         // In MP4 each piece can say again what the sound is.
         let again: bool = d.form == .Mp4 && !d.links.is_empty() && !(d.voice is .Silent) && (match d.bits[d.done] { .Track { t, .. } => t.codec == d.links[d.link].t.codec && t.setup == d.links[d.link].t.setup, _ => false })
         if !again && d.bits[d.done] is .Track { .. } { d.turned = d.starts(); return .None }
-        let b: Bit = std.mem.replace(mut d.bits[d.done], .Start { at: 0 })
+        let b: cannula.mp4.Bit = std.mem.replace(mut d.bits[d.done], .Start { at: 0 })
         d.done += 1
         match move b { .Start { at } => if at > 0 { d.note(at) }, .Packet { data } => return .Some(data), .Track { .. } => () }
     }
