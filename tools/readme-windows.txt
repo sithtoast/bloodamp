@@ -14,4 +14,6 @@ bloodamp-console.exe is the same player for a command prompt, where it can print
 WHAT IT NEEDS
 - 64-bit Windows 10 (version 1703) or later. It has only been tested on Windows 11.
 - An Intel or AMD processor with AVX2, which most made since about 2015 have
+- If the video chip is to decode films: the driver that the graphics card's maker has for it. Without one the
+  processor does it.
 

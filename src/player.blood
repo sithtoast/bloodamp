@@ -328,8 +328,9 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
             loop { match found.try_recv() { .Ok(f) => win.hear(f), .Err(_) => break } }
             if win.take_look(now) is .Some(a) { let _ = looks.send(a) }
             p.follow_film(mut out, mut win)
-            // The pictures that are ready are from the one before. While it's paused, nothing would take them away.
-            if p.show.picked.is_some() && p.paused && !p.idle { p.show.jump(p.film_time(out)) }
+            // While it's paused, nothing would take away the pictures from the chip before.
+            if p.show.anew && p.paused && !p.idle { p.show.jump(p.film_time(out)) }
+            p.show.anew = false
             if !p.show.word.is_empty() { p.remark = p.show.word; p.show.word = "" }
             while !p.show.asks.is_empty() { let _ = asks.send(p.show.asks.remove(0) ?? bloodamp.reel.Ask.Close) }
             p.keep(mut win, false)

@@ -1,6 +1,6 @@
 # Bloodamp
 
-A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project itself contains no C code. [Angiogram](https://github.com/sithtoast/angiogram), which decodes the pictures, has a little on Linux, where it passes calls on to the video chip's driver. It runs on Linux, Windows and macOS.
+A player for music in the terminal, and for music and video in a window, written in [Blood](https://github.com/anomalyco/blood). The decoders are Blood too, and so is the code that plays the sound, opens the window and draws the letters. The project itself contains no C code. [Angiogram](https://github.com/sithtoast/angiogram), which decodes the pictures, has a little on Linux and Windows, where it passes calls on to the video chip's driver. It runs on Linux, Windows and macOS.
 
 It plays:
 
@@ -104,15 +104,15 @@ Most computers have a chip that decodes films, and Bloodamp uses it through [Ang
 | macOS | yes, unless it's interlaced | yes | no | yes, from the M3 on |
 | Linux with NVIDIA | yes | yes | yes | yes |
 | Linux with AMD or Intel | yes, unless it's interlaced | yes | yes | yes |
-| Windows | no | no | no | no |
+| Windows | yes, unless it's interlaced | yes | yes | yes |
 
 It also depends on the chip: older ones know fewer kinds. The processor decodes everything else, such as VP8, MPEG-4 and VC-1. While the chip does it, a label with the sign of a chip and its maker's name and colour is beside the film's controls: green for NVIDIA, red for AMD, blue for Intel and light grey for Apple.
 
-With several chips on Linux, the first that can decode a film does it, and NVIDIA's comes first. `--chip amd`, `--chip intel` or `--chip nvidia` begins with another. `c` goes on to the next one while a film plays, from the same picture, and says what it's called. The picture may stop for a moment then. Bloodamp remembers what you chose with `c`. If that one can't decode a film, the first that can does.
+With several chips on Linux or Windows, the first that can decode a film does it. On Linux, NVIDIA's comes first. `--chip amd`, `--chip intel` or `--chip nvidia` begins with another. `c` goes on to the next one while a film plays, from the same picture, and says what it's called. The picture may stop for a moment then. Bloodamp remembers what you chose with `c`. If that one can't decode a film, the first that can does, and if none can, `c` says so.
 
-The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
+The pictures should be the same either way. For H.264 and H.265, the processor decodes the first one too, and does the whole film if they differ. It also goes on, from the same picture, if the chip fails or a part of the film is damaged. On Windows, the chips don't say when a part of an H.264 or H.265 film is damaged, so the damage is shown until the next keyframe, which is mostly a few seconds. With an AMD chip there, some pictures can also be wrong if three or more films in AV1 play at once, and in rare cases after damaged H.264. HDR is still brought down to what a common screen shows by the processor, so a 4K film with HDR gains less than others.
 
-This is new. It was tried with real chips on a Mac, and on Linux with one from Intel and one from AMD, for all four kinds and for changing from one to the other. With NVIDIA it was only tried with a stand-in for the driver.
+This is new. It was tried with real chips on a Mac, and on Linux and Windows 11 with one from Intel and one from AMD (a Radeon RX 7900 XTX), for all four kinds and for changing from one to the other. With NVIDIA it was only tried on Linux, with a stand-in for the driver, and not at all on Windows.
 
 ## Windows
 
@@ -173,7 +173,6 @@ An app you build yourself has a signature without a name. That's enough on the M
 - Every 4K film without a hitch. Without a video chip, H.264 pictures are decoded on one processor core: at 1080p that takes a new computer 7 to 18 ms a picture. So are MPEG-4 and VC-1, at about 7 ms. H.265 uses all cores: 4K takes one with 24 of them about 7 ms, or 9 with HDR. VP9 does too, and takes 3 to 4 ms, and AV1 about 6 or 7.
 - Subtitles that are pictures, as on Blu-rays and DVDs. The list shows them, but they can't be picked. Styled ones (ASS) show as plain text: of their looks, only slanted letters and a place at the top are kept. Beside a film, only `.srt` files are found.
 - Subtitles in scripts written from right to left, such as Arabic and Hebrew, or whose letters join or stack, such as Hindi and Thai: they come out wrong
-- Decoding with the video chip on Windows
 - Showing pictures in step with the screen's refresh, so fast movement can tear
 - FLAC with 32-bit samples
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote

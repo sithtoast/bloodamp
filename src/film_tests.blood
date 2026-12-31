@@ -141,13 +141,16 @@ test "how long pictures take is counted anew with another video chip" {
     for (i, took) in [(0u64, 900u64), (1, 10), (2, 10)] { s.hear(.Picture { s: bloodamp.reel.Still { turn, at: i * 40, took } }) }
     assert s.pace() == 10
     s.hear(.Facts { turn, f: bloodamp.stats.Facts { chip: "Another" } })
-    s.hear(.Word { turn, text: "Video chip: Another", pick: .Some(bloodamp.chip.Pick { maker: .Amd, card: 129 }) })
+    s.hear(.Word { turn, text: "Video chip: Another", anew: true })
+    // It's only remembered once it has made a picture.
+    assert s.anew && s.picked is .None
+    s.hear(.Chosen { pick: bloodamp.chip.Pick { maker: .Amd, card: 129 } })
     for (i, took) in [(3u64, 700u64), (4, 20), (5, 20)] { s.hear(.Picture { s: bloodamp.reel.Still { turn, at: i * 40, took } }) }
     assert s.pace() == 20 && s.step() == 40 && s.word == "Video chip: Another" && s.facts.chip == "Another"
     // What comes of a film that's closed isn't said.
     s.word = ""
     s.close()
-    s.hear(.Word { turn, text: "Late", pick: .None })
+    s.hear(.Word { turn, text: "Late", anew: false })
     assert s.word.is_empty() && s.picked is .Some(c) && c.card == 129
 }
 

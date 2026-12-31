@@ -1,5 +1,5 @@
 /// Decodes films with the computer's video chip, as far as Angiogram knows it: Apple's on a Mac, and NVIDIA's, AMD's and
-/// Intel's on Linux. That's for H.264, H.265, VP9 and AV1.
+/// Intel's on Linux and Windows. That's for H.264, H.265, VP9 and AV1.
 ///
 /// What's shown must not depend on it. The first H.264 or H.265 picture is also decoded without the chip, and unless both
 /// are the very same, the film goes on without it. It does so too if the chip stops, or if something is damaged, which the
@@ -49,6 +49,8 @@ pub linear struct Decoder {
     pub failed: bool,
     /// Why it failed, for people.
     pub why: str,
+    /// Whether it failed because the film is interlaced.
+    pub woven: bool,
     /// How bright its numbers are, as H.273 has it, if it's for HDR.
     pub curve: u64,
 }
@@ -56,7 +58,7 @@ pub linear struct Decoder {
 /// Gets a chip ready for a track. It fails if that can't do it. `card` is its number, or 0 for the first that can.
 pub fn open(t: bloodamp.webm.Track, card: u64 = 0) -> Decoder needs { angiogram.Chip } fails { angiogram.Error } {
     let codec: angiogram.Codec = match t.codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, "V_AV1" => .Av1, _ => fail angiogram.Error { what: "that's not for the chip" } }
-    if std.os.target() is .Windows || codec == .Vp9 && std.os.target() is .MacOs { fail angiogram.Error { what: "there's no chip for that here" } }
+    if codec == .Vp9 && std.os.target() is .MacOs { fail angiogram.Error { what: "there's no chip for that here" } }
     let (size, bits, wide): (u64, u64, bool) = (0, 8, false)
     if codec == .H264 {
         let d: angiogram.h264.Decoder = angiogram.h264.decoder()
@@ -85,7 +87,7 @@ pub fn open(t: bloodamp.webm.Track, card: u64 = 0) -> Decoder needs { angiogram.
     } catch { angiogram.Error { what, .. } => .Some(what) }
     let d: Decoder = Decoder {
         plain: move plain, either: move either, codec, size, heads: heads(t.setup, codec), wide, matrix: if t.matrix == 2 { 9 } else { std.num.min(t.matrix, 255).to_u32() }, bits, shades: angiogram.h265.shades(), y: [], c: [],
-        packets: [], over: false, finished: false, times: [], weaver: bloodamp.whole.weaver(), setup: t.setup.clone(), twin: .None, proven: codec == .Vp9 || codec == .Av1, silent: 0, failed: false, why: "", curve: 2,
+        packets: [], over: false, finished: false, times: [], weaver: bloodamp.whole.weaver(), setup: t.setup.clone(), twin: .None, proven: codec == .Vp9 || codec == .Av1, silent: 0, failed: false, why: "", woven: false, curve: 2,
     }
     if wrong is .Some(what) { d.close(); fail angiogram.Error { what } }
     d
@@ -130,9 +132,12 @@ pub fn Decoder.picture(mut d: Decoder, mut p: angiogram.h264.Picture) -> Option<
             let at: u64 = d.time_of(q.at)
             if q.light is .Pq { d.curve = 16 } else if q.light is .Hlg { d.curve = 18 }
             if !d.fill(q, mut p) { d.fail("the chip's pictures aren't whole"); return .None }
-            if !d.proven && !d.prove(p) { d.fail(if q.interlaced { "it's interlaced" } else if !d.plain[0].uses_chip() { "the chip can't do this film" } else { "the chip's first picture was wrong" }); return .None }
-            if !q.interlaced && d.weaver.is_empty() { return .Some(at) }
-            d.weaver.show(bloodamp.whole.Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven: q.interlaced, top_first: q.top_first })
+            if !d.proven && !d.prove(p) { d.woven = q.interlaced; d.fail(if q.interlaced { "it's interlaced" } else if !d.plain[0].uses_chip() { "the chip can't do this film" } else { "the chip's first picture was wrong" }); return .None }
+            let (woven, top_first): (bool, bool) = (q.interlaced, q.top_first)
+            // A later one gets its memory. For 4K, new memory each time takes long.
+            if d.either.is_empty() { d.plain[0].reuse(q) } else { d.either[0].reuse(q) }
+            if !woven && d.weaver.is_empty() { return .Some(at) }
+            d.weaver.show(bloodamp.whole.Shot { p: std.mem.replace(mut p, angiogram.h264.Picture {}), at, woven, top_first })
             continue
         }
         if d.failed { return .None }
@@ -202,6 +207,9 @@ priv fn Decoder.prove(mut d: Decoder, p: angiogram.h264.Picture) -> bool needs {
     d.proven = d.plain[0].uses_chip() && t.w == p.w && t.h == p.h && t.y == p.y && t.u == p.u && t.v == p.v
     d.proven
 }
+
+/// Whether it was the chip that made the first picture, for H.264 and H.265. If it fails before that, it can't do the film at all.
+pub fn Decoder.began(d: Decoder) -> bool { d.proven }
 
 /// Whether the chip does the work. It's only known after the first picture.
 pub fn Decoder.uses_chip(d: Decoder) -> bool needs { angiogram.Chip } { if !d.either.is_empty() { d.either[0].uses_chip() } else { d.proven && d.plain[0].uses_chip() } }
@@ -318,6 +326,22 @@ pub fn first(all: [Pick], wish: Pick) -> u64 {
     0
 }
 
+/// The next one after `now`, without those in `unfit`, which can't do the film after all.
+pub fn after(all: [Pick], unfit: Vec<u64>, now: u64) -> Option<u64> {
+    for i in 1..all.len() {
+        let n: u64 = (now + i) % all.len()
+        if !unfit.contains(n) { return .Some(n) }
+    }
+    .None
+}
+
+/// Which ones can't do a film that's interlaced. Only NVIDIA's chips can, and not on Windows.
+pub fn not_woven(all: [Pick]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..all.len() { if all[i].maker != .Nvidia || std.os.target() is .Windows { out.push(i) } }
+    out
+}
+
 priv fn same(a: str, b: str) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if std.text.ascii_lower(a.byte(i)) != std.text.ascii_lower(b.byte(i)) { return false } }
@@ -333,7 +357,6 @@ pub fn meant(name: str) -> Option<Maker> {
 /// Why there's no chip for a kind that `fit` knows none for.
 pub fn lack(codec: str, known: Option<Vec<angiogram.ChipInfo>>) -> str {
     if !can(codec) { return "not used for ${bloodamp.film.named(codec)}" }
-    if std.os.target() is .Windows { return "not used on Windows yet" }
     if known is .Some(all) { if !all.is_empty() { return "${all[0].name} isn't used for ${bloodamp.film.named(codec)}" } }
     "none was found that can be used"
 }
@@ -343,9 +366,9 @@ priv fn can(codec: str) -> bool { match codec { "V_VP9" => !(std.os.target() is 
 
 priv fn kind_of(codec: str) -> angiogram.Codec { match codec { "V_MPEG4/ISO/AVC" => .H264, "V_MPEGH/ISO/HEVC" => .Hevc, "V_VP9" => .Vp9, _ => .Av1 } }
 
-/// Whose chip has this name. NVIDIA's have no number, as they aren't reached by one.
+/// Whose chip has this name. On Linux, NVIDIA's have no number, as they aren't reached by one. Windows has one for each.
 pub fn named(name: str, card: u64) -> Maker {
-    if card == 0 { return .Nvidia }
+    if card == 0 || std.os.target() is .Windows && name.contains("NVIDIA") { return .Nvidia }
     if name.contains("Intel") { return .Intel }
     if name.contains("AMD") || name.contains("Radeon") { return .Amd }
     .Nobody
