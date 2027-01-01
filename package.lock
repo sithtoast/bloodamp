@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "angiogram"
       url: "https://github.com/sithtoast/angiogram"
-      version: "0.9.0"
-      ref: "refs/tags/v0.9.0"
-      commit: "c606b94c50be2c6d99c76112870847141b948290"
-      hash: "blake3:18e4922015aede76832cc7479e7cd03177b3c18b538474e7754c93684a8c1811"
+      version: "0.10.0"
+      ref: "refs/tags/v0.10.0"
+      commit: "1e55f325011ed448214501197f2288a3bf3443c9"
+      hash: "blake3:3cc1d7c71de6cc82c1af2e8d3af3beb2ff3e323d583c6ee2599085ea95baa887"
       caps: [.Scheduler]
       allow_ffi: true
       allow_callbacks: ["angiogram_got_frame", "angiogram_got_picture", "angiogram_nvidia_coded", "angiogram_nvidia_header", "angiogram_nvidia_shown"]
