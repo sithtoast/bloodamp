@@ -2,7 +2,7 @@
 Package {
     name: "bloodamp"
     version: "0.7.0"
-    toolchain: "0.0.22"
+    toolchain: "0.0.30"
     entry: "bloodamp.main"
     caps: [.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]
     deps: [
@@ -18,12 +18,13 @@ Package {
         // Fetches what's opened by its address on the web.
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        // Reads the certificates that the system trusts.
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
     ]
-    // What Blood's own packages under that one may do. `tls` reads the certificates that the system trusts.
+    // What Blood's own packages under that one may do.
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] },
-        Grant { via: ["http", "tls"], caps: [.Fs] },
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] },
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] },
     ]
     // Functions of Windows and macOS themselves, for those versions. The Linux one calls none of its own, only Ferritin's.
     ffi: Ffi {

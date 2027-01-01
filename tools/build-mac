@@ -26,6 +26,9 @@ blood=$(tools/env sh -c 'command -v blood') || { echo "build-mac: there is no Bl
 blood=$(cd "$(dirname "$(realpath "$blood")")" && pwd)
 [ -e "$blood/LICENSE" ] || blood=$(dirname "$blood")
 [ -e "$blood/LICENSE" ] || blood=$HOME/.blood/default
+# With several versions installed, that command is the default one's, and hands over to the one that package.blood asks for.
+version_used=$(tools/env blood --version | sed -n 's/^blood \([^ ]*\).*/\1/p')
+[ ! -e "$HOME/.blood/toolchains/v$version_used/LICENSE" ] || blood=$HOME/.blood/toolchains/v$version_used
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 top=bloodamp-$version-macos-arm64

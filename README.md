@@ -17,7 +17,7 @@ Bloodamp plays music in the terminal, and music and films in a window. It's writ
 
 [Download it](https://github.com/sithtoast/bloodamp/releases) for Linux, Windows or macOS, and unpack the whole folder. `README.txt` in it says how to start.
 
-Or build it on Linux or a Mac, with Blood 0.0.22. [Systems](docs/systems.md) says what else that needs, and how to build it for Windows.
+Or build it on Linux or a Mac, with Blood 0.0.30. [Systems](docs/systems.md) says what else that needs, and how to build it for Windows.
 
 ```sh
 tools/build

@@ -4,7 +4,7 @@
 # It downloads nothing but what package.blood depends on. WSL fetches that, with tools/env's Blood and Git, as blood.exe
 # would need Git for Windows. It needs, on the Windows side:
 #   Visual Studio's C++ Build Tools with a Windows SDK
-#   BLOODAMP_TOOLS   a folder with Blood 0.0.22 in blood/ and Clang in llvm/, as palscape-blood's
+#   BLOODAMP_TOOLS   a folder with Blood 0.0.30 in blood/ and Clang in llvm/, as palscape-blood's
 #                    tools/build-windows.sh makes (default: src\palscape-blood\tools)
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,14 +18,15 @@ done
 work=$dir/build
 mkdir -p "$work" "$dir/app/licenses"
 # Fetched on a Linux disk, as Blood doesn't accept what it gets on a Windows one, and then copied. Blood checks
-# itself that all of it is there.
+# itself that all of it is there, and wants it outside the folder that it builds in.
+rm -rf "$work/pkgs"
 pkgs=$(mktemp -d)
 trap 'rm -rf "$pkgs"' EXIT
 BLOOD_PKG_CACHE="$pkgs" tools/env blood pkg fetch >/dev/null
-rsync -rt --delete --exclude=/git "$pkgs/" "$work/pkgs/"
+rsync -rt --delete --exclude=/git "$pkgs/" "$dir/pkgs/"
 rsync -rt --delete src "$work/"
 cp package.blood package.lock "$work/"
-export BLOOD_CC="$tools/llvm/bin/clang.exe" BLOOD_PKG_CACHE="$work/pkgs" WSLENV="${WSLENV:-}:BLOOD_CC/p:BLOOD_PKG_CACHE/p"
+export BLOOD_CC="$tools/llvm/bin/clang.exe" BLOOD_PKG_CACHE="$dir/pkgs" WSLENV="${WSLENV:-}:BLOOD_CC/p:BLOOD_PKG_CACHE/p"
 # Films need about 15% less processor time when Blood optimizes the program as a whole.
 (cd "$work" && "$tools/blood/bin/blood.exe" test && "$tools/blood/bin/blood.exe" build bloodamp.main --lto full -o bloodamp-console.exe)
 

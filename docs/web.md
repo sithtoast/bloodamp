@@ -10,7 +10,7 @@
 
 An address has to be that of the file itself, starting with `https://` or `http://`. The page around it won't do. A film starts as soon as its beginning is there, and can be moved about in if its server allows that. Music is fetched whole first. If the connection breaks, Bloodamp tries again for a while and then pauses, and Space has another go. Nothing is written to disk.
 
-Fetching is done by Blood's own packages, so that's all Blood too. They're young, and their encryption hasn't been checked by outside experts: don't rely on it for anything secret. They only know TLS 1.3 and IPv4, so some older servers can't be reached.
+Fetching is done by Blood's own packages, so that's all Blood too. They're young, and their encryption hasn't been checked by outside experts: don't rely on it for anything secret. They only know TLS 1.3, so some older servers can't be reached.
 
 ## Radio stations
 
