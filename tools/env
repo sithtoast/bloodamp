@@ -7,6 +7,9 @@ if [ "$(uname)" = Darwin ]; then
     exec "$@"
 fi
 export BLOOD_UI_D="$HOME/.local/blood-ui"
-export PATH="$HOME/.local/blood:$PATH" BLOOD_CC=/usr/local/bin/clang LD_LIBRARY_PATH=/usr/local/lib64
+# The Blood that package.blood asks for, if it has a folder of its own beside others.
+blood="$HOME/.local/blood-$(sed -n 's/^    toolchain: "\(.*\)"$/\1/p' "$(dirname "$0")/../package.blood")"
+[ -e "$blood/blood" ] || blood="$HOME/.local/blood"
+export PATH="$blood:$PATH" BLOOD_CC=/usr/local/bin/clang LD_LIBRARY_PATH=/usr/local/lib64
 exec unshare --user --map-root-user --mount sh -c \
     'mount -t overlay overlay -o "lowerdir=$BLOOD_UI_D/local:/usr/local" /usr/local && exec "$@"' sh "$@"

@@ -19,19 +19,22 @@ win=$(mktemp -d "$temp/bloodamp-pack.XXXXXX")
 trap 'rm -rf "$work" "$win"' EXIT
 tools_win=${BLOODAMP_TOOLS:-$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")/src/palscape-blood/tools}
 
+blood=$(tools/env sh -c 'dirname "$(command -v blood)"')
+
 # Both at once: they share nothing but the source.
 tools/build-windows "$win" >"$work/windows.log" 2>&1 & windows=$!
 mkdir "$work/src" "$work/out" "$work/pkgs"
 cp -r src package.blood package.lock "$work/src/"
 # Fetched out here, so the container needs no Git.
 BLOOD_PKG_CACHE="$work/pkgs" tools/env blood pkg fetch >/dev/null
-docker run --rm -v "$work/src:/src:ro" -v "$work/out:/out" -v "$HOME/.local/blood:/blood:ro" -v "$work/pkgs:/pkgs" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
+docker run --rm -v "$work/src:/src:ro" -v "$work/out:/out" -v "$blood:/blood:ro" -v "$work/pkgs:/pkgs:ro" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
     dnf -yq --setopt=install_weak_deps=False install clang lld
-    cp -r /blood /tools; cp -r /src /build; cd /build
-    export BLOOD_CC=/usr/bin/clang BLOOD_PKG_CACHE=/pkgs PATH="/tools:$PATH"
+    # Copies, as Blood only takes packages that belong to whoever runs it.
+    cp -r /blood /tools; cp -r /src /build; cp -r /pkgs /packages; cd /build
+    export BLOOD_CC=/usr/bin/clang BLOOD_PKG_CACHE=/packages PATH="/tools:$PATH"
     blood test
     blood build bloodamp.main --lto full -o /out/bloodamp
-    chown -R "$OWNER" /out /pkgs' >"$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; wait $windows || true; exit 1; }
+    chown -R "$OWNER" /out' >"$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; wait $windows || true; exit 1; }
 wait $windows || { cat "$work/windows.log" >&2; exit 1; }
 
 grep -h "^ok listed" "$work/linux.log" "$work/windows.log"
@@ -53,7 +56,7 @@ fill() {
     sed "s/@VERSION@/$version/g" "tools/readme-${1%%-*}.txt" >"$dir/README.txt"
     sed "s/@VERSION@/$version/g" tools/readme-all.txt >>"$dir/README.txt"
 }
-fill linux-x86_64 "$HOME/.local/blood"
+fill linux-x86_64 "$blood"
 cp "$work/out/bloodamp" "$dir/"
 fill windows-x86_64 "$tools_win/blood"
 cp "$win/app/bloodamp.exe" "$win/app/bloodamp-console.exe" "$dir/"
