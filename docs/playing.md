@@ -1,0 +1,47 @@
+# Playing
+
+[Back to the README](../README.md)
+
+What the window, its browser and the command line can do. The keys are in the [README](../README.md#play).
+
+- [The window](#the-window)
+- [The browser](#the-browser)
+- [Playlists](#playlists)
+- [On the command line](#on-the-command-line)
+- [What it remembers](#what-it-remembers)
+
+## The window
+
+`./bloodamp --window FILE or FOLDER...` opens a window instead, with a spectrum and the list of songs. The keys are the same. Click a song to play it, drag the two sliders, and scroll over the volume to change it. The window stays open when the list is over.
+
+Songs with the same sample rate and number of channels follow each other without a gap. Others have a short pause between them.
+
+`i` says which version this is, and which versions of its packages it's made with: Cannula, Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar. A click on one of the three in gold opens its page on GitHub in your web browser, on Linux with `xdg-open`. A click on the drop above them swaps the gold for red, and back.
+
+Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer, and the macOS one from Finder.
+
+## The browser
+
+The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
+
+The star at the end of the path, or `*`, makes the folder in view a favorite, and takes that back. Favorites are the first buttons at the top, as many as there's room for. With nothing playing, the browser opens in the folder that you were in the last time.
+
+The browser remembers what was in the last 40 folders until Bloodamp is closed, so going back to one takes no time, even on another computer. The round arrow beside the star, or F5, reads the folder in view again. One that was read more than five minutes ago is read again by itself, and stays in view until that's done.
+
+At the top of the browser is a box for a web address, which `u` goes to directly. It takes the path of a folder too, and goes there, or of a file, and plays it. That can start with `~` for your own folder, or at the folder in view, as `Films/Old` or `..` do. A copied address can be pasted anywhere in the window with Ctrl+V, or Command+V on a Mac, and it plays. On Linux and macOS a link can also be dropped on the window.
+
+## Playlists
+
+`p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list. In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
+
+## On the command line
+
+`--volume` and `--start` set how loud and where it begins, `--chip` says [whose video chip](films.md#the-video-chip) to use, `--info` shows what files are, and `--wav OUT` decodes a song to a file, of up to 4 GB. `--help` lists them.
+
+## What it remembers
+
+The volume, the video chip you chose, whether the statistics are shown, gold or red in `i`, your favorite folders and the last one in the browser are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
+
+- Linux: `~/.config/bloodamp/settings.txt`, or in `$XDG_CONFIG_HOME`
+- macOS: `~/Library/Application Support/Bloodamp/settings.txt`
+- Windows: `%APPDATA%\Bloodamp\settings.txt`
