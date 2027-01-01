@@ -45,7 +45,7 @@ pub fn Flow.go(mut f: Flow, head: [u8], at: u64) {
 }
 
 /// Takes in what comes next, and adds what's in it to `out`.
-pub fn Flow.feed(mut f: Flow, d: [u8], mut out: Vec<bloodamp.air.Bit>) {
+pub fn Flow.feed(mut f: Flow, d: [u8], mut out: Vec<cannula.mp4.Bit>) {
     f.raw.push_bytes(d)
     while f.step(mut out) {}
     if f.used > 65536 { let rest: Vec<u8> = f.raw[f.used..].to_vec(); f.at += f.used; f.raw = rest; f.used = 0 }
@@ -63,7 +63,7 @@ priv fn Flow.sum(mut f: Flow, d: [u8]) -> u32 {
 }
 
 /// Goes past the next page. False if more has to come for that.
-priv fn Flow.step(mut f: Flow, mut out: Vec<bloodamp.air.Bit>) -> bool {
+priv fn Flow.step(mut f: Flow, mut out: Vec<cannula.mp4.Bit>) -> bool {
     let have: u64 = f.raw.len() - f.used
     if have < 27 { return false }
     if !(f.raw[f.used..f.used + 4].eq(b"OggS") && f.raw[f.used + 4] == 0) { f.used += 1; return true }
@@ -80,7 +80,7 @@ priv fn Flow.step(mut f: Flow, mut out: Vec<bloodamp.air.Bit>) -> bool {
 }
 
 /// Takes in a page whose contents start at `start`, and which is at `here` in the stream.
-priv fn Flow.take(mut f: Flow, d: [u8], start: u64, here: u64, mut out: Vec<bloodamp.air.Bit>) {
+priv fn Flow.take(mut f: Flow, d: [u8], start: u64, here: u64, mut out: Vec<cannula.mp4.Bit>) {
     let flags: u8 = d[5]
     let serial: u32 = std.bytes.load_u32_le(d, 14)
     let number: u32 = std.bytes.load_u32_le(d, 18)
@@ -121,7 +121,7 @@ priv fn Flow.take(mut f: Flow, d: [u8], start: u64, here: u64, mut out: Vec<bloo
     f.open = whole && start > 27 && d[start - 1] == 255
 }
 
-priv fn Flow.packet(mut f: Flow, move p: Vec<u8>, mut out: Vec<bloodamp.air.Bit>) {
+priv fn Flow.packet(mut f: Flow, move p: Vec<u8>, mut out: Vec<cannula.mp4.Bit>) {
     if f.ready { out.push(.Packet { data: p }); return }
     // FLAC doesn't always say how many there are before the sound.
     let sound: bool = f.kind == .Flac && !f.heads.is_empty() && p[0] == 0xff
@@ -131,7 +131,7 @@ priv fn Flow.packet(mut f: Flow, move p: Vec<u8>, mut out: Vec<bloodamp.air.Bit>
     if !done { return }
     f.ready = true
     let info: korotkoff.pcm.Info = korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 0, channels: 0 } }
-    let t: bloodamp.webm.Track = bloodamp.webm.Track { kind: 2 }
+    let t: cannula.Track = cannula.Track { kind: 2 }
     match f.kind {
         .Vorbis => {
             t.codec = "A_VORBIS"

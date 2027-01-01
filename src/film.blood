@@ -31,7 +31,7 @@ pub struct Decoder {
     pub info: korotkoff.pcm.Info,
     /// The track to show and what it looks like, if there's one that can be shown.
     pub shape: Option<Shape> = .None,
-    priv reader: bloodamp.reader.Reader,
+    priv reader: cannula.Reader,
     /// The sound's track. Without one, or once it's over, there's silence until the pictures end.
     priv track: u64 = 0,
     priv voice: Voice = .Silent,
@@ -66,19 +66,20 @@ pub struct Decoder {
 /// What makes the sound.
 pub enum Voice { Vorbis { d: korotkoff.vorbis.Decoder }, Aac { d: korotkoff.aac.Decoder }, Ac3 { d: korotkoff.ac3.Decoder }, Mp2 { d: korotkoff.mp2.Packets }, Mp3 { d: korotkoff.mp3.Packets }, Flac { d: korotkoff.flac.Decoder }, Dts { d: korotkoff_lgpl.dts.Decoder }, TrueHd { d: korotkoff_lgpl.truehd.Decoder }, Opus { d: korotkoff.opus.Decoder }, Alac { d: korotkoff.alac.Decoder }, Silent }
 
-pub fn is_film(d: [u8]) -> bool { bloodamp.reader.is_film(d) }
+pub fn is_film(d: [u8]) -> bool { cannula.is_film(d) }
 
 /// A codec's name for people.
 pub fn named(codec: str) -> str {
     match codec {
         "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "H.265", "V_MPEG4/ISO/ASP" => "MPEG-4", "V_VC1" => "VC-1",
         "A_VORBIS" => "Vorbis", "A_OPUS" => "Opus", "A_FLAC" => "FLAC", "A_ALAC" => "ALAC", "A_MPEG/L3" => "MP3", "A_EAC3" => "E-AC-3", "A_TRUEHD" => "TrueHD", "A_MLP" => "MLP", "A_MPEG/L2" => "MP2",
+        "V_LOCKED" => "locked pictures", "A_LOCKED" => "locked sound", "V_UNKNOWN" => "unknown pictures", "A_UNKNOWN" => "unknown sound",
         _ => if codec.starts_with("A_AAC") { "AAC" } else if codec.starts_with("A_DTS") { "DTS" } else if codec.starts_with("A_AC3") { "AC-3" } else { codec.clone() },
     }
 }
 
 /// Asks VP9 and AV1 pictures about themselves, since files say little of them, and MPEG-4 and VC-1 if the file says nothing.
-pub fn learn(mut r: bloodamp.reader.Reader) needs { std.sys.Fs } {
+pub fn learn(mut r: cannula.Reader) needs { std.sys.Fs } {
     for i in 0..r.tracks.len() {
         if r.tracks[i].packed { continue }
         if r.tracks[i].codec == "V_AV1" { learn_av1(mut r, i); continue }
@@ -101,7 +102,7 @@ pub fn learn(mut r: bloodamp.reader.Reader) needs { std.sys.Fs } {
 priv fn starts_vc1(p: [u8]) -> bool { angiogram.vc1.is_key(p, p) }
 
 /// The same for AV1, which says it before its first picture, and mostly in the file as well.
-priv fn learn_av1(mut r: bloodamp.reader.Reader, i: u64) needs { std.sys.Fs } {
+priv fn learn_av1(mut r: cannula.Reader, i: u64) needs { std.sys.Fs } {
     let told: Option<(u64, u64, u64, u64, bool)> = if r.tracks[i].setup.len() > 4 { angiogram.av1.look(r.tracks[i].setup[4..]) } else { .None }
     if told.is_none() { let number: u64 = r.tracks[i].number; told = angiogram.av1.look(first(mut r, number, angiogram.av1.is_key)) }
     let .Some((w, h, curve, matrix, full)) = told else { r.tracks[i].packed = true; return }
@@ -112,7 +113,7 @@ priv fn learn_av1(mut r: bloodamp.reader.Reader, i: u64) needs { std.sys.Fs } {
 }
 
 /// The track of pictures to show: the first that can be, or the first.
-pub fn pictures(r: bloodamp.reader.Reader) -> Option<u64> {
+pub fn pictures(r: cannula.Reader) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..r.tracks.len() {
         if r.tracks[i].kind != 1 { continue }
@@ -123,7 +124,7 @@ pub fn pictures(r: bloodamp.reader.Reader) -> Option<u64> {
 }
 
 /// What a track's pictures look like, if they can be shown.
-pub fn shape(t: bloodamp.webm.Track) -> Option<Shape> {
+pub fn shape(t: cannula.Track) -> Option<Shape> {
     let (w, h, matrix, full, wide, high) = (t.w, t.h, t.matrix, t.full, 0u64, 0u64)
     let hdr: bool = false
     if t.packed { return .None }
@@ -209,8 +210,8 @@ priv fn voice(d: [u8]) -> korotkoff.vorbis.Decoder fails { korotkoff.pcm.Error }
 }
 
 /// The first packet of a track that's whole, for sound that files say little about but whose packets say it all.
-priv fn first(mut r: bloodamp.reader.Reader, number: u64, whole: fn([u8]) -> bool) -> Vec<u8> needs { std.sys.Fs } {
-    let from: bloodamp.reader.Place = r.place(number)
+priv fn first(mut r: cannula.Reader, number: u64, whole: fn([u8]) -> bool) -> Vec<u8> needs { std.sys.Fs } {
+    let from: cannula.Place = r.place(number)
     let p: Vec<u8> = []
     for _ in 0..300u64 { if r.next(number, mut p).is_none() || whole(p) { break } }
     r.go_back(number, from)
@@ -223,7 +224,7 @@ priv fn is_mpeg(p: [u8]) -> bool { korotkoff.mp2.is_frame(p) || korotkoff.mp3.is
 pub struct Heard { voice: Voice, format: korotkoff.pcm.Format, name: str }
 
 /// Finds out how to play the sound of a track.
-priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+priv fn hear(mut r: cannula.Reader, t: cannula.Track) -> Heard needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     // Some say what they are only in their packets.
     let p: Vec<u8> = if t.packed { [] }
         else if is_dolby(t.codec) { first(mut r, t.number, korotkoff.ac3.is_ac3) }
@@ -238,7 +239,7 @@ priv fn hear(mut r: bloodamp.reader.Reader, t: bloodamp.webm.Track) -> Heard nee
 priv fn is_dolby(codec: str) -> bool { codec.starts_with("A_AC3") || codec == "A_EAC3" }
 
 /// The same for a track that has `p` as its first whole packet.
-pub fn voice_of(t: bloodamp.webm.Track, p: [u8]) -> Heard fails { korotkoff.pcm.Error } {
+pub fn voice_of(t: cannula.Track, p: [u8]) -> Heard fails { korotkoff.pcm.Error } {
     if t.packed { fail korotkoff.pcm.Error { why: "" } }
     if t.codec == "A_VORBIS" { let v: korotkoff.vorbis.Decoder = voice(t.setup)?; return Heard { format: v.info.format, voice: .Vorbis { d: v }, name: "Vorbis" } }
     if t.codec.starts_with("A_AAC") {
@@ -288,7 +289,7 @@ pub fn open(path: str) -> Decoder needs { std.sys.Fs } fails { korotkoff.pcm.Err
 
 /// The same, with the sound that someone would like if there's a choice.
 pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
-    let r: bloodamp.reader.Reader = bloodamp.reader.open(path)?
+    let r: cannula.Reader = try { cannula.open(path)? } catch { cannula.Error { why } => fail korotkoff.pcm.Error { why } }
     learn(mut r)
     let shown: Option<Shape> = .None
     let picture: str = ""
@@ -303,7 +304,7 @@ pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys
     let sound: str = ""
     let track: u64 = 0
     for i in bloodamp.tracks.voices(r.tracks, like) {
-        let t: bloodamp.webm.Track = r.tracks[i].clone()
+        let t: cannula.Track = r.tracks[i].clone()
         heard = try { .Some(hear(mut r, t)?) } catch {
             korotkoff.pcm.Error { why } => { if sound.is_empty() { sound = if why == "its sound is damaged" { "damaged sound" } else { named(t.codec) } }; .None },
         }
@@ -321,7 +322,7 @@ pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys
     let artist: str = r.artist.clone()
     let words: Vec<bloodamp.words.List> = []
     for t in r.tracks {
-        if t.kind != bloodamp.webm.WORDS { continue }
+        if t.kind != cannula.WORDS { continue }
         words.push(bloodamp.words.List {
             track: t.number, codec: t.codec.clone(), name: t.name.clone(), tongue: bloodamp.tongue.name(t.tongue), forced: t.forced, marked: t.marked,
             bad: !bloodamp.words.is_text(t.codec) || t.packed && !t.zipped,
@@ -364,9 +365,9 @@ priv fn Decoder.take_voice(mut d: Decoder, track: u64, move h: Heard) {
 pub fn Decoder.choose_voice(mut d: Decoder, track: u64) needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     for i in 0..d.reader.tracks.len() {
         if d.reader.tracks[i].number != track || d.reader.tracks[i].kind != 2 { continue }
-        let t: bloodamp.webm.Track = d.reader.tracks[i].clone()
+        let t: cannula.Track = d.reader.tracks[i].clone()
         // What it is can be told from its first packet. It may have none where the film is now.
-        let from: bloodamp.reader.Place = d.reader.place(d.track)
+        let from: cannula.Place = d.reader.place(d.track)
         d.reader.seek(track, 0)
         let h: Heard = try { hear(mut d.reader, t)? } catch {
             korotkoff.pcm.Error { why } => { d.reader.go_back(d.track, from); d.mute.push(track); fail korotkoff.pcm.Error { why } },

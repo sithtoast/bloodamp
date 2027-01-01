@@ -90,8 +90,8 @@ test "which sound and words a film starts with" {
     assert bloodamp.tracks.first_words([signs.clone(), file.clone()], bloodamp.tracks.Like { words: .In { tongue: "Czech", forced: false } }, "English") is .Some(i) && i == 1
     assert bloodamp.tracks.first_words([signs.clone(), word.clone()], bloodamp.tracks.Like { words: .In { tongue: "German", forced: false } }, "English") is .Some(i) && i == 1
 
-    let a: bloodamp.webm.Track = bloodamp.webm.Track { kind: 2, tongue: "eng", marked: false }
-    let b: bloodamp.webm.Track = bloodamp.webm.Track { kind: 2, tongue: "fre", marked: true }
+    let a: cannula.Track = cannula.Track { kind: 2, tongue: "eng", marked: false }
+    let b: cannula.Track = cannula.Track { kind: 2, tongue: "fre", marked: true }
     assert bloodamp.tracks.voices([a.clone(), b.clone()], none) == [1, 0]
     assert bloodamp.tracks.voices([a.clone(), b.clone()], bloodamp.tracks.Like { voice: "English" }) == [0, 1]
 }
@@ -149,12 +149,12 @@ priv fn wordy() -> Vec<u8> {
 }
 
 /// Feeds what has been passed to the lists it's for.
-priv fn hand_out(mut r: bloodamp.reader.Reader, mut l: Vec<bloodamp.words.List>) { for a in r.take_asides() { for i in 0..l.len() { if l[i].track == a.track { l[i].feed(a.data, a.at, a.lasts) } } } }
+priv fn hand_out(mut r: cannula.Reader, mut l: Vec<bloodamp.words.List>) { for a in r.take_asides() { for i in 0..l.len() { if l[i].track == a.track { l[i].feed(a.data, a.at, a.lasts) } } } }
 
 test "words are found on the way through a Matroska file, and after a jump" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         std.sys.Fs.write("/w.mkv", wordy())?
-        let r: bloodamp.reader.Reader = bloodamp.reader.open("/w.mkv")?
+        let r: cannula.Reader = cannula.open("/w.mkv")?
         assert r.tracks.len() == 4
         assert r.tracks[0].tongue == "fre" && r.tracks[1].tongue == "eng" && r.tracks[2].tongue == "de-AT"
         assert r.tracks[1].forced && r.tracks[1].name == "Signs" && r.tracks[1].marked && !r.tracks[3].marked && r.tracks[2].zipped
@@ -169,7 +169,7 @@ test "words are found on the way through a Matroska file, and after a jump" {
         assert l[2].lines.len() == 1 && l[2].lines[0].text == "One, two\nthree"
 
         // The first is still there when only what comes after it has been read, and the sound goes on from the same place.
-        let s: bloodamp.reader.Reader = bloodamp.reader.open("/w.mkv")?
+        let s: cannula.Reader = cannula.open("/w.mkv")?
         let m: Vec<bloodamp.words.List> = [list(2, "S_TEXT/UTF8"), list(3, "S_TEXT/UTF8")]
         while s.next(1, mut d) is .Some(t) { if t >= 2_000_000_000 { break } }
         s.keep([2, 3, 4])
@@ -186,7 +186,7 @@ test "words are found on the way through a Matroska file, and after a jump" {
 test "words that were left out of a jump are found when they're asked for" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         std.sys.Fs.write("/w.mp4", wordy_mp4())?
-        let r: bloodamp.reader.Reader = bloodamp.reader.open("/w.mp4")?
+        let r: cannula.Reader = cannula.open("/w.mp4")?
         let here: Vec<u8> = []
         r.keep([2])
         r.seek(1, 2_000_000_000)
@@ -227,7 +227,7 @@ priv fn wordy_mp4() -> Vec<u8> {
 test "words are found in an MP4 file" {
     provide { std.sys.Fs = std.sys.MemFs() } {
         std.sys.Fs.write("/w.mp4", wordy_mp4())?
-        let r: bloodamp.reader.Reader = bloodamp.reader.open("/w.mp4")?
+        let r: cannula.Reader = cannula.open("/w.mp4")?
         assert r.tracks.len() == 2 && r.tracks[0].tongue == "fra" && r.tracks[1].tongue == "deu" && r.tracks[1].codec == "S_TX3G"
         assert r.tracks[0].marked && !r.tracks[1].marked
         r.keep([2])
@@ -257,7 +257,7 @@ test "damaged words do no harm" {
             for _ in 0..1 + round % 5 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); let at: u64 = (seed >> 33) % d.len(); d[at] = (seed >> 24 & 255).to_u8() }
             if round % 7 == 0 { d.truncate((seed >> 33) % d.len()) }
             std.sys.Fs.write("/x", d)?
-            let r: bloodamp.reader.Reader = try { bloodamp.reader.open("/x")? } catch { _ => continue }
+            let r: cannula.Reader = try { cannula.open("/x")? } catch { _ => continue }
             r.keep([2, 3, 4])
             let l: Vec<bloodamp.words.List> = [list(2, "S_TEXT/UTF8"), list(3, "S_TX3G"), list(4, "S_TEXT/ASS")]
             r.seek(1, 2_500_000_000)
