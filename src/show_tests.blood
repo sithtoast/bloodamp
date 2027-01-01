@@ -18,6 +18,27 @@ test "pictures that nobody could have seen don't count as skipped" {
     assert hurried(false) == 0
 }
 
+test "the picture that's left from behind a hidden window doesn't count once it's back" {
+    let s: Show = new()
+    s.open(0, "/a.mkv", .Some(bloodamp.film.Shape { w: 16, h: 16 }), 0)
+    for i in 0..5u64 { s.hear(still(i * 40)) }
+    s.tick(0)
+    s.fresh = false
+    // Nobody draws this one, as the window is hidden.
+    s.watched = false
+    s.tick(40_000_000)
+    s.watched = true
+    s.tick(80_000_000)
+    assert s.skipped == 0
+    // This one could have been seen.
+    s.tick(120_000_000)
+    assert s.skipped == 1
+    // And one that came before the window was hidden is nobody's loss either.
+    s.watched = false
+    s.tick(160_000_000)
+    assert s.skipped == 1 && s.ahead() == 0
+}
+
 test "half the volume sounds like half" {
     let full: f64 = bloodamp.pulse.FULL_VOLUME.to_f64()
     assert bloodamp.player.loudness(0) == 0 && bloodamp.player.loudness(100) == bloodamp.pulse.FULL_VOLUME && bloodamp.player.loudness(1) > 0
