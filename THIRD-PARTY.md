@@ -204,7 +204,7 @@ They were rewritten as Blood in 2026, some of them rearranged. No code was copie
 
 The rest of Korotkoff LGPL is Copyright (C) 2026 William Holt, and under the same licence. Its text is in [licenses/LGPL-2.1.txt](licenses/LGPL-2.1.txt). It lets what's under it become part of a program under the GNU General Public License, as Bloodamp is.
 
-Angiogram, Korotkoff and [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan, are in every version. All three are under this licence:
+Angiogram, Korotkoff, [Cannula](https://github.com/sithtoast/cannula), which opens films, and [Ferritin](https://github.com/sithtoast/ferritin), which draws with Metal and Vulkan, are in every version. All four are under this licence:
 
 > MIT License
 >

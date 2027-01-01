@@ -1,6 +1,8 @@
 # Changelog
 
-## Not released yet
+## 0.7.0 - 2027-01-01
+
+Pausing and jumping no longer skip pictures on Linux, and FLAC plays with up to 32 bits.
 
 - Pictures are decoded by [Angiogram](https://github.com/sithtoast/angiogram) 0.10.0 now. That's for NVIDIA's chips on Windows: in Angiogram's own test, films in AV1 ended the program with a GeForce RTX 5090, and a rare kind, stored narrower than it's shown, looked wrong. Both are right now.
 - MKV, WebM, MP4 and MOV files are opened by [Cannula](https://github.com/sithtoast/cannula) 0.1.0 now, a package that began as the readers here. Films look and sound just as before. `i` in the window lists it, too.
