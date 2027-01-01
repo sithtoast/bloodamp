@@ -5,6 +5,7 @@
 - Pictures are decoded by [Angiogram](https://github.com/sithtoast/angiogram) 0.10.0 now. That's for NVIDIA's chips on Windows: in Angiogram's own test, films in AV1 ended the program with a GeForce RTX 5090, and a rare kind, stored narrower than it's shown, looked wrong. Both are right now.
 - MKV, WebM, MP4 and MOV files are opened by [Cannula](https://github.com/sithtoast/cannula) 0.1.0 now, a package that began as the readers here. Films look and sound just as before. `i` in the window lists it, too.
 - MPEG-4 films in MKV play under more of the names that old programs gave it, such as `M4S2` and `3IV2`.
+- FLAC with 25 to 32 bits a sample plays, alone and in films. Sound is decoded by [Korotkoff](https://github.com/sithtoast/korotkoff) 0.5.0 now, and all other sound is just as before.
 
 ## 0.6.0 - 2026-12-30
 
