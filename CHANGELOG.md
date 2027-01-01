@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 - 2027-01-01
+
+Files and stations on the web play over IPv6, too.
+
+- A web address whose server is reached over IPv6 plays now. Before, Bloodamp said "its server can't be reached" when that was the only way there.
+- Built with [Blood](https://github.com/anomalyco/blood) 0.0.30. To build it yourself, you need that version, and on a Mac also Apple's Clang 17 or newer, from Xcode's Command Line Tools. Films, music and the window are as in 0.7.0.
+
 ## 0.7.0 - 2027-01-01
 
 Pausing and jumping no longer skip pictures on Linux, and FLAC plays with up to 32 bits.
