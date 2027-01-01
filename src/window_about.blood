@@ -8,10 +8,10 @@ priv const SIGN: f32 = 72.0
 pub const SIGN_TOP: f32 = 18.0
 /// The room between the three packages that the sign stands for and the others.
 priv const ABOUT_GAP: f32 = 8.0
-/// What's behind those three, in gold and in red: its light top, the colour it is, and its dark foot. And what's written on it.
-priv const GOLD: [u32; 3] = [0xffe9a0, 0xe9b030, 0xc98c1a]
-priv const RED: [u32; 3] = [0xff8a94, 0xe2263f, 0xb8152c]
-priv const INK: u32 = 0x090909
+/// What's behind those three, in gold and in red: its light top, the colour it is, and its dark foot. Then what the name
+/// is written in, which is easy to read on all of them.
+priv const GOLD: [u32; 4] = [0xffe08a, 0xe9b030, 0xd29a22, 0x090909]
+priv const RED: [u32; 4] = [0xcc3248, 0xb41a32, 0x901226, 0xfff8f4]
 
 pub fn Window.show_about(mut w: Window, on: bool) {
     if w.about == on { return }
@@ -75,8 +75,8 @@ pub fn Window.press_about(mut w: Window, x: i64, y: i64) {
 priv fn worn(at: f32, cut: f32, side: f32) -> f32 { std.f32.sin(at * 0.31 + cut * 2.3 + side * 1.7) * 0.55 + std.f32.sin(at * 0.67 + cut * 4.1 + side * 2.9) * 0.25 }
 
 /// Fills a box with edges like a rubber stamp's, as Blood's own site has behind what matters. They go in and out in
-/// slow waves, and differently for each `cut`. It shines: lighter above, darker below, with a gleam across it.
-priv fn stamp(mut c: bloodamp.canvas.Canvas, x: f32, y: f32, wide: f32, high: f32, u: f32, cut: f32, shine: [u32; 3], lit: bool) {
+/// slow waves, and differently for each `cut`. It shines: lighter above, darker below, with a faint gleam across it.
+priv fn stamp(mut c: bloodamp.canvas.Canvas, x: f32, y: f32, wide: f32, high: f32, u: f32, cut: f32, shine: [u32; 4], lit: bool) {
     let p: Vec<(f32, f32)> = []
     let across: u64 = (wide / (1.5 * u)).to_u64() + 1
     let down: u64 = (high / (1.5 * u)).to_u64() + 1
@@ -105,13 +105,12 @@ priv fn stamp(mut c: bloodamp.canvas.Canvas, x: f32, y: f32, wide: f32, high: f3
         let down: f32 = std.f32.clamp((py.to_f32() + 0.5 - y) / high, 0.0, 1.0)
         let color: u32 = if down < 0.4 { between(shine[0], shine[1], down / 0.4) } else { between(shine[1], shine[2], (down - 0.4) / 0.6) }
         let off: f32 = (px.to_f32() - x + (py.to_f32() - y) * 0.6 - gleam).abs() / (7.0 * u)
-        color = between(color, 0xffffff, std.f32.max(1.0 - off, 0.0) * 0.55 + (if lit { 0.25 } else { 0.0 }))
+        color = between(color, 0xffffff, std.f32.max(1.0 - off, 0.0) * 0.16 + (if lit { 0.1 } else { 0.0 }))
         let at: u64 = py.to_u64() * c.w + px.to_u64()
         let part: u32 = mask[i].to_u32()
         c.px[at] = bloodamp.canvas.mix(c.px[at], color, part + (part >> 7))
     }
-    sparkle(mut c, x + wide - 2.0 * u, y + 2.0 * u, (if lit { 7.0 } else { 5.5 }) * u)
-    sparkle(mut c, x + wide - 9.0 * u - cut * 2.0 * u, y + high - 1.5 * u, (if lit { 4.0 } else { 3.0 }) * u)
+    sparkle(mut c, x + wide - 1.5 * u, y + 1.5 * u, (if lit { 5.0 } else { 3.5 }) * u)
 }
 
 priv fn between(from: u32, to: u32, part: f32) -> u32 { bloodamp.canvas.mix(from, to, (std.f32.clamp(part, 0.0, 1.0) * 256.0).to_u32()) }
@@ -132,7 +131,7 @@ pub fn Window.draw_about(mut w: Window) {
     let left: f32 = a.left
     bloodamp.trinity.draw(mut w.c, left, a.y + SIGN_TOP * u, SIGN * u)
     // The halo shines when there's something to click.
-    if w.over == .Sign { sparkle(mut w.c, left + SIGN * 0.71 * u, a.y + (SIGN_TOP + SIGN * 0.19) * u, 7.0 * u) }
+    if w.over == .Sign { sparkle(mut w.c, left + SIGN * 0.71 * u, a.y + (SIGN_TOP + SIGN * 0.19) * u, 5.0 * u) }
     let beside: f32 = left + (SIGN + 16.0) * u
     let _ = w.text.write(mut w.c, "Bloodamp ${bloodamp.about.VERSION}", beside, a.y + 51.0 * u, 18.0 * u, TEXT)
     let _ = w.text.write(mut w.c, "Written in Blood, and made with", beside, a.y + 74.0 * u, 12.0 * u, DIM)
@@ -141,10 +140,11 @@ pub fn Window.draw_about(mut w: Window) {
         if parts[i].at.is_empty() { let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, TEXT) }
         else {
             let g: (f32, f32, f32, f32) = w.gold(a, i, parts[i].name)
-            stamp(mut w.c, g.0, g.1, g.2, g.3, u, i.to_f32(), if w.red { RED } else { GOLD }, w.over is .Link { n } && n == i)
-            let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, INK)
-            let end: f32 = w.text.write(mut w.c, parts[i].name, left + bolder(u), base, 13.0 * u, INK)
-            w.c.round(left, base + 2.0 * u, end - left, std.f32.max(u, 1.0), 0.0, INK)
+            let colors: [u32; 4] = if w.red { RED } else { GOLD }
+            stamp(mut w.c, g.0, g.1, g.2, g.3, u, i.to_f32(), colors, w.over is .Link { n } && n == i)
+            let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, colors[3])
+            let end: f32 = w.text.write(mut w.c, parts[i].name, left + bolder(u), base, 13.0 * u, colors[3])
+            w.c.round(left, base + 2.0 * u, end - left, std.f32.max(u, 1.0), 0.0, colors[3])
         }
         let _ = w.text.write(mut w.c, parts[i].version, left + 110.0 * u, base, 13.0 * u, BRIGHT)
         let _ = w.text.write(mut w.c, parts[i].does, left + 158.0 * u, base, 12.0 * u, DIM)
