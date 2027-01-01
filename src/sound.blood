@@ -41,6 +41,8 @@ pub fn Server.open(mut s: Server, rate: u32, channels: u32, buffer_ms: u64, volu
 
 pub fn Server.is_open(s: Server) -> bool { if std.os.target() is .Windows { s.w.is_open() } else if std.os.target() is .MacOs { s.q.is_open() } else { s.p.is_open() } }
 pub fn Server.play(mut s: Server, samples: [f32]) needs { bloodamp.win.Api, bloodamp.mac.Api } { if std.os.target() is .Windows { s.w.play(samples) } else if std.os.target() is .MacOs { s.q.play(samples) } else { s.p.play(samples) } }
+/// Whether it's worth asking for the place soon, as playing is about to begin. The others are asked all the time.
+pub fn Server.is_starting(s: Server) -> bool { std.os.target() is .Linux && s.p.is_starting() }
 pub fn Server.ask_position(mut s: Server) { if std.os.target() is .Linux { s.p.ask_position() } }
 /// The frame of the stream being heard.
 pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } { if std.os.target() is .Windows { s.w.heard_now() } else if std.os.target() is .MacOs { s.q.heard_now() } else { s.p.heard_now() } }

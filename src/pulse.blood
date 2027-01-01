@@ -50,12 +50,14 @@ pub linear struct Server {
     /// Frames of the current stream heard so far, as of `heard_at`.
     priv heard: u64 = 0,
     priv heard_at: u64 = 0,
-    /// The last answer, and how far off the last ones were on average, in frames.
+    /// The place in the last answer, or -1 if there's none since the last pause, and how far off the last ones were on average, in frames.
     priv told: i64 = 0,
     priv drift: i64 = 0,
     priv corked: bool = false,
     priv running: bool = false,
     priv asked_tag: u32 = NONE,
+    /// Frames given when the place was asked for. What came after that isn't in the answer.
+    priv asked_given: u64 = 0,
     priv drain_tag: u32 = NONE,
     pub drained: bool = false,
     pub lost: Option<str> = .None,
@@ -257,29 +259,35 @@ priv fn Server.act(mut s: Server, command: u32, tag: u32, mut r: Reader, p: [u8]
         let _ = get_u64(mut r, p, "U")?
         let ran: bool = s.running
         let guess: i64 = s.heard_now().to_i64()
-        s.running = p[r.at] == "1".byte(0)
+        let plays: bool = p[r.at] == "1".byte(0)
         r.at += 1
         let _ = get(mut r, p, "T", 8)?
         let _ = get(mut r, p, "T", 8)?
         let written: i64 = get_u64(mut r, p, "r")?.to_i64()
         let read: i64 = get_u64(mut r, p, "r")?.to_i64()
         let queued: u64 = if written > read { (written - read).to_u64() / s.frame } else { 0 }
-        let behind: u64 = queued + buffered * s.rate / 1_000_000 + s.unsent()
-        let told: i64 = (s.given - std.num.min(s.given, behind)).to_i64()
-        // Whatever it says, what moves is playing.
-        if told > s.told && s.told > 0 && !s.corked { s.running = true }
+        let behind: u64 = queued + buffered * s.rate / 1_000_000
+        let told: i64 = (s.asked_given - std.num.min(s.asked_given, behind)).to_i64()
+        // Whatever it says, what moves is playing, and what stands still hasn't begun.
+        let moved: bool = s.told >= 0 && told > s.told
+        s.running = !s.corked && (moved || ran && plays)
         s.told = told
+        let limit: i64 = (s.rate / 4).to_i64()
         if ran {
             // Answers are some milliseconds off, each differently, so they only nudge the clock. WSL's server can
             // be a second off, now one way and now the other, but it's right on average. Only if that says so,
             // the clock is really wrong and has to jump.
-            let limit: i64 = (s.rate / 4).to_i64()
             let off: i64 = told - guess
             s.drift += (off - s.drift) / 8
             let step: i64 = if s.drift.abs() > limit { std.mem.replace(mut s.drift, 0) } else { std.num.clamp(off, -limit, limit) / 16 }
             s.heard = std.num.clamp(guess + step, 0, s.given.to_i64()).to_u64()
         }
-        else { s.heard = std.num.max(s.heard, told.to_u64()); s.drift = 0 }
+        else {
+            // While it stands still, so does the clock, and it goes on from there, not from the server's place: that's a little off,
+            // and if the clock hopped there, pictures could be left out.
+            if s.running && (told - guess).abs() > limit { s.heard = std.num.clamp(told, 0, s.given.to_i64()).to_u64() }
+            s.drift = 0
+        }
         s.heard_at = std.sys.Clock.now()
     }
     else if command == CMD_REPLY && tag == s.drain_tag { s.drain_tag = NONE; s.drained = true }
@@ -290,9 +298,6 @@ priv fn Server.act(mut s: Server, command: u32, tag: u32, mut r: Reader, p: [u8]
     }
     else if command == CMD_KILLED { if get_u32(mut r, p)? == s.channel && s.open { s.lost = .Some("The sound server ended the stream.") } }
 }
-
-/// Frames still in our own queue.
-priv fn Server.unsent(s: Server) -> u64 { (s.tx.len() - s.sent) / s.frame }
 
 /// Waits up to five seconds for the reply numbered `tag`.
 priv fn Server.answer(mut s: Server, tag: u32) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { Error } {
@@ -392,7 +397,11 @@ pub fn Server.ask_position(mut s: Server) {
     b.push_u64_be(0)
     s.finish(b)
     s.asked_tag = tag
+    s.asked_given = s.given
 }
+
+/// Whether there's sound to play, but the server hasn't said yet that it does.
+pub fn Server.is_starting(s: Server) -> bool { s.open && !s.corked && !s.running && s.given > s.heard }
 
 /// The frame of the stream being heard, carried forward from the last answer.
 pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
@@ -403,7 +412,8 @@ pub fn Server.heard_now(s: Server) -> u64 needs { std.sys.Clock } {
 pub fn Server.pause(mut s: Server, on: bool) needs { std.sys.Clock } {
     if !s.open { return }
     s.corked = on
-    s.told = 0
+    // The place that it had while it was paused is where it starts from. Answers on their way are from before that.
+    if on { s.told = -1; s.asked_tag = NONE }
     s.heard = s.heard_now()
     s.heard_at = std.sys.Clock.now()
     s.running = false
@@ -420,7 +430,7 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Clock } {
     put_u32(mut b, s.channel)
     s.finish(b)
     s.heard = s.given
-    s.told = 0
+    s.told = s.given.to_i64()
     s.drift = 0
     s.heard_at = std.sys.Clock.now()
     s.running = false

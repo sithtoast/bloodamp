@@ -27,6 +27,8 @@ pub linear struct Screen {
     priv sized: [u32; 2] = [0; 2]
     /// Something has changed since the last `send`.
     priv fresh: bool = false
+    /// What the chip is called.
+    pub name: str
     /// The widest and highest that it can draw, and how often in a row that went wrong.
     priv most: u64
     priv failed: u32 = 0
@@ -34,6 +36,17 @@ pub linear struct Screen {
 
 /// After so many times it won't work the next time either. The first could be from a window that's just being resized.
 priv const TRIES: u32 = 5
+
+/// What came of `send`.
+@derive(Copy, Eq)
+pub enum Sent {
+    /// There was nothing to do, or it went wrong.
+    Nothing
+    /// The display has it now.
+    Shown
+    /// The display had no picture to draw on. The next `send` tries again.
+    Missed
+}
 
 @derive(Copy, Eq)
 priv struct Placed { w: u64 = 0, h: u64 = 0, shape: bloodamp.film.Shape = bloodamp.film.Shape {}, to: bloodamp.paint.Box = bloodamp.paint.Box {} }
@@ -282,15 +295,22 @@ priv const SPIRV: [u32; 1695] = [
 /// `window` is its `HWND` on Windows, and its number on Linux, where 0 is for tests that need none. macOS doesn't look at it.
 pub fn open(window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } { open_on(ferritin.any.open()?, window)? }
 
-/// The same, but it also fails if what Vulkan offers isn't a chip, unless `any` will do.
+/// The same, but it also fails if what Vulkan offers isn't a chip, unless `any` will do. Linux often has a driver that draws with
+/// the processor, and `bloodamp.paint` is faster than that.
 pub fn open_real(window: u64, any: bool) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } {
     let device: ferritin.any.Device = ferritin.any.open()?
-    if !any && is_processor(device.name()) { device.close(); fail ferritin.Error { what: "there's no graphics chip" } }
+    if !any && device.info().kind is .Processor { device.close(); fail ferritin.Error { what: "there's no graphics chip" } }
     open_on(device, window)?
 }
 
-/// Whether a driver by that name draws with the processor. Linux often has one, and `bloodamp.paint` is faster than that.
-pub fn is_processor(name: str) -> bool { name.starts_with("llvmpipe") || name.starts_with("SwiftShader") }
+/// What a chip is called without what its driver adds: "AMD Radeon RX 7900 XTX (RADV NAVI31)" and "Intel(R) Arc(TM) Graphics" are
+/// "AMD Radeon RX 7900 XTX" and "Intel Arc Graphics".
+pub fn plain(name: str) -> str {
+    let out: str = name.clone()
+    for sign in ["(R)", "(r)", "(TM)", "(tm)"] { out = out.replace(sign, "") }
+    for part in out.split(" (") { return part.clone() }
+    out
+}
 
 priv fn open_on(move device: ferritin.any.Device, window: u64) -> Screen needs { ferritin.any.Chip } fails { ferritin.Error } {
     errdefer device.close()
@@ -311,7 +331,8 @@ priv fn open_on(move device: ferritin.any.Device, window: u64) -> Screen needs {
     errdefer places.close()
     let surface: Vec<ferritin.any.Surface> = if std.os.target() is .Linux && window == 0 { [] } else { [device.surface(window)?] }
     let most: u64 = device.most_pixels().to_u64()
-    Screen { device, how, surface, canvas, y, u, v, places, most }
+    let name: str = plain(device.info().name)
+    Screen { device, name, how, surface, canvas, y, u, v, places, most }
 }
 
 pub fn Screen.close(move s: Screen) needs { ferritin.any.Chip } {
@@ -410,10 +431,10 @@ priv fn Screen.draw(s: Screen, mut f: ferritin.any.Frame) needs { ferritin.any.C
     f.draw(0, 3)
 }
 
-/// Shows what has changed since last time. `scale` is how many dots stand for one. If the display has no picture to
-/// draw on just then, the next call tries again. False if there was nothing to do.
-pub fn Screen.send(mut s: Screen, scale: f32) -> bool needs { ferritin.any.Chip, bloodamp.mac.Api } {
-    if !s.fresh || s.surface.is_empty() { return false }
+/// Shows what has changed since last time. `scale` is how many dots stand for one. `patience` is how many thousandths of a second
+/// to wait for a picture to draw on, and on Windows and Linux it can wait for the chip as long before that.
+pub fn Screen.send(mut s: Screen, scale: f32, patience: u64 = 1000) -> Sent needs { ferritin.any.Chip, bloodamp.mac.Api } {
+    if !s.fresh || s.surface.is_empty() { return .Nothing }
     let (w, h) = s.canvas.size()
     if scale != s.scale || [w, h] != s.sized {
         s.scale = scale
@@ -421,13 +442,14 @@ pub fn Screen.send(mut s: Screen, scale: f32) -> bool needs { ferritin.any.Chip,
         s.surface[0].resize(w, h)
         bloodamp.cocoa.set_scale(s.layer(), scale)
     }
+    let sent: Sent = .Nothing
     try {
-        let frame: Option<ferritin.any.Frame> = s.surface[0].begin(BLACK)?
-        if move frame is .Some(f) { s.draw(mut f); f.finish()?; s.fresh = false }
+        let frame: Option<ferritin.any.Frame> = s.surface[0].begin(BLACK, patience)?
+        if move frame is .Some(f) { s.draw(mut f); f.finish()?; s.fresh = false; sent = .Shown } else { sent = .Missed }
         // What `put` couldn't write is still missing.
         if s.failed < TRIES { s.failed = 0 }
     } catch { ferritin.Error { .. } => s.failed += 1 }
-    true
+    sent
 }
 
 priv const BLACK: ferritin.Color = ferritin.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }

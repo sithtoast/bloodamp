@@ -30,6 +30,8 @@ pub struct Show {
     /// How many should have been on but weren't, and whether anyone could have seen them.
     pub skipped: u64 = 0,
     pub watched: bool = true,
+    /// Whether that was so when the one that's on came. One that's left from behind a hidden window isn't missed.
+    priv came_watched: bool = true,
     priv behind: bool = false,
     /// Another decoder has just begun, whose first picture took longer.
     priv other: bool = false,
@@ -141,10 +143,11 @@ pub fn Show.tick(mut s: Show, at: u64) {
         let q: bloodamp.reel.Still = s.queue.remove(0) ?? bloodamp.reel.Still {}
         let was: bloodamp.reel.Still = std.mem.replace(mut s.now, q)
         // The one before it is over, and was never drawn.
-        if s.has && s.fresh && !s.waiting && s.watched { s.skipped += 1 }
+        if s.has && s.fresh && !s.waiting && s.watched && s.came_watched { s.skipped += 1 }
         if s.has { s.back(was) }
         s.has = true
         s.fresh = true
+        s.came_watched = s.watched
         s.waiting = false
     }
     if s.queue.is_empty() && !s.ended && !s.waiting && s.now.at + LATE < at && s.hurried + LATE < at {

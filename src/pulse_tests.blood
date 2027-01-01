@@ -1,0 +1,72 @@
+namespace bloodamp.pulse
+
+/// Has the server answer the last question: that so many frames are still queued there, and whether it plays.
+priv fn answered(mut s: Server, queued: u64, plays: bool) needs { std.sys.Net, std.sys.Clock } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    put_u32(mut b, CMD_REPLY)
+    put_u32(mut b, s.asked_tag)
+    for kind in ["U", "U"] { b.push_str(kind); b.push_u64_be(0) }
+    put_bool(mut b, plays)
+    for kind in ["T", "T"] { b.push_str(kind); b.push_u64_be(0) }
+    b.push_str("r")
+    b.push_u64_be(s.asked_given * s.frame)
+    b.push_str("r")
+    b.push_u64_be((s.asked_given - queued) * s.frame)
+    s.rx.push_u32_be(b.len().to_u32())
+    s.rx.push_u32_be(CONTROL)
+    for _ in 0..3 { s.rx.push_u32_be(0) }
+    s.rx.push_bytes(b)
+    s.receive()
+}
+
+/// Whether the clock is at `at`, or no more than a tenth of a second after it.
+priv fn is_at(s: Server, at: u64) -> bool needs { std.sys.Clock } { let now: u64 = s.heard_now(); now >= at && now < at + 4800 }
+
+test "on Linux, the clock stands still until the sound goes on, and doesn't hop then" {
+    provide { std.sys.Host } {
+        let s: Server = Server { channels: 2, frame: 8, rate: 48000, open: true }
+        defer s.close()
+        s.play(std.Vec.filled(96000, 0.0f32))
+        assert s.is_starting()
+        // It has all of it, says that it plays, and hasn't begun.
+        s.ask_position()
+        answered(mut s, 48000, true)
+        assert s.heard_now() == 0 && s.is_starting()
+        s.ask_position()
+        // What's given after the question isn't in the answer.
+        s.play(std.Vec.filled(19200, 0.0f32))
+        answered(mut s, 46000, true)
+        assert is_at(s, 0) && !s.is_starting()
+        s.heard = 20000
+        s.pause(true)
+        let at: u64 = s.heard_now()
+        assert at >= 20000 && !s.is_starting()
+        // The server's place is a little further, and that's no reason to go there.
+        s.ask_position()
+        answered(mut s, 57600 - at - 3000, false)
+        assert s.heard_now() == at
+        s.pause(false)
+        s.ask_position()
+        answered(mut s, 57600 - at - 3000, true)
+        assert s.heard_now() == at && s.is_starting()
+        s.ask_position()
+        answered(mut s, 57600 - at - 5000, true)
+        assert is_at(s, at) && !s.is_starting()
+        // Only if it's far off, it goes there at once.
+        s.pause(true)
+        s.pause(false)
+        at = s.heard_now()
+        for more in [0u64, 20000, 21000] { s.ask_position(); answered(mut s, 57600 - at - more, true) }
+        assert is_at(s, at + 20000)
+        // What was dropped isn't heard any more, and what comes after that starts from there.
+        s.flush()
+        assert s.heard_now() == 57600 && !s.is_starting()
+        s.play(std.Vec.filled(9600, 0.0f32))
+        s.ask_position()
+        answered(mut s, 4800, true)
+        assert s.heard_now() == 57600 && s.is_starting()
+        s.ask_position()
+        answered(mut s, 4000, true)
+        assert is_at(s, 57600) && !s.is_starting()
+    }
+}
