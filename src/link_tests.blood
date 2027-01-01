@@ -1,0 +1,59 @@
+namespace bloodamp.window
+
+test "the three packages in gold lead to where they are on the web" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.c.resize(720, 480)
+        w.show_about(true)
+        let a: About = w.about_place()
+        let parts: Vec<bloodamp.about.Part> = bloodamp.about.parts()
+        let x: i64 = (a.left + 4.0 * a.u).to_i64()
+        let asked: Vec<str> = []
+        let bad: str = if a.first == 3 && a.base(3) - a.base(2) > a.base(2) - a.base(1) { "" } else { "the three aren't together" }
+        w.draw_about()
+        for n in 0..parts.len() {
+            let y: i64 = (a.base(n) - 4.0 * a.u).to_i64()
+            let gold: bool = !parts[n].at.is_empty()
+            if w.spot(x, y) != (if gold { Spot.Link { n } } else { Spot.Nothing }) { bad = "where ${parts[n].name} is" }
+            // Beside the name, just within what's behind it.
+            if (w.c.px[y.to_u64() * 720 + (a.left - 3.0 * a.u).to_u64()] == PANEL) == gold { bad = "the gold of ${parts[n].name}" }
+            if !gold { continue }
+            w.press_about(x, y)
+            if w.take_look(0) is .Some(k) { asked.push(k.visit.clone()) }
+            if !w.about || w.take_look(0).is_some() || w.is_looking() { bad = "after ${parts[n].name}" }
+        }
+        // The sign swaps the colours, and swaps them back.
+        let drop: (i64, i64) = ((a.left + 30.0 * a.u).to_i64(), (a.y + (SIGN_TOP + 30.0) * a.u).to_i64())
+        let at: u64 = (a.base(0) - 4.0 * a.u).to_u64() * 720 + (a.left - 3.0 * a.u).to_u64()
+        let gold: u32 = w.c.px[at]
+        if w.spot(drop.0, drop.1) != .Sign { bad = "where the sign is" }
+        w.press_about(drop.0, drop.1)
+        w.draw_about()
+        let red: u32 = w.c.px[at]
+        if !(w.take_changes().red is .Some(on) && on) { bad = "the colour isn't kept" }
+        w.press_about(drop.0, drop.1)
+        w.draw_about()
+        if !w.about || w.take_look(0).is_some() || (gold >> 8 & 255) < 120 || (red >> 8 & 255) > 110 || w.c.px[at] != gold { bad = "gold and red" }
+        // The next time it begins with what was kept.
+        w.start_with(bloodamp.settings.Settings { red: .Some(true) })
+        w.draw_about()
+        if w.c.px[at] != red { bad = "the colour that was kept" }
+        w.start_with(bloodamp.settings.Settings {})
+        // Nothing here could open it, and anywhere else the panel goes away.
+        w.hear(bloodamp.finder.Found { turn: 0, lost: "https://example.com" })
+        let told: bool = w.notice.contains("https://example.com")
+        w.press_about((a.x + a.wide * 0.5).to_i64(), (a.y + a.high - 4.0).to_i64())
+        let shut: bool = !w.about
+        w.close()
+        assert bad == ""
+        assert asked == ["https://github.com/sithtoast/angiogram", "https://github.com/sithtoast/korotkoff", "https://github.com/sithtoast/ferritin"]
+        assert told && shut
+    }
+}
+
+test "only a safe web address is opened" {
+    provide { std.sys.Host, bloodamp.win.Api } {
+        for a in ["", "http://example.com", "file:///etc/passwd", "calc.exe", "-h"] { assert !bloodamp.finder.visit(a) }
+    }
+}

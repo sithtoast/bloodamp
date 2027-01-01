@@ -5,15 +5,16 @@ namespace bloodamp.about
 pub const VERSION: str = "0.7.0"
 
 /// A package, and what it does here.
-pub struct Part { pub name: str, pub version: str, pub does: str }
+/// `at` is where it lives on the web, for the three that the sign stands for. They come first.
+pub struct Part { pub name: str, pub version: str, pub does: str, pub at: str = "" }
 
 pub fn parts() -> Vec<Part> {
     [
+        Part { name: "Angiogram", version: "0.10.0", does: "pictures", at: "https://github.com/sithtoast/angiogram" },
+        Part { name: "Korotkoff", version: "0.5.0", does: "sound", at: "https://github.com/sithtoast/korotkoff" },
+        Part { name: "Ferritin", version: "0.3.5", does: "the graphics chip", at: "https://github.com/sithtoast/ferritin" },
         Part { name: "Cannula", version: "0.1.0", does: "opening films" },
-        Part { name: "Angiogram", version: "0.10.0", does: "pictures" },
-        Part { name: "Korotkoff", version: "0.5.0", does: "sound" },
         Part { name: "Korotkoff LGPL", version: "0.1.3", does: "DTS, TrueHD and MLP" },
-        Part { name: "Ferritin", version: "0.3.5", does: "the graphics chip" },
     ]
 }
 

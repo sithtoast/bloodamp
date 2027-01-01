@@ -271,6 +271,7 @@ priv fn Window.look(mut w: Window, move a: bloodamp.finder.Ask) {
 
 /// What the finder is to look for from now on, if there's something new.
 pub fn Window.take_look(mut w: Window, now: u64) -> Option<bloodamp.finder.Ask> {
+    if !w.visit.is_empty() { return .Some(bloodamp.finder.Ask { turn: 0, visit: std.mem.replace(mut w.visit, "") }) }
     if w.browser.ask.is_some() { w.browser.since = .Some(now) }
     std.mem.replace(mut w.browser.ask, .None)
 }
@@ -283,6 +284,7 @@ pub fn Window.looks_long(w: Window, now: u64) -> bool { if w.browser.since is .S
 pub fn Window.hear(mut w: Window, move f: bloodamp.finder.Found) {
     if f.usual is .Some(all) { w.browser.usual = all.clone(); w.arrange(); w.changed = true }
     if f.dir is .Some(dir) { w.remember(dir, f.items) }
+    if !f.lost.is_empty() { w.say("There's no web browser here to open ${f.lost}"); return }
     if f.turn != w.browser.turn { return }
     w.browser.since = .None
     w.browser.quiet = false

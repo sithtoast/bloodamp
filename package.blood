@@ -38,7 +38,7 @@ Package {
             "GetMonitorInfoW", "ValidateRect", "LoadCursorW", "SetCursor", "SetCapture", "ReleaseCapture",
             "TrackMouseEvent", "ScreenToClient", "DwmSetWindowAttribute", "MessageBoxW", "GetDC", "ReleaseDC",
             "SetDIBitsToDevice", "CreateSolidBrush", "CreateBitmap", "DeleteObject", "CreateIconIndirect",
-            "DragAcceptFiles", "DragQueryFileW", "DragFinish", "OpenClipboard", "GetClipboardData", "CloseClipboard",
+            "ShellExecuteW", "CoInitializeEx", "CoUninitialize", "DragAcceptFiles", "DragQueryFileW", "DragFinish", "OpenClipboard", "GetClipboardData", "CloseClipboard",
             "GlobalLock", "GlobalUnlock", "GlobalSize", "timeBeginPeriod", "waveOutOpen", "waveOutPrepareHeader",
             "waveOutUnprepareHeader", "waveOutWrite", "waveOutGetPosition", "waveOutSetVolume", "waveOutPause",
             "waveOutRestart", "waveOutReset", "waveOutClose", "bloodamp_window",
@@ -57,6 +57,6 @@ Package {
             "bloodamp_mac_can", "bloodamp_mac_menu", "bloodamp_mac_order", "bloodamp_mac_paste", "bloodamp_mac_played",
         ]
         macos: Link { frameworks: ["AppKit", "QuartzCore", "IOSurface", "CoreGraphics", "CoreFoundation", "AudioToolbox", "CoreAudio"], libs: ["objc"] }
-        windows: Link { libs: ["user32", "gdi32", "winmm", "shell32", "dwmapi"] }
+        windows: Link { libs: ["user32", "gdi32", "winmm", "shell32", "ole32", "dwmapi"] }
     }
 }

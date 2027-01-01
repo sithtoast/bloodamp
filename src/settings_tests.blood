@@ -1,10 +1,10 @@
 namespace bloodamp.settings
 
 test "settings come back as they were kept" {
-    let s: Settings = Settings { volume: .Some(35), chip: .Some(bloodamp.chip.Pick { maker: .Amd, card: 129, name: "Radeon" }), stats: .Some(true), folder: .Some("/films/ Old = new "), favorites: .Some(["/films", "/mnt/# music"]) }
+    let s: Settings = Settings { volume: .Some(35), chip: .Some(bloodamp.chip.Pick { maker: .Amd, card: 129, name: "Radeon" }), stats: .Some(true), red: .Some(true), folder: .Some("/films/ Old = new "), favorites: .Some(["/films", "/mnt/# music"]) }
     let text: str = merge("", s)
     let b: Settings = parse(text)
-    assert b.volume is .Some(v) && v == 35 && b.stats is .Some(on) && on
+    assert b.volume is .Some(v) && v == 35 && b.stats is .Some(on) && on && b.red is .Some(red) && red
     assert b.chip is .Some(c) && c.maker == .Amd && c.card == 129
     assert b.folder is .Some(f) && f == "/films/ Old = new "
     assert b.favorites is .Some(all) && all == ["/films", "/mnt/# music"]
@@ -19,12 +19,13 @@ test "only what has changed is written, and the rest stays" {
     assert merge(old, Settings { volume: .Some(5) }) == "# mine\nfavorite = /a\nfavorite = /b\nlater = 1\nstatistics = off\nvolume = 5\n"
     assert merge(old, Settings { favorites: .Some([]) }) == "# mine\nvolume = 80\nlater = 1\nstatistics = off\n"
     assert merge(old, Settings {}) == old
+    assert merge("about = red\nvolume = 80\n", Settings { red: .Some(false) }) == "volume = 80\nabout = gold\n"
     // A name with a new line would become lines of its own.
     assert merge("a = 1\n", Settings { folder: .Some("/x\nvolume = 0"), favorites: .Some(["/y\rz", "/ok"]) }) == "a = 1\nfavorite = /ok\n"
 }
 
 test "settings that make no sense are left out" {
-    for bad in ["volume = 101", "volume = -1", "volume =", "volume", "= 5", "volume = loud", "chip = voodoo", "chip =", "statistics = maybe", "folder =", "favorite = ", "# volume = 5", "\u{0}", "volume = 99999999999999999999999"] { assert parse(bad).is_empty() }
+    for bad in ["volume = 101", "volume = -1", "volume =", "volume", "= 5", "volume = loud", "chip = voodoo", "chip =", "statistics = maybe", "about = blue", "folder =", "favorite = ", "# volume = 5", "\u{0}", "volume = 99999999999999999999999"] { assert parse(bad).is_empty() }
     assert parse("volume = 200\nvolume = 20\n").volume is .Some(v) && v == 20
     assert parse("favorite = /a\nfavorite = /a\n").favorites is .Some(all) && all.len() == 1
 }

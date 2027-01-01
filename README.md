@@ -44,7 +44,7 @@ The browser remembers what was in the last 40 folders until Bloodamp is closed, 
 
 `p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list. In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
 
-`i` says which version this is, and which versions of its packages it's made with: Cannula, Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar.
+`i` says which version this is, and which versions of its packages it's made with: Cannula, Angiogram, Korotkoff and Ferritin. A click on one of the three in gold opens its page on GitHub in your web browser, on Linux with `xdg-open`. A click on the drop above them swaps the gold for red, and back. On a Mac that's also About Bloodamp in the menu bar.
 
 At the top of the browser is a box for a web address, which `u` goes to directly. It takes the path of a folder too, and goes there, or of a file, and plays it. That can start with `~` for your own folder, or at the folder in view, as `Films/Old` or `..` do. A copied address can be pasted anywhere in the window with Ctrl+V, or Command+V on a Mac, and it plays. On Linux and macOS a link can also be dropped on the window.
 
@@ -89,7 +89,7 @@ Songs with the same sample rate and number of channels follow each other without
 
 ## What it remembers
 
-The volume, the video chip you chose, whether the statistics are shown, your favorite folders and the last one in the browser are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
+The volume, the video chip you chose, whether the statistics are shown, gold or red in `i`, your favorite folders and the last one in the browser are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
 
 - Linux: `~/.config/bloodamp/settings.txt`, or in `$XDG_CONFIG_HOME`
 - macOS: `~/Library/Application Support/Bloodamp/settings.txt`

@@ -5,6 +5,13 @@ priv const ABOUT_WIDE: f32 = 350.0
 priv const ABOUT_LINE: f32 = 24.0
 /// How large the packages' sign is.
 priv const SIGN: f32 = 72.0
+pub const SIGN_TOP: f32 = 18.0
+/// The room between the three packages that the sign stands for and the others.
+priv const ABOUT_GAP: f32 = 8.0
+/// What's behind those three, in gold and in red: its light top, the colour it is, and its dark foot. And what's written on it.
+priv const GOLD: [u32; 3] = [0xffe9a0, 0xe9b030, 0xc98c1a]
+priv const RED: [u32; 3] = [0xff8a94, 0xe2263f, 0xb8152c]
+priv const INK: u32 = 0x090909
 
 pub fn Window.show_about(mut w: Window, on: bool) {
     if w.about == on { return }
@@ -12,29 +19,137 @@ pub fn Window.show_about(mut w: Window, on: bool) {
     w.show_menu(false)
 }
 
-pub fn Window.draw_about(mut w: Window) {
-    if !w.about { return }
+/// Where the panel is, and where its packages start.
+@derive(Copy)
+pub struct About { pub u: f32, pub first: u64, pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub left: f32, pub rows: f32 }
+
+pub fn Window.about_place(w: Window) -> About {
     let u: f32 = w.x.scale()
-    let parts: Vec<bloodamp.about.Part> = bloodamp.about.parts()
-    let rows: f32 = parts.len().to_f32() * ABOUT_LINE * u
+    let first: u64 = 0
+    for p in bloodamp.about.parts() { if !p.at.is_empty() { first += 1 } }
+    let rows: f32 = (bloodamp.about.parts().len().to_f32() * ABOUT_LINE + ABOUT_GAP) * u
     let wide: f32 = ABOUT_WIDE * u
     let high: f32 = rows + 170.0 * u
     let x: f32 = (w.c.w.to_f32() - wide) * 0.5
     let y: f32 = std.f32.max((w.c.h.to_f32() - high) * 0.5, 8.0 * u)
-    w.c.round(x - u, y - u, wide + 2.0 * u, high + 2.0 * u, 11.0 * u, TRACK)
-    w.c.round(x, y, wide, high, 10.0 * u, PANEL)
-    let left: f32 = x + 20.0 * u
-    bloodamp.trinity.draw(mut w.c, left, y + 18.0 * u, SIGN * u)
+    About { u, first, x, y, wide, high, left: x + 20.0 * u, rows }
+}
+
+/// The line that package `n` is written on.
+pub fn About.base(a: About, n: u64) -> f32 { a.y + 114.0 * a.u + (n.to_f32() * ABOUT_LINE + (if n >= a.first { ABOUT_GAP } else { 0.0 })) * a.u }
+
+/// What's behind a package's name: left, top, width and height.
+priv fn Window.gold(w: Window, a: About, n: u64, name: str) -> (f32, f32, f32, f32) {
+    (a.left - 5.0 * a.u, a.base(n) - 13.5 * a.u, w.text.width(name, 13.0 * a.u) + bolder(a.u) + 10.0 * a.u, 19.0 * a.u)
+}
+
+/// How much wider bold letters are. There's only one weight, so they're written twice.
+priv fn bolder(u: f32) -> f32 { std.f32.max(std.f32.round(0.5 * u), 1.0) }
+
+/// What of the panel is there: the sign, or a package with something behind its name.
+pub fn Window.about_spot(w: Window, x: f32, y: f32) -> Spot {
+    let a: About = w.about_place()
+    let top: f32 = a.y + SIGN_TOP * a.u
+    if x >= a.left && x < a.left + SIGN * a.u && y >= top && y < top + SIGN * a.u { return .Sign }
+    let parts: Vec<bloodamp.about.Part> = bloodamp.about.parts()
+    for n in 0..parts.len() {
+        if parts[n].at.is_empty() { continue }
+        let g: (f32, f32, f32, f32) = w.gold(a, n, parts[n].name)
+        if x >= g.0 && x < g.0 + g.2 && y >= g.1 && y < g.1 + g.3 { return .Link { n } }
+    }
+    .Nothing
+}
+
+/// A press on one of those shows that package on the web, and one on the sign swaps gold and red. Anywhere else it
+/// takes the panel away.
+pub fn Window.press_about(mut w: Window, x: i64, y: i64) {
+    w.changed = true
+    match w.about_spot(x.to_f32(), y.to_f32()) {
+        .Link { n } => w.visit = bloodamp.about.parts()[n].at.clone(),
+        .Sign => { w.red = !w.red; w.changes.red = .Some(w.red) },
+        _ => w.show_about(false),
+    }
+}
+
+/// How far out an edge is at `at`.
+priv fn worn(at: f32, cut: f32, side: f32) -> f32 { std.f32.sin(at * 0.31 + cut * 2.3 + side * 1.7) * 0.55 + std.f32.sin(at * 0.67 + cut * 4.1 + side * 2.9) * 0.25 }
+
+/// Fills a box with edges like a rubber stamp's, as Blood's own site has behind what matters. They go in and out in
+/// slow waves, and differently for each `cut`. It shines: lighter above, darker below, with a gleam across it.
+priv fn stamp(mut c: bloodamp.canvas.Canvas, x: f32, y: f32, wide: f32, high: f32, u: f32, cut: f32, shine: [u32; 3], lit: bool) {
+    let p: Vec<(f32, f32)> = []
+    let across: u64 = (wide / (1.5 * u)).to_u64() + 1
+    let down: u64 = (high / (1.5 * u)).to_u64() + 1
+    for i in 0..across { let d: f32 = wide * i.to_f32() / across.to_f32(); p.push((d, worn(d / u, cut, 0.0) * u)) }
+    for i in 0..down { let d: f32 = high * i.to_f32() / down.to_f32(); p.push((wide + worn(d / u, cut, 1.0) * u, d)) }
+    for i in 0..across { let d: f32 = wide * (across - i).to_f32() / across.to_f32(); p.push((d, high + worn(d / u, cut, 2.0) * u)) }
+    for i in 0..down { let d: f32 = high * (down - i).to_f32() / down.to_f32(); p.push((worn(d / u, cut, 3.0) * u, d)) }
+    // The waves stay within this.
+    let room: f32 = std.f32.ceil(u) + 1.0
+    let left: f32 = std.f32.floor(x) - room
+    let top: f32 = std.f32.floor(y) - room
+    let s: bloodamp.canvas.Raster = bloodamp.canvas.raster((wide + 2.0 * room).to_u64() + 2, (high + 2.0 * room).to_u64() + 2)
+    for i in 0..p.len() {
+        let a: (f32, f32) = p[i]
+        let b: (f32, f32) = p[(i + 1) % p.len()]
+        s.line(a.0 + x - left, a.1 + y - top, b.0 + x - left, b.1 + y - top)
+    }
+    let mask: Vec<u8> = s.cover()
+    // Where the gleam is, a little further on for each.
+    let gleam: f32 = wide * 0.62 + cut * 5.0 * u
+    for i in 0..mask.len() {
+        if mask[i] == 0 { continue }
+        let px: i64 = left.to_i64() + (i % s.w).to_i64()
+        let py: i64 = top.to_i64() + (i / s.w).to_i64()
+        if px < 0 || py < 0 || px >= c.w.to_i64() || py >= c.h.to_i64() { continue }
+        let down: f32 = std.f32.clamp((py.to_f32() + 0.5 - y) / high, 0.0, 1.0)
+        let color: u32 = if down < 0.4 { between(shine[0], shine[1], down / 0.4) } else { between(shine[1], shine[2], (down - 0.4) / 0.6) }
+        let off: f32 = (px.to_f32() - x + (py.to_f32() - y) * 0.6 - gleam).abs() / (7.0 * u)
+        color = between(color, 0xffffff, std.f32.max(1.0 - off, 0.0) * 0.55 + (if lit { 0.25 } else { 0.0 }))
+        let at: u64 = py.to_u64() * c.w + px.to_u64()
+        let part: u32 = mask[i].to_u32()
+        c.px[at] = bloodamp.canvas.mix(c.px[at], color, part + (part >> 7))
+    }
+    sparkle(mut c, x + wide - 2.0 * u, y + 2.0 * u, (if lit { 7.0 } else { 5.5 }) * u)
+    sparkle(mut c, x + wide - 9.0 * u - cut * 2.0 * u, y + high - 1.5 * u, (if lit { 4.0 } else { 3.0 }) * u)
+}
+
+priv fn between(from: u32, to: u32, part: f32) -> u32 { bloodamp.canvas.mix(from, to, (std.f32.clamp(part, 0.0, 1.0) * 256.0).to_u32()) }
+
+/// A star with four thin points, `r` long.
+priv fn sparkle(mut c: bloodamp.canvas.Canvas, x: f32, y: f32, r: f32) {
+    let k: f32 = r * 0.16
+    c.polygon([(x, y - r), (x + k, y - k), (x + r, y), (x + k, y + k), (x, y + r), (x - k, y + k), (x - r, y), (x - k, y - k)], 0xfffaf0)
+}
+
+pub fn Window.draw_about(mut w: Window) {
+    if !w.about { return }
+    let a: About = w.about_place()
+    let u: f32 = a.u
+    let parts: Vec<bloodamp.about.Part> = bloodamp.about.parts()
+    w.c.round(a.x - u, a.y - u, a.wide + 2.0 * u, a.high + 2.0 * u, 11.0 * u, TRACK)
+    w.c.round(a.x, a.y, a.wide, a.high, 10.0 * u, PANEL)
+    let left: f32 = a.left
+    bloodamp.trinity.draw(mut w.c, left, a.y + SIGN_TOP * u, SIGN * u)
+    // The halo shines when there's something to click.
+    if w.over == .Sign { sparkle(mut w.c, left + SIGN * 0.71 * u, a.y + (SIGN_TOP + SIGN * 0.19) * u, 7.0 * u) }
     let beside: f32 = left + (SIGN + 16.0) * u
-    let _ = w.text.write(mut w.c, "Bloodamp ${bloodamp.about.VERSION}", beside, y + 51.0 * u, 18.0 * u, TEXT)
-    let _ = w.text.write(mut w.c, "Written in Blood, and made with", beside, y + 74.0 * u, 12.0 * u, DIM)
+    let _ = w.text.write(mut w.c, "Bloodamp ${bloodamp.about.VERSION}", beside, a.y + 51.0 * u, 18.0 * u, TEXT)
+    let _ = w.text.write(mut w.c, "Written in Blood, and made with", beside, a.y + 74.0 * u, 12.0 * u, DIM)
     for i in 0..parts.len() {
-        let base: f32 = y + 114.0 * u + i.to_f32() * ABOUT_LINE * u
-        let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, TEXT)
+        let base: f32 = a.base(i)
+        if parts[i].at.is_empty() { let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, TEXT) }
+        else {
+            let g: (f32, f32, f32, f32) = w.gold(a, i, parts[i].name)
+            stamp(mut w.c, g.0, g.1, g.2, g.3, u, i.to_f32(), if w.red { RED } else { GOLD }, w.over is .Link { n } && n == i)
+            let _ = w.text.write(mut w.c, parts[i].name, left, base, 13.0 * u, INK)
+            let end: f32 = w.text.write(mut w.c, parts[i].name, left + bolder(u), base, 13.0 * u, INK)
+            w.c.round(left, base + 2.0 * u, end - left, std.f32.max(u, 1.0), 0.0, INK)
+        }
         let _ = w.text.write(mut w.c, parts[i].version, left + 110.0 * u, base, 13.0 * u, BRIGHT)
         let _ = w.text.write(mut w.c, parts[i].does, left + 158.0 * u, base, 12.0 * u, DIM)
     }
-    let base: f32 = y + 122.0 * u + rows
+    let base: f32 = a.y + 122.0 * u + a.rows
     let _ = w.text.write(mut w.c, "Free software under the GNU GPL, version 3 or later,", left, base, 11.0 * u, FAINT)
     let _ = w.text.write(mut w.c, "without any warranty.", left, base + 16.0 * u, 11.0 * u, FAINT)
 }

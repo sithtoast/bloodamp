@@ -94,6 +94,10 @@ pub enum Spot {
     Again
     Place { n: u64 }
     Item { n: u64 }
+    /// A package that lives on the web, where it says which Bloodamp this is.
+    Link { n: u64 }
+    /// The sign beside that.
+    Sign
 }
 
 pub linear struct Window {
@@ -169,6 +173,10 @@ pub linear struct Window {
     priv drawn: [u64; 2] = [0; 2],
     /// It says which Bloodamp this is.
     priv about: bool = false,
+    /// There, the packages that the sign stands for are in red instead of gold.
+    priv red: bool = false,
+    /// The web address that someone wants to see.
+    priv visit: str = "",
     priv now: u64 = 0,
 }
 
@@ -192,6 +200,7 @@ pub fn Window.close(move w: Window) needs { std.sys.Net, bloodamp.mac.Api, ferri
 /// What it's to be like, by the settings.
 pub fn Window.start_with(mut w: Window, s: bloodamp.settings.Settings) {
     w.stats = s.stats ?? false
+    w.red = s.red ?? false
     if s.folder is .Some(f) { w.browser.last = f.clone() }
     if s.favorites is .Some(f) { w.browser.favorites = f.clone() }
 }
@@ -346,6 +355,7 @@ priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
 priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.right - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
 
 pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
+    if w.about { return w.about_spot(px.to_f32(), py.to_f32()) }
     let l: Layout = w.layout()
     let x: f32 = px.to_f32()
     let y: f32 = py.to_f32()
@@ -408,10 +418,10 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Move { x, y } => {
                 if w.pointer != [x, y] { w.stirred = v.now }
                 w.pointer = [x, y]
-                if w.browser.on { w.shelf_move(x, y) } else { w.move_to(x, y, mut out) }
+                if w.browser.on && !w.about { w.shelf_move(x, y) } else { w.move_to(x, y, mut out) }
             },
             .Press { button, x, y } => match button {
-                1 => { w.stirred = v.now; if w.about { w.show_about(false) } else if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
+                1 => { w.stirred = v.now; if w.about { w.press_about(x, y) } else if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
                 4 | 5 => {
                     let up: bool = button == 4
                     if w.browser.on { w.shelf_wheel(x, y, up) }

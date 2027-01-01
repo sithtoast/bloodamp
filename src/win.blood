@@ -144,6 +144,12 @@ pub shareable extern service Api {
     fn dark(window: u64, what: u32, @ptr on: [u32], size: u32) -> i32 = "DwmSetWindowAttribute";
     @target(os: "windows")
     fn say(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+    @target(os: "windows")
+    fn open(window: u64, @ptr verb: [u16], @ptr what: [u16], with: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
+    @target(os: "windows")
+    fn begin_com(reserved: u64, kind: u32) -> i32 = "CoInitializeEx";
+    @target(os: "windows")
+    fn end_com() = "CoUninitialize";
     @target(os: "windows") @c_symbol("bloodamp_window")
     fn act() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
 
@@ -229,6 +235,16 @@ pub fn narrow(v: [u16]) -> str {
         let _ = out.push_scalar(if c >= 0xdc00 && c < 0xe000 { 0x10000 + (high << 10) + c - 0xdc00 } else { c })
     }
     out.to_str() ?? ""
+}
+
+/// Opens a web address in whatever is set up for that. Answers whether there's something.
+pub fn visit(address: str) -> bool needs { Api } {
+    if !(std.os.target() is .Windows) { return false }
+    // Microsoft asks for COM here, in one apartment and without OLE 1, as what opens it may need that.
+    let com: bool = Api.begin_com(0, 0x2 | 0x4) >= 0
+    let done: i64 = Api.open(0, wide("open"), wide(address), 0, 0, 1)
+    if com { Api.end_com() }
+    done > 32
 }
 
 /// Says something in a box, for a program that was started without a console to print it on.

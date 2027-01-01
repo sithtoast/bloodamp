@@ -4,7 +4,8 @@ namespace bloodamp.finder
 
 /// Look into the first of `dirs` that lets us in. With `usual`, find the usual places as well, and with `fall` try
 /// the videos among them, folder `home` and the root after `dirs`. `again` if it's for a folder that's in view already. Or with `typed`, find what that means in folder `dirs[0]`.
-pub struct Ask { pub turn: u64, pub dirs: Vec<str> = [], pub home: str = "", pub typed: str = "", pub usual: bool = false, pub fall: bool = false, pub name: str = "", pub again: bool = false }
+/// Or only open the web address `visit` in the browser for that, which can take a while, too.
+pub struct Ask { pub turn: u64, pub dirs: Vec<str> = [], pub home: str = "", pub typed: str = "", pub usual: bool = false, pub fall: bool = false, pub name: str = "", pub again: bool = false, pub visit: str = "" }
 
 pub struct Found {
     pub turn: u64,
@@ -19,19 +20,46 @@ pub struct Found {
     pub again: bool = false,
     /// Which folder it was that couldn't be opened.
     pub shut: str = "",
+    /// The web address that nothing here opens.
+    pub lost: str = "",
 }
 
 /// Does what it's asked until there's no more to come.
-pub fn work(asks: std.sync.Channel<Ask>, found: std.sync.Channel<Found>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, std.sys.Fs } {
+pub fn work(asks: std.sync.Channel<Ask>, found: std.sync.Channel<Found>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, std.sys.Fs, std.sys.Process } {
     let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
     defer w.release()
     loop {
         let a: Ask = try { asks.recv()? } catch { _ => return }
+        if !a.visit.is_empty() { go(a.visit, found, w); continue }
         // Whoever asks again has no more use for what came before.
-        loop { match asks.try_recv() { .Ok(b) => { if a.usual { b.usual = true; b.home = a.home.clone() }; a = b }, .Err(_) => break } }
+        loop { match asks.try_recv() { .Ok(b) => if !b.visit.is_empty() { go(b.visit, found, w) } else { if a.usual { b.usual = true; b.home = a.home.clone() }; a = b }, .Err(_) => break } }
         let _ = found.send(look(a))
         w.ring()
     }
+}
+
+priv fn go(address: str, found: std.sync.Channel<Found>, w: bloodamp.wait.Bell) needs { bloodamp.win.Api, std.sys.Process } {
+    if visit(address) { return }
+    let _ = found.send(Found { turn: 0, lost: address.clone() })
+    w.ring()
+}
+
+/// How long a system gets to say that it can't open an address.
+priv const ANSWER_NS: u64 = 2_000_000_000
+
+/// Opens `address` in the browser for the web. Answers whether that worked, as far as anyone can tell.
+pub fn visit(address: str) -> bool needs { bloodamp.win.Api, std.sys.Process } {
+    if !address.starts_with("https://") { return false }
+    if std.os.target() is .Windows { return bloodamp.win.visit(address) }
+    let c: std.sys.Command = std.sys.Command { program: if std.os.target() is .MacOs { "/usr/bin/open" } else { "xdg-open" }, args: [address.clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    let how: std.sys.SpawnOptions = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child: std.sys.IoChild = try { std.sys.spawn_io(c, how)? } catch { _ => return false }
+    // Some of them only end when the browser does.
+    let ended: bool = (child.wait_within(ANSWER_NS) ?? .None).is_some()
+    if ended { return try { child.close_exit()? == .Code { code: 0 } } catch { _ => false } }
+    let gone: std.Result<u32, std.sys.IoDetachError> = child.detach()
+    match move gone { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child: still, .. } = move e; still.abort() } }
+    true
 }
 
 pub fn look(a: Ask) -> Found needs { bloodamp.win.Api, std.sys.Fs } {

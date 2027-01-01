@@ -12,18 +12,18 @@ priv fn quoted(text: str, key: str) -> str {
 test "Bloodamp says which version it is, and which its packages are" {
     provide { std.sys.Host } {
         assert quoted(std.sys.Fs.read_text("package.blood")?, "\n    version: \"") == bloodamp.about.VERSION
-        let known: Vec<(str, str)> = []
+        let known: Vec<(str, str, str)> = []
         let first: bool = true
         for d in std.sys.Fs.read_text("package.lock")?.split("LockedDep {") {
             // The others are Blood's own.
-            if !first && quoted(d, "url: \"").contains("/sithtoast/") { known.push((quoted(d, "name: \""), quoted(d, "version: \""))) }
+            if !first && quoted(d, "url: \"").contains("/sithtoast/") { known.push((quoted(d, "name: \""), quoted(d, "version: \""), quoted(d, "url: \"").replace(".git", ""))) }
             first = false
         }
         let said: u64 = 0
         for p in bloodamp.about.parts() {
             let name: str = "/${p.name.replace(" ", "_")}"
             let right: bool = false
-            for k in known { if has_ending(name, [k.0.clone()]) && k.1 == p.version { right = true } }
+            for k in known { if has_ending(name, [k.0.clone()]) && k.1 == p.version && (p.at.is_empty() || p.at == k.2) { right = true } }
             assert right
             said += 1
         }
