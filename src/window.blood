@@ -131,6 +131,8 @@ pub linear struct Window {
     priv stirred: u64 = 0,
     priv pointer: [i64; 2] = [-1; 2],
     priv clicked: u64 = 0,
+    /// Where the button went down on nothing in particular. Without a title bar, that moves the window.
+    priv grip: Option<[i64; 2]> = .None,
     /// The size the window got to show the list, and the one it had.
     priv grown: [u64; 2] = [0; 2],
     priv small: [u64; 2] = [0; 2],
@@ -164,6 +166,13 @@ pub linear struct Window {
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
     priv menu_from: u64 = 0,
+    /// How far the controls have faded in, and how far the menu has come out of its button, both 0 to 1. The menu goes a little
+    /// further on its way, at this speed. And when they last moved, or 0 if they're at rest.
+    priv glow: f32 = 1.0,
+    priv drop: f32 = 0.0,
+    priv speed: f32 = 0.0,
+    priv moved: u64 = 0,
+    priv calm: bool = false,
     /// The labels beside a film's controls, as they were last drawn.
     priv badges: Vec<Badge> = [],
     /// The panel that says all about a film is wanted, and what it said last. How the picture was drawn is for that, too.
@@ -219,7 +228,7 @@ pub fn Window.seen(w: Window) -> bool { w.seen }
 pub fn Window.is_watched(w: Window) -> bool { w.seen && !w.x.is_slow() && !w.is_browsing() }
 /// Whether something other than the passing of time calls for drawing.
 pub fn Window.changed(w: Window, now: u64) -> bool {
-    w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.lit != w.shows_controls(now) || !w.notice.is_empty() && now >= w.notice_end || w.looks_long(now) != w.slow
+    w.changed || w.stale || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.is_moving(now) || !w.notice.is_empty() && now >= w.notice_end || w.looks_long(now) != w.slow
 }
 
 /// Says something for a few seconds. With nothing to say, it stops saying what it did.
@@ -255,6 +264,8 @@ pub fn Window.set_film(mut w: Window, s: Option<bloodamp.film.Shape>) needs { bl
     let was: bool = w.film.is_some()
     w.film = s
     w.menu = false
+    w.drop = 0.0
+    w.speed = 0.0
     w.choices.clear()
     w.changed = true
     w.over = .Nothing
@@ -307,13 +318,36 @@ pub struct Layout {
     pub controls: f32, pub middle: f32,
     pub volume_l: f32, pub volume_r: f32,
     pub list: f32, pub row: f32,
+    /// How far what's at the top goes, which can be further than the controls.
+    pub near: f32, pub far: f32,
 }
+
+/// How wide the controls get on a film, if they're on a bar that floats there. It's as far from the window's edges as `FLOAT`.
+priv const BAR: f32 = 720.0
+priv const FLOAT: f32 = 12.0
+/// How long the controls take to fade in and out there, in seconds.
+priv const FADE_IN: f32 = 0.16
+priv const FADE_OUT: f32 = 0.32
+
+/// Starts and ends slowly.
+priv fn ease(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
 
 pub fn Window.layout(w: Window) -> Layout {
     let u: f32 = w.x.scale()
     let wide: f32 = w.c.w.to_f32()
     let high: f32 = w.c.h.to_f32()
     let right: f32 = wide - 16.0 * u
+    if w.floats() {
+        // The controls are on a bar of their own, in the middle near the bottom.
+        let bar: f32 = std.f32.min(wide - 2.0 * FLOAT * u, BAR * u)
+        let side: f32 = (wide - bar) * 0.5 + 18.0 * u
+        let controls: f32 = high - (FLOAT + 32.0) * u
+        return Layout {
+            u, w: wide, h: high, left: side, right: wide - side, graph: 0.0, graph_h: high, time: controls - 36.0 * u,
+            seek_l: side + 50.0 * u, seek_r: wide - side - 50.0 * u, controls, middle: wide * 0.5,
+            volume_l: wide - side - 76.0 * u, volume_r: wide - side - 4.0 * u, list: high, row: 28.0 * u, near: 16.0 * u, far: wide - 22.0 * u,
+        }
+    }
     if w.is_filled() {
         // Everything's along the bottom, and there's no list. On a screen that's wider than the film, it
         // stays under the picture.
@@ -324,7 +358,7 @@ pub fn Window.layout(w: Window) -> Layout {
         return Layout {
             u, w: wide, h: high, left: side + 16.0 * u, right, graph: 0.0, graph_h: high, time: controls - 38.0 * u,
             seek_l: side + 66.0 * u, seek_r: wide - side - 66.0 * u, controls, middle: wide * 0.5,
-            volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: high, row: 28.0 * u,
+            volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: high, row: 28.0 * u, near: side + 16.0 * u, far: right,
         }
     }
     // The spectrum takes some of what a tall window has to spare, and a picture more.
@@ -335,9 +369,21 @@ pub fn Window.layout(w: Window) -> Layout {
     Layout {
         u, w: wide, h: high, left: 16.0 * u, right, graph, graph_h, time,
         seek_l: 66.0 * u, seek_r: wide - 66.0 * u, controls, middle: wide * 0.5,
-        volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: controls + 34.0 * u, row: 28.0 * u,
+        volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: controls + 34.0 * u, row: 28.0 * u, near: 16.0 * u, far: right,
     }
 }
+
+/// The controls float over a film, and what's said less loudly has to be lighter there.
+pub fn Window.floats(w: Window) -> bool { w.is_filled() && w.x.is_bare() }
+pub fn Window.soft(w: Window) -> u32 { if w.floats() { 0xe6dedc } else { DIM } }
+
+/// What the controls float on over a film, and the buttons at the top right.
+priv fn Window.bar(w: Window, l: Layout) -> bloodamp.paint.Box { box(l.left - 18.0 * l.u, l.time - 20.0 * l.u, l.right - l.left + 36.0 * l.u, l.h - FLOAT * l.u - l.time + 20.0 * l.u) }
+priv fn Window.pill(w: Window, l: Layout) -> bloodamp.paint.Box {
+    let from: f32 = (if w.choices.is_empty() { w.open_x(l) } else { l.far - 114.0 * l.u }) - 20.0 * l.u
+    box(from, 10.0 * l.u, l.far + 8.0 * l.u - from, 36.0 * l.u)
+}
+priv fn box(x: f32, y: f32, w: f32, h: f32) -> bloodamp.paint.Box { bloodamp.paint.Box { x: std.f32.max(x, 0.0).to_u64(), y: std.f32.max(y, 0.0).to_u64(), w: w.to_u64(), h: h.to_u64() } }
 
 /// How far the list can scroll.
 priv fn Window.most(w: Window, l: Layout) -> f32 { std.f32.max(w.rows.len().to_f32() * l.row + 8.0 * l.u - (l.h - l.list), 0.0) }
@@ -351,8 +397,25 @@ priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
     .Some((l.list + (room - tall) * std.f32.min(w.scroll / most, 1.0), tall))
 }
 
+/// Room for the window's own buttons at the top left, if they're on what's drawn, for what would start at `left`.
+pub fn Window.aside(w: Window, left: f32) -> f32 { if w.x.is_bare() && !w.full { std.f32.max(96.0 * w.x.scale() - left, 0.0) } else { 0.0 } }
+
+/// Takes hold of the window at `x`, `y`, if there's nothing there that does something else. Twice at the top is what a title bar
+/// has for that.
+priv fn Window.take_grip(mut w: Window, x: i64, y: i64, now: u64) needs { bloodamp.mac.Api } {
+    w.grip = .None
+    if !w.x.is_bare() || w.full { return }
+    let on: Spot = if w.browser.on && !w.about { w.shelf_spot(x, y) } else { w.spot(x, y) }
+    if !(on == .Nothing || on == .Picture) { return }
+    w.grip = .Some([x, y])
+    if on == .Picture || y.to_f32() > 60.0 * w.x.scale() { return }
+    let again: bool = now < w.clicked + DOUBLE
+    w.clicked = if again { 0 } else { now }
+    if again { w.grip = .None; w.x.zoom() }
+}
+
 /// The middle of the button that opens the browser.
-priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.right - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
+priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.far - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
 
 pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     if w.about { return w.about_spot(px.to_f32(), py.to_f32()) }
@@ -363,9 +426,9 @@ pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     if w.menu { let on: Spot = w.menu_spot(l, x, y); if on != .Nothing { return on } }
     if (y - 28.0 * u).abs() <= 16.0 * u && (x - w.open_x(l)).abs() <= 16.0 * u { return .Open }
     if w.film.is_some() && (y - 28.0 * u).abs() <= 16.0 * u {
-        if (x - (l.right - 12.0 * u)).abs() <= 16.0 * u { return .Screen }
-        if (x - (l.right - 46.0 * u)).abs() <= 16.0 * u { return .List }
-        if !w.choices.is_empty() && (x - (l.right - 114.0 * u)).abs() <= 16.0 * u { return .Tracks }
+        if (x - (l.far - 12.0 * u)).abs() <= 16.0 * u { return .Screen }
+        if (x - (l.far - 46.0 * u)).abs() <= 16.0 * u { return .List }
+        if !w.choices.is_empty() && (x - (l.far - 114.0 * u)).abs() <= 16.0 * u { return .Tracks }
     }
     if y >= l.list {
         if x >= l.w - 12.0 * u && w.handle(l).is_some() { return .Scroll }
@@ -418,10 +481,12 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Move { x, y } => {
                 if w.pointer != [x, y] { w.stirred = v.now }
                 w.pointer = [x, y]
+                // A hand that only clicks shakes a little.
+                if w.grip is .Some(g) && std.num.max((x - g[0]).abs(), (y - g[1]).abs()).to_f32() > 3.0 * w.x.scale() { w.grip = .None; w.clicked = 0; w.x.move_along() }
                 if w.browser.on && !w.about { w.shelf_move(x, y) } else { w.move_to(x, y, mut out) }
             },
             .Press { button, x, y } => match button {
-                1 => { w.stirred = v.now; if w.about { w.press_about(x, y) } else if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
+                1 => { w.stirred = v.now; w.take_grip(x, y, v.now); if w.about { w.press_about(x, y) } else if w.browser.on { w.shelf_press(x, y) } else { w.press(x, y, v, mut out) } },
                 4 | 5 => {
                     let up: bool = button == 4
                     if w.browser.on { w.shelf_wheel(x, y, up) }
@@ -434,6 +499,7 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
             .Release { button, x, .. } => if button == 1 {
                 let held: Spot = w.held
                 w.held = .Nothing
+                w.grip = .None
                 w.changed = true
                 if held == .Seek && v.long_ms > 0 {
                     let l: Layout = w.layout()
@@ -564,14 +630,18 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: ang
     if v.now >= w.notice_end { w.notice = "" }
     if w.looks_long(v.now) != w.slow { w.slow = !w.slow; w.changed = true }
     if w.waiting != v.waiting { w.waiting = v.waiting.clone(); w.changed = true }
-    w.lit = w.shows_controls(v.now)
-    w.x.pointer(w.lit || w.browser.on)
+    let shown: bool = w.shows_controls(v.now)
+    w.go_on(shown, v.now)
+    w.lit = shown || w.glow > 0.0
+    w.x.pointer(shown || w.browser.on)
+    w.x.buttons(shown || w.browser.on)
     let l: Layout = w.layout()
     let name: str = if v.title.is_empty() { "Bloodamp" } else { "${v.title} – Bloodamp" }
     if name != w.named { w.x.title(name); w.named = name }
     if !(w.followed is .Some(n) && n == v.song) { w.followed = .Some(v.song); w.show_row(v.song, l) }
-    if w.browser.on { w.bare = false; w.wrote = .None; w.draw_browser(); w.draw_over(); w.changed = false; w.flush(); return }
-    if w.is_filled() { w.draw_film(v, p, l); return }
+    if w.browser.on { w.lift(false); w.bare = false; w.wrote = .None; w.draw_browser(); w.draw_over(); w.changed = false; w.flush(); return }
+    if w.is_filled() { w.lift(true); w.draw_film(v, p, l); return }
+    w.lift(false)
     w.bare = false
     w.wrote = .None
     w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), GROUND)
@@ -593,24 +663,64 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: ang
     w.flush()
 }
 
+/// Whether the controls or the menu are on their way in or out.
+priv fn Window.is_moving(w: Window, now: u64) -> bool { w.glow != (if w.shows_controls(now) { 1.0f32 } else { 0.0 }) || w.drop != (if w.menu { 1.0f32 } else { 0.0 }) || w.speed != 0.0 }
+
+/// Has them go on for as long as it's been since last time. Where the controls don't float they're there at once, or gone.
+priv fn Window.go_on(mut w: Window, shown: bool, now: u64) needs { bloodamp.mac.Api } {
+    let glow: f32 = if shown { 1.0 } else { 0.0 }
+    let drop: f32 = if w.menu { 1.0 } else { 0.0 }
+    if w.browser.on || !w.floats() { w.glow = glow; w.drop = drop; w.speed = 0.0; w.moved = 0; return }
+    if w.moved == 0 { w.calm = w.x.is_calm() }
+    let past: f32 = if w.moved == 0 { 0.016 } else { std.f32.min((now - w.moved).to_f32() / 1.0e9, 0.05) }
+    w.glow = if shown { std.f32.min(w.glow + past / FADE_IN, 1.0) } else { std.f32.max(w.glow - past / FADE_OUT, 0.0) }
+    if w.calm { w.drop = drop; w.speed = 0.0 } else { let (at, speed): (f32, f32) = swing(w.drop, w.speed, drop, past); w.drop = at; w.speed = speed }
+    w.moved = if w.glow != glow || w.drop != drop || w.speed != 0.0 { now } else { 0 }
+}
+
+/// Has what's drawn lie above the system's glass, if it has any, or be all there is in the window again.
+priv fn Window.lift(mut w: Window, on: bool) needs { bloodamp.mac.Api } { if w.x.set_above(on) { w.stale = true; w.bare = false; w.wrote = .None } }
+
 /// A film's picture in all of the window, with the controls on it if they're wanted.
 priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
     let .Some(f) = w.film else { return }
     let all: bloodamp.paint.Box = bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h }
     let at: bloodamp.paint.Box = bloodamp.paint.fit(f, all)
     // If the display draws the film, the canvas only has what's on it. Most pictures change nothing there.
-    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
+    let plain: bool = w.x.draws_films() && !w.lit && !w.dragged && w.drop == 0.0 && !w.about && w.notice.is_empty() && w.waiting.is_empty() && p.w > 0
     let same: bool = plain && !w.changed && !w.stale && w.told == v.stats && w.wrote is .Some(s) && s == v.words
     if same && w.x.film(p, v.picture, f, at) { return }
     w.told = v.stats.clone()
     // What's around the picture stays as it is, unless something has been there. With black only at the
     // sides, the controls are all within the picture.
     let within: bool = at.h == all.h && at.w.to_f32() >= LEAST_WIDTH.to_f32() * l.u
-    let clear: bool = (!w.lit || within) && v.stats.is_empty() && !w.dragged && !w.menu && !w.about && w.notice.is_empty() && w.waiting.is_empty()
+    let clear: bool = (!w.lit || within) && v.stats.is_empty() && !w.dragged && w.drop == 0.0 && !w.about && w.notice.is_empty() && w.waiting.is_empty()
     let alone: bool = clear && w.bare && !w.stale && p.w > 0
-    if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), 0) }
+    // The glass has to have something below it, which is the chip's black there.
+    let glass: bool = w.x.has_glass()
+    if (at != all || p.w == 0) && !alone { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), if glass && p.w > 0 { bloodamp.canvas.THROUGH } else { 0 }) }
     let under: bool = w.lay_film(v, p, f, at)
-    if w.lit {
+    let none: bloodamp.paint.Box = bloodamp.paint.Box {}
+    // On a film that's painted here, they can't fade.
+    let part: u32 = if under { (ease(w.glow) * 256.0).to_u32() } else { 256 }
+    if glass { if w.lit && under { let all: [bloodamp.paint.Box; 3] = [w.bar(l), w.pill(l), w.drop_box(l)]; w.x.set_panes(all, part) } else { w.x.set_panes([none; 3], 256) } }
+    if w.lit && w.floats() {
+        // Only the title lies on the picture itself.
+        w.c.shade(0, (30.0 * l.u).to_i64(), 130, 100, 0)
+        w.c.shade((30.0 * l.u).to_i64(), (54.0 * l.u).to_i64(), 100, 0, 0)
+        // The system leaves its own shade out while another window is in front, so there's always some of this one.
+        let cover: u32 = if glass && under { 60 } else { 205 }
+        for (b, round) in [(w.bar(l), 26.0f32), (w.pill(l), 18.0f32)] { w.c.pane(b.x.to_f32(), b.y.to_f32(), b.w.to_f32(), b.h.to_f32(), round * l.u, GROUND, cover) }
+        w.draw_title(v, l)
+        w.draw_time(v, l)
+        w.draw_controls(v, l)
+        if part < 256 {
+            let bar: bloodamp.paint.Box = w.bar(l)
+            w.c.fade(0, 0, w.c.w, (54.0 * l.u).to_u64() + 1, part)
+            w.c.fade(0, bar.y - std.num.min(bar.y, 1), w.c.w, w.c.h, part)
+        }
+    }
+    else if w.lit {
         // Dark enough to read on a white picture, and no edge to see.
         let high: i64 = w.c.h.to_i64()
         let top: i64 = (l.time - 52.0 * l.u).to_i64()
@@ -625,10 +735,12 @@ priv fn Window.draw_film(mut w: Window, v: View, p: angiogram.h264.Picture, l: L
     }
     // The words make room for the controls, and for what the player has to say.
     let end: f32 = w.c.h.to_f32()
-    if w.lit { end = l.time - 22.0 * l.u } else if !w.notice.is_empty() { end -= 96.0 * l.u }
-    w.draw_words(v.words, at, if w.lit { 66.0 * l.u } else { 0.0 }, end)
+    if !w.notice.is_empty() { end -= (if w.floats() { 150.0 } else { 96.0 }) * l.u }
+    let most: f32 = l.time - 22.0 * l.u
+    if w.lit { end = if w.notice.is_empty() { end + (most - end) * part.to_f32() / 256.0 } else { std.f32.min(end, most) } }
+    w.draw_words(v.words, at, if w.lit { 66.0 * l.u * part.to_f32() / 256.0 } else { 0.0 }, end)
     w.draw_stats(v, l)
-    w.draw_menu(l)
+    if w.floats() { w.draw_drop(l, glass && under, part) } else { w.draw_menu(l) }
     w.draw_over()
     w.changed = false
     w.wrote = if under && plain { .Some(v.words.clone()) } else { .None }
@@ -661,23 +773,24 @@ priv fn Window.show_row(mut w: Window, n: u64, l: Layout) {
 
 priv fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
-    let room: f32 = l.right - l.left - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
+    let from: f32 = l.near + w.aside(l.near)
+    let room: f32 = l.far - from - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
     let title: str = w.text.fit(v.title, 18.0 * u, room)
-    let _ = w.text.write(mut w.c, title, l.left, 32.0 * u, 18.0 * u, TEXT)
+    let _ = w.text.write(mut w.c, title, from, 32.0 * u, 18.0 * u, TEXT)
     let detail: str = w.text.fit(v.detail, 12.0 * u, room)
-    let _ = w.text.write(mut w.c, detail, l.left, 52.0 * u, 12.0 * u, DIM)
+    let _ = w.text.write(mut w.c, detail, from, 52.0 * u, 12.0 * u, w.soft())
 
     let at: f32 = w.open_x(l)
     if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
-    w.draw_folder(at, 28.0 * u, u, if w.over == .Open { TEXT } else { DIM })
+    w.draw_folder(at, 28.0 * u, u, if w.over == .Open { TEXT } else { w.soft() })
     if w.film.is_none() { return }
-    if !w.choices.is_empty() { w.draw_tracks_button(l.right - 114.0 * u, 28.0 * u, u) }
+    if !w.choices.is_empty() { w.draw_tracks_button(l.far - 114.0 * u, 28.0 * u, u) }
     // To the list and back, and to the whole screen and back.
     let y: f32 = 28.0 * u
     for s in [Spot.List, Spot.Screen] {
-        let x: f32 = l.right - (if s == .List { 46.0 } else { 12.0 }) * u
+        let x: f32 = l.far - (if s == .List { 46.0 } else { 12.0 }) * u
         if w.over == s { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
-        let color: u32 = if w.over == s { TEXT } else { DIM }
+        let color: u32 = if w.over == s { TEXT } else { w.soft() }
         let thick: f32 = 2.0 * u
         if s == .List {
             if w.filled { for i in 0..3u64 { w.c.round(x - 8.0 * u, y + (i.to_f32() * 6.0 - 7.0) * u, 16.0 * u, thick, u, color) } }
@@ -736,7 +849,7 @@ priv fn Window.draw_time(mut w: Window, v: View, l: Layout) {
     if v.long_ms > 0 {
         let long: str = if v.live { "-${bloodamp.screen.clock((v.long_ms - std.num.min(at, v.long_ms)) / 1000)}" } else { bloodamp.screen.clock(v.long_ms / 1000) }
         let wide: f32 = w.text.width_even(long, 12.0 * u)
-        let _ = w.text.write_even(mut w.c, long, l.right - wide, base, 12.0 * u, DIM)
+        let _ = w.text.write_even(mut w.c, long, l.right - wide, base, 12.0 * u, w.soft())
     }
     let lit: bool = w.held == .Seek || w.over == .Seek
     w.slider(l.seek_l, l.seek_r, l.time, done, u, lit && v.long_ms > 0)
@@ -759,7 +872,7 @@ pub fn Window.bar_count(w: Window) -> u64 {
 
 priv fn Window.slider(mut w: Window, from: f32, to: f32, y: f32, at: f32, u: f32, lit: bool) {
     let thick: f32 = 4.0 * u
-    w.c.round(from, y - thick * 0.5, to - from, thick, thick, TRACK)
+    if w.floats() { w.c.pane(from, y - thick * 0.5, to - from, thick, thick, 0xffffff, 76) } else { w.c.round(from, y - thick * 0.5, to - from, thick, thick, TRACK) }
     let x: f32 = from + (to - from) * at
     if at > 0.0 { w.c.round(from, y - thick * 0.5, std.f32.max(x - from, thick), thick, thick, BLOOD) }
     let r: f32 = if lit { 7.0 * u } else { 5.0 * u }
@@ -773,7 +886,7 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     let after: f32 = l.left
     if !w.rows.is_empty() {
         let count: str = "${v.song + 1} of ${w.rows.len()}"
-        let _ = w.text.write(mut w.c, count, l.left, y + 4.0 * u, 12.0 * u, DIM)
+        let _ = w.text.write(mut w.c, count, l.left, y + 4.0 * u, 12.0 * u, w.soft())
         after += w.text.width(count, 12.0 * u) + 12.0 * u
     }
     w.draw_badges(v, after, m - 72.0 * u, y, u)
@@ -790,7 +903,7 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
         let x: f32 = m + side * 50.0 * u
         let over: bool = w.over == (if side < 0.0 { Spot.Previous } else { Spot.Next })
         if over { w.c.round(x - 17.0 * u, y - 17.0 * u, 34.0 * u, 34.0 * u, 17.0 * u, LIFT) }
-        let color: u32 = if over { TEXT } else { DIM }
+        let color: u32 = if over { TEXT } else { w.soft() }
         w.c.polygon([(x - side * 6.0 * u, y - 7.0 * u), (x + side * 4.0 * u, y), (x - side * 6.0 * u, y + 7.0 * u)], color)
         w.c.round(x + side * 5.5 * u - 1.25 * u, y - 7.0 * u, 2.5 * u, 14.0 * u, 1.0 * u, color)
     }
@@ -798,9 +911,9 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     // A loudspeaker, and how much it's turned up.
     let x: f32 = l.volume_l - 26.0 * u
     if x < m + 70.0 * u { w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, w.held == .Volume || w.over == .Volume); return }
-    w.c.polygon([(x, y - 3.0 * u), (x + 4.0 * u, y - 3.0 * u), (x + 9.0 * u, y - 7.5 * u), (x + 9.0 * u, y + 7.5 * u), (x + 4.0 * u, y + 3.0 * u), (x, y + 3.0 * u)], DIM)
-    if v.volume > 0 { w.c.round(x + 11.5 * u, y - 3.0 * u, 1.8 * u, 6.0 * u, 1.0 * u, DIM) }
-    if v.volume > 50 { w.c.round(x + 15.0 * u, y - 5.5 * u, 1.8 * u, 11.0 * u, 1.0 * u, DIM) }
+    w.c.polygon([(x, y - 3.0 * u), (x + 4.0 * u, y - 3.0 * u), (x + 9.0 * u, y - 7.5 * u), (x + 9.0 * u, y + 7.5 * u), (x + 4.0 * u, y + 3.0 * u), (x, y + 3.0 * u)], w.soft())
+    if v.volume > 0 { w.c.round(x + 11.5 * u, y - 3.0 * u, 1.8 * u, 6.0 * u, 1.0 * u, w.soft()) }
+    if v.volume > 50 { w.c.round(x + 15.0 * u, y - 5.5 * u, 1.8 * u, 11.0 * u, 1.0 * u, w.soft()) }
     let lit: bool = w.held == .Volume || w.over == .Volume
     w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, lit)
 }

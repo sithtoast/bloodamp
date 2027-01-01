@@ -27,6 +27,45 @@ pub fn mix(under: u32, over: u32, a: u32) -> u32 {
     (((under >> 24) * b) >> 8) << 24 | (rb & 0xff00ff) | (g & 0x00ff00)
 }
 
+/// The same where `over` lets through some of what's below it, too, as what's drawn on a film does. Of that, `a` of 256 counts.
+pub fn mix_through(under: u32, over: u32, a: u32) -> u32 {
+    // What's drawn is as much less of its colour already as it lets through.
+    let hides: u32 = (255 - (over >> 24)) * a
+    let b: u32 = 65280 - hides
+    let out: u32 = ((under >> 24) * b / 65280) << 24
+    for s in [16u32, 8, 0] { out |= std.num.min((((under >> s) & 255) * b / 255 + ((over >> s) & 255) * a) >> 8, 255) << s }
+    out
+}
+
+/// Lays `o` on this with its corner at `x`, `y`, as far as it's inside the rounded box from `l`, `t` that's `w` by `h`. `a` of 256
+/// of it counts.
+pub fn Canvas.lay(mut c: Canvas, o: Canvas, x: u64, y: u64, l: f32, t: f32, w: f32, h: f32, radius: f32, a: u32) {
+    let r: f32 = std.f32.min(radius, std.f32.min(w, h) * 0.5)
+    for i in 0..o.h {
+        if y + i >= c.h { break }
+        for j in 0..o.w {
+            if x + j >= c.w { break }
+            let over: u32 = o.px[i * o.w + j]
+            if over == THROUGH { continue }
+            // How far outside of the box this dot is, its corners being round.
+            let dx: f32 = ((x + j).to_f32() + 0.5 - l - w * 0.5).abs() - w * 0.5 + r
+            let dy: f32 = ((y + i).to_f32() + 0.5 - t - h * 0.5).abs() - h * 0.5 + r
+            let out: f32 = if dx > 0.0 && dy > 0.0 { std.f32.sqrt(dx * dx + dy * dy) - r } else { std.f32.max(dx, dy) - r }
+            if out >= 0.5 { continue }
+            let part: u32 = if out <= -0.5 { a } else { (a.to_f32() * (0.5 - out)).to_u32() }
+            let at: u64 = (y + i) * c.w + x + j
+            c.px[at] = mix_through(c.px[at], over, part)
+        }
+    }
+}
+
+/// Leaves only `a` of 256 of what's drawn in a rectangle. There, the film is all there is below that.
+pub fn Canvas.fade(mut c: Canvas, x: u64, y: u64, w: u64, h: u64, a: u32) {
+    for i in y..std.num.min(y + h, c.h) {
+        for j in i * c.w + x..i * c.w + std.num.min(x + w, c.w) { if c.px[j] != THROUGH { c.px[j] = mix_through(THROUGH, c.px[j], a) } }
+    }
+}
+
 /// Fills a rectangle, or as much of it as is on the picture.
 pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
     let x0: u64 = std.num.clamp(x, 0, c.w.to_i64()).to_u64()

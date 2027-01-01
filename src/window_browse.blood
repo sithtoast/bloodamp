@@ -230,7 +230,7 @@ priv fn Window.open_typed(mut w: Window, text: str) needs { bloodamp.win.Api, bl
 }
 
 /// Where the address is typed: from the left to the right.
-priv fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.text.width(w.shelf_title(), 18.0 * s.u) + 14.0 * s.u, s.right - 38.0 * s.u) }
+priv fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.aside(s.left) + w.text.width(w.shelf_title(), 18.0 * s.u) + 14.0 * s.u, s.right - 38.0 * s.u) }
 priv fn Window.shelf_title(w: Window) -> str { if w.browser.saving { "Save" } else { "Open" } }
 
 priv fn Window.draw_address(mut w: Window, s: Shelf) {
@@ -615,7 +615,7 @@ pub fn Window.draw_browser(mut w: Window) {
         w.c.round(s.right + 4.0 * u, h.0 + 2.0 * u, 5.0 * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
     }
 
-    let _ = w.text.write(mut w.c, w.shelf_title(), s.left, 34.0 * u, 18.0 * u, TEXT)
+    let _ = w.text.write(mut w.c, w.shelf_title(), s.left + w.aside(s.left), 34.0 * u, 18.0 * u, TEXT)
     w.draw_address(s)
     let x: f32 = s.right - 12.0 * u
     let y: f32 = 28.0 * u
@@ -703,7 +703,7 @@ pub fn Window.draw_over(mut w: Window) {
     // In the middle of the picture, or of where one would be.
     if !w.waiting.is_empty() && !w.dragged && !w.browser.on { let text: str = w.waiting.clone(); let l: Layout = w.layout(); w.sign(text, l.graph + l.graph_h * 0.5, TRACK) }
     if w.notice.is_empty() && w.slow { w.sign("This folder takes a while…", high - 74.0 * u, TRACK) }
-    if !w.notice.is_empty() { let text: str = w.notice.clone(); w.sign(text, high - 74.0 * u, TRACK) }
+    if !w.notice.is_empty() { let text: str = w.notice.clone(); w.sign(text, high - (if w.floats() && !w.browser.on { 125.0 } else { 74.0 }) * u, TRACK) }
     w.draw_about()
 }
 

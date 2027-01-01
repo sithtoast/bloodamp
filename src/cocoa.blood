@@ -22,11 +22,14 @@ priv const SCREEN: u64 = 12
 pub const PASTE: u64 = 13
 pub const ORDER: u64 = 14
 
-/// Titled, with the three buttons, and resizable. And the mark of one that has a screen of its own.
-priv const STYLE: u64 = 15
+/// Titled, with the three buttons, resizable, and with what's inside going on under the title bar. And the mark of one that has a
+/// screen of its own.
+priv const STYLE: u64 = 0x800f
 priv const FULL: u64 = 0x4000
 /// How far fingers move on a pad for what a notch of a wheel does, in points.
 priv const NOTCH: f64 = 84.0
+/// How close two pieces of glass get before they flow into one, in points.
+priv const NECK: f64 = 12.0
 priv const COMMAND: u64 = 0x10_0000
 /// Pictures that take turns: one is on the screen, and one may be on its way there.
 priv const SURFACES: u64 = 3
@@ -63,6 +66,15 @@ pub struct Display {
     priv layer: u64 = 0,
     priv line: i32 = -1,
     priv hidden: bool = false,
+    /// The three buttons at the top left are out of sight.
+    priv alone: bool = false,
+    /// The layer above the glass, or 0 if the system has none. Whether `put` and `send` are for that, and where the glass is.
+    priv sheet: u64 = 0,
+    priv above: bool = false,
+    priv panes: [u64; 3] = [0; 3],
+    priv glow: u64 = 255,
+    /// The same as the window has it. It's told with the next picture, or the two wouldn't move as one.
+    priv told: [u64; 4] = [0, 0, 0, 255],
     priv wheel: f64 = 0.0,
     priv files: Vec<str> = [],
     priv text: str = "",
@@ -103,7 +115,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return 0 }
     let c: u64 = bloodamp.mac.Api.new_class(bloodamp.mac.Api.class(c"NSView"), c"BloodampView", 0)
     if c == 0 { return 0 }
-    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving", c"offer"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
+    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving", c"offer", c"pressed", c"film", c"over", c"bar", c"pill", c"drop", c"group", c"tools"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
     let event: u64 = bloodamp.mac.Api.on_event().raw()
     for name in [c"keyDown:", c"mouseDown:", c"mouseUp:", c"mouseMoved:", c"mouseDragged:", c"mouseExited:", c"scrollWheel:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), event, c"v@:@")
@@ -125,10 +137,14 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"validateMenuItem:"), bloodamp.mac.Api.on_can().raw(), c"B@:@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"application:openURLs:"), bloodamp.mac.Api.on_open().raw(), c"v@:@@")
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstResponder"), bloodamp.mac.Api.on_yes().raw(), c"B@:")
+    // The view covers all of the window, and it's up to the player what the window can be moved by.
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"isOpaque"), bloodamp.mac.Api.on_yes().raw(), c"B@:")
+    // The mouse is for this view, whatever lies on it.
+    let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"hitTest:"), bloodamp.mac.Api.on_self().raw(), c"@@:{CGPoint=dd}")
     // A click counts even if another program was in front, as it does on the other systems.
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstMouse:"), bloodamp.mac.Api.on_yes().raw(), c"B@:@")
     let order: u64 = bloodamp.mac.Api.on_order().raw()
-    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampOffer:", c"bloodampEnd:"] {
+    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampOffer:", c"bloodampMove:", c"bloodampZoom:", c"bloodampButtons:", c"bloodampOver:", c"bloodampBar:", c"bloodampPill:", c"bloodampDrop:", c"bloodampGlow:", c"bloodampSheet:", c"bloodampEnd:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), order, c"v@:@")
     }
     bloodamp.mac.Api.finish_class(c)
@@ -146,8 +162,8 @@ priv fn app_class() -> u64 needs { bloodamp.mac.Api } {
     c
 }
 
-/// Makes the window, on the program's first thread. Answers the view in it, or 0.
-pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.mac.Api } {
+/// Makes the window, on the program's first thread. Answers the view in it, or 0. Without `glass` it's as on a Mac that has none.
+pub fn make(w: u64, h: u64, least_w: u64, least_h: u64, glass: bool = true) -> u64 needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return 0 }
     let pool: u64 = bloodamp.mac.Api.pool()
     let app: u64 = bloodamp.mac.Api.ask(app_class(), bloodamp.mac.Api.sel(c"sharedApplication"))
@@ -169,6 +185,16 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     let _ = bloodamp.mac.Api.set_field(view, c"window", window)
     let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setReleasedWhenClosed:"), 0)
     bloodamp.mac.Api.tell_point(window, bloodamp.mac.Api.sel(c"setContentMinSize:"), bloodamp.mac.Point { x: least_w.to_f64(), y: least_h.to_f64() })
+    // There's no bar at the top, only its three buttons. The title is for the Dock and the Window menu.
+    let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setTitlebarAppearsTransparent:"), 1)
+    let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setTitleVisibility:"), 1)
+    // Tools at the top, if only none, have the system put those buttons at the height of a title.
+    let none: u64 = bloodamp.mac.text("Bloodamp")
+    let tools: u64 = bloodamp.mac.Api.tell(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSToolbar"), alloc), bloodamp.mac.Api.sel(c"initWithIdentifier:"), none)
+    bloodamp.mac.Api.drop(none)
+    let _ = bloodamp.mac.Api.set_field(view, c"tools", tools)
+    let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setToolbar:"), tools)
+    let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setToolbarStyle:"), 3)
     // It can have a screen of its own.
     let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setCollectionBehavior:"), 1 << 7)
     let dark: u64 = bloodamp.mac.text("NSAppearanceNameDarkAqua")
@@ -176,12 +202,46 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
         bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSAppearance"), bloodamp.mac.Api.sel(c"appearanceNamed:"), dark))
     bloodamp.mac.Api.drop(dark)
 
-    // The view shows what's in this layer, which the player fills. While the window is being resized the picture stays at the top left.
+    // What's drawn is in this layer, which the player fills. While the window is being resized the picture stays at the top left.
+    let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setWantsLayer:"), 1)
     let layer: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"CALayer"), bloodamp.mac.Api.sel(c"new"))
     let _ = bloodamp.mac.Api.set_field(view, c"layer", layer)
     dress(layer, bloodamp.mac.Api.ask_f64(window, bloodamp.mac.Api.sel(c"backingScaleFactor")))
-    let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setLayer:"), layer)
-    let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setWantsLayer:"), 1)
+    let _ = bloodamp.mac.Api.set_field(view, c"film", part(view, size, layer))
+    // Above it are two pieces of glass, which macOS has from 26 on, and above those a second layer for the controls on them. All are
+    // hidden until the player has a use for them. The bar stays at the bottom and the pill at the top right.
+    if glass && bloodamp.mac.Api.class(c"NSGlassEffectView") != 0 {
+        // Dark enough for light letters, whatever the film is like below it.
+        let space: u64 = srgb()
+        let shade: u64 = bloodamp.mac.Api.color(space, [0.04, 0.02, 0.03, 0.35])
+        let tint: u64 = bloodamp.mac.Api.tell(bloodamp.mac.Api.class(c"NSColor"), bloodamp.mac.Api.sel(c"colorWithCGColor:"), shade)
+        bloodamp.mac.Api.drop(shade)
+        bloodamp.mac.Api.drop(space)
+        // The pill and the menu that comes out of it are in a group, in which pieces that get close flow into one.
+        let group: u64 = bloodamp.mac.Api.tell_rect(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSGlassEffectContainerView"), alloc), bloodamp.mac.Api.sel(c"initWithFrame:"), size)
+        let inside: u64 = bloodamp.mac.Api.tell_rect(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSView"), alloc), bloodamp.mac.Api.sel(c"initWithFrame:"), size)
+        let _ = bloodamp.mac.Api.tell(group, bloodamp.mac.Api.sel(c"setAutoresizingMask:"), 18)
+        let _ = bloodamp.mac.Api.tell(inside, bloodamp.mac.Api.sel(c"setAutoresizingMask:"), 18)
+        let _ = bloodamp.mac.Api.tell(group, bloodamp.mac.Api.sel(c"setContentView:"), inside)
+        bloodamp.mac.Api.tell_f64(group, bloodamp.mac.Api.sel(c"setSpacing:"), NECK)
+        let _ = bloodamp.mac.Api.set_field(view, c"group", group)
+        for (name, keeps) in [(c"bar", 34u64), (c"pill", 9u64), (c"drop", 9u64)] {
+            let g: u64 = bloodamp.mac.Api.tell_rect(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSGlassEffectView"), alloc), bloodamp.mac.Api.sel(c"initWithFrame:"), bloodamp.mac.Rect { w: 100.0, h: 40.0 })
+            let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setTintColor:"), tint)
+            let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setAutoresizingMask:"), keeps)
+            let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setHidden:"), 1)
+            let _ = bloodamp.mac.Api.tell(if keeps == 34 { view } else { inside }, bloodamp.mac.Api.sel(c"addSubview:"), g)
+            let _ = bloodamp.mac.Api.set_field(view, name, g)
+        }
+        let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"addSubview:"), group)
+        let over: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"CALayer"), bloodamp.mac.Api.sel(c"new"))
+        let corner: u64 = bloodamp.mac.text("topLeft")
+        let _ = bloodamp.mac.Api.tell(over, bloodamp.mac.Api.sel(c"setContentsGravity:"), corner)
+        bloodamp.mac.Api.drop(corner)
+        let sheet: u64 = part(view, size, over)
+        let _ = bloodamp.mac.Api.tell(sheet, bloodamp.mac.Api.sel(c"setHidden:"), 1)
+        let _ = bloodamp.mac.Api.set_field(view, c"over", sheet)
+    }
 
     // The mouse is followed wherever it is in the view, while the program is in front.
     let area: u64 = bloodamp.mac.Api.new_area(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSTrackingArea"), alloc),
@@ -204,6 +264,17 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64) -> u64 needs { bloodamp.
     let _ = bloodamp.mac.Api.ask(window, bloodamp.mac.Api.sel(c"center"))
     bloodamp.mac.Api.end_pool(pool)
     view
+}
+
+/// A view that covers all of `view` with `layer`. It's the topmost so far.
+priv fn part(view: u64, move size: bloodamp.mac.Rect, layer: u64) -> u64 needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let p: u64 = bloodamp.mac.Api.tell_rect(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSView"), bloodamp.mac.Api.sel(c"alloc")), bloodamp.mac.Api.sel(c"initWithFrame:"), size)
+    let _ = bloodamp.mac.Api.tell(p, bloodamp.mac.Api.sel(c"setAutoresizingMask:"), 18)
+    let _ = bloodamp.mac.Api.tell(p, bloodamp.mac.Api.sel(c"setLayer:"), layer)
+    let _ = bloodamp.mac.Api.tell(p, bloodamp.mac.Api.sel(c"setWantsLayer:"), 1)
+    let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"addSubview:"), p)
+    p
 }
 
 /// How the window's layer looks. What's drawn on it isn't stretched, and starts at the top left.
@@ -367,7 +438,7 @@ pub fn end(view: u64) needs { bloodamp.mac.Api } { if view != 0 { order(view, c"
 pub fn on_order(view: u64, what: u64, o: u64) {
     provide { bloodamp.mac.Api } {
         let window: u64 = field(view, c"window")
-        let value: u64 = if o == 0 || what == bloodamp.mac.Api.sel(c"bloodampTitle:") || what == bloodamp.mac.Api.sel(c"bloodampShow:") || what == bloodamp.mac.Api.sel(c"bloodampLayer:") { 0 } else { bloodamp.mac.Api.ask(o, bloodamp.mac.Api.sel(c"unsignedLongLongValue")) }
+        let value: u64 = if o == 0 || what == bloodamp.mac.Api.sel(c"bloodampTitle:") || what == bloodamp.mac.Api.sel(c"bloodampShow:") || what == bloodamp.mac.Api.sel(c"bloodampLayer:") || what == bloodamp.mac.Api.sel(c"bloodampSheet:") { 0 } else { bloodamp.mac.Api.ask(o, bloodamp.mac.Api.sel(c"unsignedLongLongValue")) }
         if what == bloodamp.mac.Api.sel(c"bloodampTitle:") { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"setTitle:"), o) }
         else if what == bloodamp.mac.Api.sel(c"bloodampShow:") {
             let app: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSApplication"), bloodamp.mac.Api.sel(c"sharedApplication"))
@@ -378,8 +449,22 @@ pub fn on_order(view: u64, what: u64, o: u64) {
         }
         else if what == bloodamp.mac.Api.sel(c"bloodampLayer:") {
             let _ = bloodamp.mac.Api.set_field(view, c"layer", o)
-            let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"setLayer:"), o)
+            let _ = bloodamp.mac.Api.tell(field(view, c"film"), bloodamp.mac.Api.sel(c"setLayer:"), o)
         }
+        else if what == bloodamp.mac.Api.sel(c"bloodampOver:") { let _ = bloodamp.mac.Api.tell(field(view, c"over"), bloodamp.mac.Api.sel(c"setHidden:"), 1 - value) }
+        else if what == bloodamp.mac.Api.sel(c"bloodampSheet:") {
+            let change: u64 = bloodamp.mac.Api.class(c"CATransaction")
+            let layer: u64 = bloodamp.mac.Api.ask(field(view, c"over"), bloodamp.mac.Api.sel(c"layer"))
+            let _ = bloodamp.mac.Api.ask(change, bloodamp.mac.Api.sel(c"begin"))
+            let _ = bloodamp.mac.Api.tell(change, bloodamp.mac.Api.sel(c"setDisableActions:"), 1)
+            bloodamp.mac.Api.tell_f64(layer, bloodamp.mac.Api.sel(c"setContentsScale:"), bloodamp.mac.Api.ask_f64(window, bloodamp.mac.Api.sel(c"backingScaleFactor")))
+            let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setContents:"), o)
+            let _ = bloodamp.mac.Api.ask(change, bloodamp.mac.Api.sel(c"commit"))
+        }
+        else if what == bloodamp.mac.Api.sel(c"bloodampBar:") { set_pane(view, field(view, c"bar"), value, 26.0) }
+        else if what == bloodamp.mac.Api.sel(c"bloodampPill:") { set_pane(view, field(view, c"pill"), value, 100.0) }
+        else if what == bloodamp.mac.Api.sel(c"bloodampDrop:") { set_pane(view, field(view, c"drop"), value, 18.0) }
+        else if what == bloodamp.mac.Api.sel(c"bloodampGlow:") { for name in [c"bar", c"group"] { let g: u64 = field(view, name); if g != 0 { bloodamp.mac.Api.tell_f64(g, bloodamp.mac.Api.sel(c"setAlphaValue:"), value.to_f64() / 255.0) } } }
         else if what == bloodamp.mac.Api.sel(c"bloodampSize:") { if field(view, c"changing") == 0 { set_size(window, value & 0xffff_ffff, value >> 32) } }
         else if what == bloodamp.mac.Api.sel(c"bloodampFull:") {
             // While it's still on its way in or out it can't turn round. `on_change` sees to that then.
@@ -391,6 +476,27 @@ pub fn on_order(view: u64, what: u64, o: u64) {
                 // By now it's on its way, unless the system won't have it.
                 if field(view, c"changing") == 0 { tell_screen(view) }
             }
+        }
+        else if what == bloodamp.mac.Api.sel(c"bloodampMove:") {
+            // From here on the system moves it, until the button is let go. That may have happened already.
+            let e: u64 = field(view, c"pressed")
+            let down: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSEvent"), bloodamp.mac.Api.sel(c"pressedMouseButtons"))
+            if e != 0 && down & 1 != 0 { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"performWindowDragWithEvent:"), e) }
+        }
+        else if what == bloodamp.mac.Api.sel(c"bloodampZoom:") {
+            // What two clicks on a title bar do is up to the user.
+            let name: u64 = bloodamp.mac.text("AppleActionOnDoubleClick")
+            let all: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSUserDefaults"), bloodamp.mac.Api.sel(c"standardUserDefaults"))
+            let does: u64 = bloodamp.mac.Api.tell(all, bloodamp.mac.Api.sel(c"stringForKey:"), name)
+            let how: str = if does == 0 { "" } else { bloodamp.mac.read(does) }
+            bloodamp.mac.Api.drop(name)
+            if how == "Minimize" { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"performMiniaturize:"), 0) }
+            else if how != "None" { let _ = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"performZoom:"), 0) }
+        }
+        else if what == bloodamp.mac.Api.sel(c"bloodampButtons:") {
+            let first: u64 = bloodamp.mac.Api.tell(window, bloodamp.mac.Api.sel(c"standardWindowButton:"), 0)
+            let bar: u64 = if first == 0 { 0 } else { bloodamp.mac.Api.ask(first, bloodamp.mac.Api.sel(c"superview")) }
+            if bar != 0 { bloodamp.mac.Api.tell_f64(bloodamp.mac.Api.ask(bar, bloodamp.mac.Api.sel(c"animator")), bloodamp.mac.Api.sel(c"setAlphaValue:"), value.to_f64()) }
         }
         else if what == bloodamp.mac.Api.sel(c"bloodampOffer:") { let _ = bloodamp.mac.Api.set_field(view, c"offer", value) }
         else if what == bloodamp.mac.Api.sel(c"bloodampPointer:") {
@@ -413,6 +519,21 @@ pub fn on_order(view: u64, what: u64, o: u64) {
             let _ = bloodamp.mac.Api.tell_two(app, bloodamp.mac.Api.sel(c"postEvent:atStart:"), e, 1)
         }
     }
+}
+
+/// Puts glass where `packed` says, in dots from the top left: 16 bits each for that, its width and its height. 0 hides it.
+priv fn set_pane(view: u64, g: u64, packed: u64, round: f64) needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) { return }
+    if g == 0 { return }
+    if packed != 0 {
+        let k: f64 = bloodamp.mac.Api.ask_f64(field(view, c"window"), bloodamp.mac.Api.sel(c"backingScaleFactor"))
+        let all: bloodamp.mac.Rect = bloodamp.mac.Api.ask_rect(view, bloodamp.mac.Api.sel(c"bounds"))
+        let h: f64 = (packed >> 48 & 0xffff).to_f64() / k
+        let r: bloodamp.mac.Rect = bloodamp.mac.Rect { x: (packed & 0xffff).to_f64() / k, y: all.h - (packed >> 16 & 0xffff).to_f64() / k - h, w: (packed >> 32 & 0xffff).to_f64() / k, h }
+        let _ = bloodamp.mac.Api.tell_rect(g, bloodamp.mac.Api.sel(c"setFrame:"), r)
+        bloodamp.mac.Api.tell_f64(g, bloodamp.mac.Api.sel(c"setCornerRadius:"), std.f64.min(round, h * 0.5))
+    }
+    let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setHidden:"), if packed == 0 { 1 } else { 0 })
 }
 
 priv fn is_full(window: u64) -> bool needs { bloodamp.mac.Api } {
@@ -485,7 +606,13 @@ pub fn on_event(view: u64, what: u64, e: u64) {
         let x: u64 = (p.x * k).to_i64().cast_unsigned()
         let y: u64 = ((r.h - p.y) * k).to_i64().cast_unsigned()
         match kind {
-            1 => say(view, [PRESS, x, y, 0]),
+            1 => {
+                // If the window is to move, the system wants to know what that began with.
+                let old: u64 = field(view, c"pressed")
+                let _ = bloodamp.mac.Api.set_field(view, c"pressed", bloodamp.mac.Api.ask(e, bloodamp.mac.Api.sel(c"retain")))
+                if old != 0 { let _ = bloodamp.mac.Api.ask(old, bloodamp.mac.Api.sel(c"release")) }
+                say(view, [PRESS, x, y, 0])
+            },
             2 => say(view, [RELEASE, x, y, 0]),
             22 => {
                 let by: f64 = bloodamp.mac.Api.ask_f64(e, bloodamp.mac.Api.sel(c"scrollingDeltaY"))
@@ -532,6 +659,8 @@ pub fn on_change(view: u64, what: u64, note: u64) {
         let enters: bool = what == bloodamp.mac.Api.sel(c"windowWillEnterFullScreen:")
         if enters || what == bloodamp.mac.Api.sel(c"windowWillExitFullScreen:") {
             let _ = bloodamp.mac.Api.set_field(view, c"changing", 1)
+            // On a screen of its own, the tools would be a bar across the film.
+            if enters { let _ = bloodamp.mac.Api.tell(field(view, c"tools"), bloodamp.mac.Api.sel(c"setVisible:"), 0) }
             // The player knows of what it asked for itself, but not of the green button.
             if field(view, c"asked") == 0 { say(view, [SCREEN, if enters { 1 } else { 0 }, 0, 0]) }
             return
@@ -542,6 +671,7 @@ pub fn on_change(view: u64, what: u64, note: u64) {
             let wanted: u64 = field(view, c"wanted")
             let _ = bloodamp.mac.Api.set_field(view, c"changing", 0)
             let _ = bloodamp.mac.Api.set_field(view, c"wanted", 0)
+            if !is_full(window) { let _ = bloodamp.mac.Api.tell(field(view, c"tools"), bloodamp.mac.Api.sel(c"setVisible:"), 1) }
             // It has been asked for the opposite on the way. That has to wait until all of this is over.
             if there && wanted != 0 && (wanted == 2) != is_full(window) { order(view, c"bloodampFull:", number(wanted - 1)) } else { tell_screen(view) }
         }
@@ -578,6 +708,10 @@ pub fn on_close(view: u64, what: u64, from: u64) -> u64 {
 @target(os: "macos")
 @c_fn("bloodamp_mac_yes")
 pub fn on_yes(view: u64, what: u64) -> u64 { 1 }
+
+@target(os: "macos")
+@c_fn("bloodamp_mac_self")
+pub fn on_self(view: u64, what: u64) -> u64 { view }
 
 /// Files have come over the window. They're to be copied, as the system calls it.
 @target(os: "macos")
@@ -677,7 +811,7 @@ pub fn open(view: u64, title: str, icon: [u32]) -> Display needs { bloodamp.mac.
     let k: f64 = bloodamp.mac.Api.ask_f64(window, bloodamp.mac.Api.sel(c"backingScaleFactor"))
     let free: bloodamp.mac.Rect = free_part(window)
     let d: Display = Display {
-        view, layer: field(view, c"layer"), line: field(view, c"from").to_i32(),
+        view, layer: field(view, c"layer"), sheet: if field(view, c"over") == 0 { 0 } else { bloodamp.mac.Api.ask(field(view, c"over"), bloodamp.mac.Api.sel(c"layer")) }, line: field(view, c"from").to_i32(),
         wide: (free.w * k).to_u64(), high: (free.h * k).to_u64(), scale: k.to_f32(),
     }
     bloodamp.mac.Api.end_pool(pool)
@@ -804,6 +938,55 @@ pub fn Display.pointer(mut d: Display, on: bool) needs { bloodamp.mac.Api } {
     order(d.view, c"bloodampPointer:", number(if on { 1 } else { 0 }))
 }
 
+/// Moves the window with the mouse, whose button is down, until that's let go. The player doesn't hear of that.
+pub fn Display.move_along(mut d: Display) needs { bloodamp.mac.Api } { if d.view != 0 { order(d.view, c"bloodampMove:", 0) } }
+/// Does what two clicks on a title bar do.
+pub fn Display.zoom(mut d: Display) needs { bloodamp.mac.Api } { if d.view != 0 { order(d.view, c"bloodampZoom:", 0) } }
+/// Whether `put` can be for a layer above the film, with glass between the two.
+pub fn Display.has_sheet(d: Display) -> bool { d.sheet != 0 }
+pub fn Display.is_above(d: Display) -> bool { d.above }
+/// From now on, `put` is for that layer or not. Answers whether that's new, and then it needs all of the window.
+pub fn Display.set_above(mut d: Display, on: bool) -> bool needs { bloodamp.mac.Api } {
+    if d.sheet == 0 || on == d.above { return false }
+    d.above = on
+    if !on { d.set_panes([0; 3], 255); d.tell_panes() }
+    order(d.view, c"bloodampOver:", number(if on { 1 } else { 0 }))
+    true
+}
+/// Where the glass is, as `set_pane` takes it: below the controls, below the buttons at the top right, and below the menu. 0 is for
+/// none. And how much of it there is, up to 255.
+pub fn Display.set_panes(mut d: Display, to: [u64; 3], glow: u64) needs { bloodamp.mac.Api } {
+    if d.sheet == 0 { return }
+    d.glow = glow
+    d.panes = to
+}
+
+priv fn Display.tell_panes(mut d: Display) needs { bloodamp.mac.Api } {
+    let now: [u64; 4] = [d.panes[0], d.panes[1], d.panes[2], d.glow]
+    if now[0] != d.told[0] { order(d.view, c"bloodampBar:", number(now[0])) }
+    if now[1] != d.told[1] { order(d.view, c"bloodampPill:", number(now[1])) }
+    if now[2] != d.told[2] { order(d.view, c"bloodampDrop:", number(now[2])) }
+    if now[3] != d.told[3] { order(d.view, c"bloodampGlow:", number(now[3])) }
+    d.told = now
+}
+
+/// Whether the user would rather not see things move about.
+pub fn Display.is_calm(d: Display) -> bool needs { bloodamp.mac.Api } {
+    if !(std.os.target() is .MacOs) || d.view == 0 { return true }
+    let pool: u64 = bloodamp.mac.Api.pool()
+    let all: u64 = bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSWorkspace"), bloodamp.mac.Api.sel(c"sharedWorkspace"))
+    let calm: bool = bloodamp.mac.Api.ask(all, bloodamp.mac.Api.sel(c"accessibilityDisplayShouldReduceMotion")) & 255 != 0
+    bloodamp.mac.Api.end_pool(pool)
+    calm
+}
+
+/// Shows the three buttons at the top left, or hides them.
+pub fn Display.buttons(mut d: Display, on: bool) needs { bloodamp.mac.Api } {
+    if d.view == 0 || on != d.alone { return }
+    d.alone = !on
+    order(d.view, c"bloodampButtons:", number(if on { 1 } else { 0 }))
+}
+
 pub fn Display.fill_screen(mut d: Display, on: bool) needs { bloodamp.mac.Api } {
     if d.view != 0 { order(d.view, c"bloodampFull:", number(if on { 1 } else { 0 })) }
 }
@@ -847,7 +1030,7 @@ pub fn Display.put(mut d: Display, px: [u32], stride: u64, x: u64, y: u64, w: u6
     for j in now.t..now.b {
         let wide: u64 = now.r - now.l
         if d.row.len() < wide { d.row = std.Vec.filled(wide, 0u32) }
-        solid(px[j * stride + now.l..j * stride + now.r], mut d.row)
+        if d.above { clear(px[j * stride + now.l..j * stride + now.r], mut d.row) } else { solid(px[j * stride + now.l..j * stride + now.r], mut d.row) }
         let _ = bloodamp.mac.Api.copy_dots(base + j * row + now.l * 4, d.row, wide * 4)
     }
 }
@@ -857,6 +1040,14 @@ pub fn solid(from: [u32], mut to: [u32]) {
     let n: u64 = std.num.min(from.len(), to.len())
     let a: [u32] = from[0..n]
     for i in 0..n { to[i] = a[i] | 0xff00_0000 }
+}
+
+/// The same for a layer with the film below it: how much of that shows through becomes how little there is of a dot. What's in
+/// its colours is only the dot's own part already, which is how the screen wants them.
+pub fn clear(from: [u32], mut to: [u32]) {
+    let n: u64 = std.num.min(from.len(), to.len())
+    let a: [u32] = from[0..n]
+    for i in 0..n { to[i] = a[i] ^ 0xff00_0000 }
 }
 
 /// One that isn't on the screen, or the one that was there longest ago.
@@ -914,17 +1105,21 @@ priv fn Display.set_surfaces(mut d: Display, w: u64, h: u64) needs { bloodamp.ma
 /// Shows what `put` has changed since last time.
 pub fn Display.send(mut d: Display) needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return }
+    if d.sheet != 0 { d.tell_panes() }
     let .Some(n) = d.at else { return }
     d.at = .None
     d.last = n
     let _ = bloodamp.mac.Api.surface_unlock(d.surfaces[n], 0, 0)
+    // What's above the glass goes the way that the glass does, right behind it.
+    if d.above { order(d.view, c"bloodampSheet:", bloodamp.mac.Api.ask(d.surfaces[n], bloodamp.mac.Api.sel(c"retain"))); return }
     let pool: u64 = bloodamp.mac.Api.pool()
     let change: u64 = bloodamp.mac.Api.class(c"CATransaction")
     let _ = bloodamp.mac.Api.ask(change, bloodamp.mac.Api.sel(c"begin"))
     // Without this it would fade from one to the next.
     let _ = bloodamp.mac.Api.tell(change, bloodamp.mac.Api.sel(c"setDisableActions:"), 1)
-    bloodamp.mac.Api.tell_f64(d.layer, bloodamp.mac.Api.sel(c"setContentsScale:"), d.scale.to_f64())
-    let _ = bloodamp.mac.Api.tell(d.layer, bloodamp.mac.Api.sel(c"setContents:"), d.surfaces[n])
+    let layer: u64 = d.layer
+    bloodamp.mac.Api.tell_f64(layer, bloodamp.mac.Api.sel(c"setContentsScale:"), d.scale.to_f64())
+    let _ = bloodamp.mac.Api.tell(layer, bloodamp.mac.Api.sel(c"setContents:"), d.surfaces[n])
     let _ = bloodamp.mac.Api.ask(change, bloodamp.mac.Api.sel(c"commit"))
     bloodamp.mac.Api.end_pool(pool)
 }

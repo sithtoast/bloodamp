@@ -88,6 +88,16 @@ test "keys on a Mac have the names the window knows" {
     assert bloodamp.cocoa.letter(0xf704).is_none() && bloodamp.cocoa.letter(0xe9).is_none()
 }
 
+test "what's drawn above glass is as solid as the film below it is hidden" {
+    // Nothing drawn, white all over, and half a white on nothing, whose colour is halved already.
+    let half: u32 = bloodamp.canvas.mix(bloodamp.canvas.THROUGH, 0xffffff, 128)
+    let to: [u32; 4] = [7; 4]
+    bloodamp.cocoa.clear([bloodamp.canvas.THROUGH, 0xffffff, half], mut to)
+    assert to[0] == 0 && to[1] == 0xffff_ffff && to[3] == 7
+    let (solid, white): (u32, u32) = (to[2] >> 24, to[2] & 255)
+    assert solid >= 127 && solid <= 129 && white <= solid && white + 2 >= solid
+}
+
 test "dots become solid, and those after them stay" {
     let from: Vec<u32> = []
     for i in 0..37u32 { from.push(i * 0x01_02_03) }
@@ -115,4 +125,39 @@ test "the menu bar offers what there's something for, and its keys come as order
             for fd in line { let _ = bloodamp.mac.Api.close(fd) }
         }
     }
+}
+
+test "the menu swings out a little too far, and back in without that" {
+    for hz in [30.0f32, 60.0, 120.0] {
+        let (at, speed, most, n): (f32, f32, f32, u64) = (0.0, 0.0, 0.0, 0)
+        while (at != 1.0 || speed != 0.0) && n < 1000 { let to: (f32, f32) = bloodamp.window.swing(at, speed, 1.0, 1.0 / hz); at = to.0; speed = to.1; most = std.f32.max(most, at); n += 1 }
+        assert at == 1.0 && speed == 0.0 && most > 1.01 && most < 1.1 && n.to_f32() / hz < 1.0
+        n = 0
+        while (at != 0.0 || speed != 0.0) && n < 1000 {
+            let to: (f32, f32) = bloodamp.window.swing(at, speed, 0.0, 1.0 / hz)
+            assert to.0 >= 0.0 && to.0 <= at
+            at = to.0
+            speed = to.1
+            n += 1
+        }
+        assert at == 0.0 && speed == 0.0 && n.to_f32() / hz < 1.0
+    }
+}
+
+test "what's faded lets through more of the film" {
+    let through: u32 = bloodamp.canvas.THROUGH
+    assert bloodamp.canvas.mix_through(through, 0xffffff, 256) == 0xffffff && bloodamp.canvas.mix_through(through, 0xffffff, 0) == through
+    assert bloodamp.canvas.mix_through(0x102030, through, 256) == 0x102030
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(40, 40)
+    c.fill(0, 0, 40, 40, through)
+    c.fill(0, 0, 10, 10, 0xffffff)
+    c.fade(0, 0, 40, 40, 128)
+    assert c.px[0] >> 24 >= 126 && c.px[0] >> 24 <= 129 && c.px[0] & 255 >= 126 && c.px[0] & 255 <= 128 && c.px[40 * 20] == through
+    // Only what's inside the rounded box is laid on it: not its corner, and nothing beside it or past the edge.
+    let o: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    o.resize(40, 40)
+    o.fill(0, 0, 40, 40, 0x00ff00)
+    c.lay(o, 15, 15, 15.0, 15.0, 20.0, 20.0, 8.0, 256)
+    assert c.px[40 * 25 + 25] == 0x00ff00 && c.px[40 * 15 + 15] == through && c.px[40 * 25 + 14] == through && c.px[40 * 25 + 36] == through
 }
