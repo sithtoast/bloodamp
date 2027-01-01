@@ -26,7 +26,7 @@ pub fn Window.draw_stats(mut w: Window, v: View, l: Layout) {
     if !w.shows_stats() || v.stats.is_empty() { return }
     let u: f32 = l.u
     let size: f32 = STATS_TEXT * u
-    let room: f32 = l.right - l.left - (STATS_STEP + STATS_SIDE * 2.0) * u
+    let room: f32 = l.far - l.near - (STATS_STEP + STATS_SIDE * 2.0) * u
     if room < size * 4.0 { return }
     let lines: Vec<str> = []
     let wide: f32 = 0.0
@@ -36,10 +36,10 @@ pub fn Window.draw_stats(mut w: Window, v: View, l: Layout) {
     // Below the title, whether that's there or not.
     let y: f32 = if w.filled { 64.0 * u } else { l.graph + 8.0 * u }
     let high: f32 = lines.len().to_f32() * STATS_LINE * u + STATS_SIDE * 1.6 * u
-    w.c.pane(l.left, y, wide + (STATS_STEP + STATS_SIDE * 2.0) * u, high, 7.0 * u, 0x000000, STATS_COVER)
+    w.c.pane(l.near, y, wide + (STATS_STEP + STATS_SIDE * 2.0) * u, high, 7.0 * u, 0x000000, STATS_COVER)
     for i in 0..lines.len() {
         let base: f32 = y + (STATS_SIDE * 0.8 + 12.0) * u + i.to_f32() * STATS_LINE * u
-        let _ = w.text.write(mut w.c, v.stats[i].0, l.left + STATS_SIDE * u, base, size, DIM)
-        let _ = w.text.write(mut w.c, lines[i], l.left + (STATS_SIDE + STATS_STEP) * u, base, size, 0xffffff)
+        let _ = w.text.write(mut w.c, v.stats[i].0, l.near + STATS_SIDE * u, base, size, DIM)
+        let _ = w.text.write(mut w.c, lines[i], l.near + (STATS_SIDE + STATS_STEP) * u, base, size, 0xffffff)
     }
 }

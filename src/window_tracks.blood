@@ -26,10 +26,12 @@ priv fn Window.lines(w: Window) -> Vec<Line> {
 priv struct Card { x: f32, y: f32, w: f32, h: f32, fit: u64, from: u64 }
 
 priv fn Window.card(w: Window, l: Layout, count: u64) -> Card {
-    let wide: f32 = std.f32.min(WIDE * l.u, l.right - l.left)
-    let y: f32 = 50.0 * l.u
-    let fit: u64 = std.num.min(std.f32.max((l.h - y - 24.0 * l.u) / (LINE * l.u), 1.0).to_u64(), count)
-    Card { x: l.right - wide, y, w: wide, h: fit.to_f32() * LINE * l.u + 12.0 * l.u, fit, from: std.num.min(w.menu_from, count - fit) }
+    let wide: f32 = std.f32.min(WIDE * l.u, l.far - l.near)
+    // As glass it needs some room to the buttons above it, or they'd be one piece, and it ends above the controls.
+    let y: f32 = if w.floats() { 60.0 * l.u } else { 50.0 * l.u }
+    let end: f32 = if w.floats() { l.time - 40.0 * l.u } else { l.h - 24.0 * l.u }
+    let fit: u64 = std.num.min(std.f32.max((end - y) / (LINE * l.u), 1.0).to_u64(), count)
+    Card { x: l.far - wide, y, w: wide, h: fit.to_f32() * LINE * l.u + 12.0 * l.u, fit, from: std.num.min(w.menu_from, count - fit) }
 }
 
 /// Takes over what there is to choose from. Without any, there's no menu.
@@ -37,12 +39,12 @@ pub fn Window.set_choices(mut w: Window, v: View) {
     if w.choices == v.choices { return }
     w.choices = v.choices.clone()
     w.changed = true
-    if w.choices.is_empty() { w.menu = false }
+    if w.choices.is_empty() { w.menu = false; w.drop = 0.0; w.speed = 0.0 }
 }
 
 pub fn Window.show_menu(mut w: Window, on: bool) {
     w.menu = on && !w.choices.is_empty()
-    w.menu_from = 0
+    if w.menu { w.menu_from = 0 }
     // What it says could be in the way.
     if w.menu { w.notice = "" }
     w.over = .Nothing
@@ -72,17 +74,81 @@ pub fn Window.draw_menu(mut w: Window, l: Layout) {
     let k: Card = w.card(l, all.len())
     w.c.round(k.x - u, k.y - u, k.w + 2.0 * u, k.h + 2.0 * u, 9.0 * u, TRACK)
     w.c.round(k.x, k.y, k.w, k.h, 8.0 * u, PANEL)
+    w.write_lines(k, all, u)
+}
+
+/// How a spring moves from `at` towards `to` in `past` seconds, and its speed after that. Out, it goes a little too far and comes
+/// back. In, it doesn't.
+pub fn swing(at: f32, speed: f32, to: f32, past: f32) -> (f32, f32) {
+    let pull: f32 = if to > 0.5 { 13.0 } else { 16.0 }
+    let brake: f32 = if to > 0.5 { 0.68 } else { 1.0 }
+    let (x, v): (f32, f32) = (at, speed)
+    let steps: u64 = (past * 500.0).to_u64() + 1
+    let t: f32 = past / steps.to_f32()
+    for _ in 0..steps { v += ((to - x) * pull * pull - v * 2.0 * brake * pull) * t; x += v * t }
+    if (x - to).abs() < 0.003 && v.abs() < 0.08 || to < 0.5 && x <= 0.0 { (to, 0.0) } else { (x, v) }
+}
+
+/// Where the menu is on its way out of its button, as a drop that falls first and then spreads.
+priv fn Window.drop_card(w: Window, l: Layout) -> Card {
+    let k: Card = w.card(l, w.lines().len())
+    let d: f32 = w.drop
+    let small: f32 = 28.0 * l.u
+    let x: f32 = l.far - 114.0 * l.u - small * 0.5
+    let y: f32 = 14.0 * l.u
+    let wide: f32 = d * d
+    Card { x: x + (k.x - x) * wide, y: y + (k.y - y) * d, w: small + (k.w - small) * wide, h: small + (k.h - small) * wide, ..k }
+}
+
+/// The same in whole dots, for the glass. There's none without a menu.
+pub fn Window.drop_box(w: Window, l: Layout) -> bloodamp.paint.Box {
+    if w.drop == 0.0 { return bloodamp.paint.Box {} }
+    let k: Card = w.drop_card(l)
+    box(k.x, k.y, k.w, k.h)
+}
+
+/// The menu where the controls float: on glass if there's any below it, or else on a panel of its own. `part` of 256 of it shows.
+pub fn Window.draw_drop(mut w: Window, l: Layout, glass: bool, part: u32) {
+    if w.drop == 0.0 { return }
+    let u: f32 = l.u
+    let all: Vec<Line> = w.lines()
+    let k: Card = w.card(l, all.len())
+    let b: bloodamp.paint.Box = w.drop_box(l)
+    let (x, y, wide, high): (f32, f32, f32, f32) = (b.x.to_f32(), b.y.to_f32(), b.w.to_f32(), b.h.to_f32())
+    // The words come last, and go first.
+    let words: f32 = std.f32.clamp((w.drop - 0.55) / 0.4, 0.0, 1.0)
+    // A panel would hide the button that it comes out of, so there's little of it until it's past that.
+    let cover: f32 = if glass { 90.0 * words } else { 225.0 * std.f32.clamp((w.drop - 0.1) / 0.35, 0.0, 1.0) }
+    w.c.pane(x, y, wide, high, 18.0 * u, GROUND, cover.to_u32() * part >> 8)
+    let a: u32 = (words * part.to_f32()).to_u32()
+    if a == 0 { return }
+    // They're drawn on a sheet of their own, and only what's inside the drop is laid on the rest.
+    let left: f32 = std.f32.floor(k.x)
+    let top: f32 = std.f32.floor(k.y)
+    let sheet: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    sheet.resize(k.w.to_u64() + 2, k.h.to_u64() + 2)
+    sheet.fill(0, 0, sheet.w.to_i64(), sheet.h.to_i64(), bloodamp.canvas.THROUGH)
+    let under: bloodamp.canvas.Canvas = std.mem.replace(mut w.c, sheet)
+    w.write_lines(Card { x: k.x - left, y: k.y - top, ..k }, all, u)
+    let done: bloodamp.canvas.Canvas = std.mem.replace(mut w.c, under)
+    w.c.lay(done, left.to_u64(), top.to_u64(), x, y, wide, high, 18.0 * u, a)
+}
+
+/// What the menu says, where `k` has it.
+priv fn Window.write_lines(mut w: Window, k: Card, all: Vec<Line>, u: f32) {
+    let floats: bool = w.floats()
     for i in 0..k.fit {
         let y: f32 = k.y + 6.0 * u + i.to_f32() * LINE * u
         let base: f32 = y + LINE * u * 0.5 + 4.5 * u
         let line: Line = all[k.from + i].clone()
-        let .Some(n) = line.choice else { let _ = w.text.write(mut w.c, line.text, k.x + 12.0 * u, base, 12.0 * u, FAINT); continue }
+        let .Some(n) = line.choice else { let _ = w.text.write(mut w.c, line.text, k.x + 12.0 * u, base, 12.0 * u, if floats { w.soft() } else { FAINT }); continue }
         let c: bloodamp.tracks.Choice = w.choices[n].clone()
         let over: bool = w.over == Spot.Choice { n: n } && !c.bad
-        if over { w.c.round(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 6.0 * u, LIFT) }
+        if over && floats { w.c.pane(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 12.0 * u, 0xffffff, 44) }
+        else if over { w.c.round(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 6.0 * u, LIFT) }
         if c.on { w.c.round(k.x + 14.0 * u, y + (LINE * 0.5 - 4.0) * u, 8.0 * u, 8.0 * u, 4.0 * u, BLOOD) }
         let name: str = w.text.fit(korotkoff.tags.clean(c.name), 13.0 * u, k.w - 46.0 * u)
-        let _ = w.text.write(mut w.c, name, k.x + 30.0 * u, base, 13.0 * u, if c.bad { FAINT } else if c.on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+        let _ = w.text.write(mut w.c, name, k.x + 30.0 * u, base, 13.0 * u, if c.bad { FAINT } else if c.on || floats { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
     if k.fit == all.len() { return }
     let room: f32 = k.h - 12.0 * u
@@ -94,7 +160,7 @@ pub fn Window.draw_menu(mut w: Window, l: Layout) {
 pub fn Window.draw_tracks_button(mut w: Window, x: f32, y: f32, u: f32) {
     let on: bool = w.over == .Tracks || w.menu
     if on { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
-    w.c.round(x - 9.0 * u, y - 7.0 * u, 18.0 * u, 14.0 * u, 3.0 * u, if on { TEXT } else { DIM })
+    w.c.round(x - 9.0 * u, y - 7.0 * u, 18.0 * u, 14.0 * u, 3.0 * u, if on { TEXT } else { w.soft() })
     for b in [(-6.0f32, 5.0f32, -1.0f32), (0.5f32, 5.5f32, -1.0f32), (-6.0f32, 8.0f32, 2.5f32), (3.5f32, 2.5f32, 2.5f32)] { w.c.round(x + b.0 * u, y + b.2 * u, b.1 * u, 1.8 * u, 0.0, if on { LIFT } else { GROUND }) }
 }
 
