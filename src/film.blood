@@ -317,6 +317,11 @@ pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys
     }
     let info: korotkoff.pcm.Info = korotkoff.pcm.Info { kind: r.kind.clone(), format: korotkoff.pcm.Format { rate: 48000, channels: 2 } }
     if r.length > 0 { info.kbps = std.f64.min(r.size.to_f64() * 8.0e6 / r.length.to_f64() + 0.5, 4.0e9).to_u32() }
+    if picture.is_empty() && r.length > 0 && !bloodamp.far.is_far(path) {
+        // A song's cover isn't part of its sound.
+        let much: u64 = media_size(path)
+        if much > 0 && much < r.size { info.kbps = std.f64.min(much.to_f64() * 8.0e6 / r.length.to_f64() + 0.5, 4.0e9).to_u32() }
+    }
     let first: str = if shown is .Some(s) { "$picture, ${s.w}×${s.h}" } else if picture.is_empty() { "" } else { "$picture pictures that can't be shown yet" }
     let title: str = r.title.clone()
     let artist: str = r.artist.clone()
@@ -342,11 +347,36 @@ pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys
     d
 }
 
+/// How much of an MP4 file is sound or pictures, and not about them. 0 if it isn't one, or can't be read.
+pub fn media_size(path: str) -> u64 needs { std.sys.Fs } {
+    let (at, sum): (u64, u64) = (0, 0)
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        // Files that are made to be sent in parts have thousands.
+        for _ in 0..100_000u64 {
+            let d: std.bytes.Bytes = std.bytes.Bytes.new()
+            while d.len() < 16 { if std.sys.Fs.read_at(fd, at + d.len(), 16 - d.len(), mut d)? == 0 { break } }
+            if d.len() < 8 { break }
+            let size: u64 = std.bytes.load_u32_be(d, 0).to_u64()
+            let head: u64 = 8
+            if size == 1 { if d.len() < 16 { return 0 }; size = std.bytes.load_u64_be(d, 8); head = 16 }
+            // Its kind is four letters: `mdat`, and `ftyp` for the first. The last one may go on to the end without saying how far that is.
+            if size < head || size > 1u64 << 60 { return 0 }
+            if std.bytes.load_u32_be(d, 4) == 0x6d646174 { sum += size - head }
+            else if at == 0 && std.bytes.load_u32_be(d, 4) != 0x66747970 { return 0 }
+            at += size
+        }
+    } catch { _ => return 0 }
+    sum
+}
+
 /// Goes over to the sound of `track`, from the start.
 priv fn Decoder.take_voice(mut d: Decoder, track: u64, move h: Heard) {
     let Heard { voice, format, name } = move h
     match voice { .Vorbis { d: v } => { d.info.title = v.info.title.clone(); d.info.artist = v.info.artist.clone(); d.info.album = v.info.album.clone() }, _ => () }
     d.info.format = format
+    d.info.bits = match voice { .Alac { d: v } => v.info.bits, .Flac { d: v } => v.info.bits, _ => 0 }
     d.heard = name.clone()
     d.info.frames = (d.reader.length.to_f64() / 1.0e9 * format.rate.to_f64() + 0.5).to_u64()
     d.info.note = if d.looks.is_empty() { "$name, ${format.rate} Hz, ${if format.channels == 1 { "mono" } else if format.channels == 2 { "stereo" } else { "${format.channels} channels" }}" } else { "${d.looks}, $name" }

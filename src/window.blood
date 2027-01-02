@@ -50,6 +50,11 @@ pub struct Row {
 pub struct View {
     pub title: str = "",
     pub detail: str = "",
+    /// What a song's file is, for a label each, and whether it's finer than a CD. Without these, `detail` says it.
+    pub facts: Vec<str> = [],
+    pub fine: bool = false,
+    /// The station that a song is on.
+    pub station: str = "",
     pub path: str = "",
     pub song: u64 = 0,
     pub at_ms: u64 = 0,
@@ -796,8 +801,11 @@ pub fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let room: f32 = l.far - from - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
     let title: str = w.text.fit(v.title, 18.0 * u, room)
     let _ = w.text.write(mut w.c, title, from, 32.0 * u, 18.0 * u, TEXT)
-    let detail: str = w.text.fit(v.detail, 12.0 * u, room)
-    let _ = w.text.write(mut w.c, detail, from, 52.0 * u, 12.0 * u, w.soft())
+    if w.film.is_none() && !v.facts.is_empty() { w.draw_facts(v, from, from + room, 49.0 * u, u) }
+    else {
+        let detail: str = w.text.fit(v.detail, 12.0 * u, room)
+        let _ = w.text.write(mut w.c, detail, from, 52.0 * u, 12.0 * u, w.soft())
+    }
 
     let at: f32 = w.open_x(l)
     if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }

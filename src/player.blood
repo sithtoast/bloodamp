@@ -1165,7 +1165,9 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     let rate: u64 = info.format.rate.to_u64()
     v.title = p.called(song, info)
     v.detail = describe(info)
-    if !p.on_air.is_empty() && song == p.number { v.detail = "${v.title}, ${v.detail}"; v.title = p.on_air.clone() }
+    v.facts = bloodamp.window.song_facts(info)
+    v.fine = bloodamp.window.is_fine(info)
+    if !p.on_air.is_empty() && song == p.number { v.detail = "${v.title}, ${v.detail}"; v.station = v.title.clone(); v.title = p.on_air.clone() }
     v.long_ms = info.frames * 1000 / rate
     v.at_ms = if p.wish is .Some(w) { w.ms } else { if info.frames > 0 { std.num.min(frame, info.frames) } else { frame } * 1000 / rate }
     let behind: u64 = if song == p.number { p.behind(out) } else { 0 }
@@ -1268,13 +1270,18 @@ pub fn label(i: korotkoff.pcm.Info, path: str) -> str {
     if i.artist.is_empty() { i.title.clone() } else { "${i.artist} – ${i.title}" }
 }
 
-pub fn describe(i: korotkoff.pcm.Info) -> str {
-    let part: u32 = i.format.rate % 1000
+/// 44100 as "44.1 kHz".
+pub fn kilohertz(rate: u32) -> str {
+    let part: u32 = rate % 1000
     let digits: str = if part == 0 { "" } else if part % 100 == 0 { ".${part / 100}" } else if part % 10 == 0 { if part < 100 { ".0${part / 10}" } else { ".${part / 10}" } }
         else if part < 10 { ".00$part" } else if part < 100 { ".0$part" } else { ".$part" }
-    let rate: str = "${i.format.rate / 1000}$digits kHz"
-    let layout: str = match i.format.channels { 1 => "mono", 2 => "stereo", _ => "${i.format.channels} channels" }
+    "${rate / 1000}$digits kHz"
+}
+
+pub fn layout(channels: u32) -> str { match channels { 1 => "mono", 2 => "stereo", _ => "$channels channels" } }
+
+pub fn describe(i: korotkoff.pcm.Info) -> str {
     if !i.note.is_empty() { return "${i.kind}, ${i.note}" }
     let depth: str = if i.bits > 0 { "${i.bits}-bit" } else { "${i.kbps} kbps" }
-    "${i.kind}, $rate, $depth, $layout"
+    "${i.kind}, ${kilohertz(i.format.rate)}, $depth, ${layout(i.format.channels)}"
 }

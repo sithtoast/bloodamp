@@ -1,5 +1,5 @@
 /// The small labels beside a film's controls: how large its pictures are, whether they're HDR, what its sound is, and
-/// whose video chip decodes it. A click on one shows all there is to say.
+/// whose video chip decodes it. A click on one shows all there is to say. Those below a song's title say what its file is.
 namespace bloodamp.window
 
 /// How high a label is, how large its letters are, what's on either side of them, and how far labels are apart.
@@ -31,20 +31,63 @@ pub fn Window.draw_badges(mut w: Window, v: View, from: f32, to: f32, y: f32, u:
     if w.film is .Some(f) {
         let x: f32 = from
         for b in badges(f, v) {
-            let icon: f32 = if b.icon { (ICON + ICON_GAP) * u } else { 0.0 }
-            let wide: f32 = w.text.width(b.text, BADGE_TEXT * u) + BADGE_SIDE * 2.0 * u + icon
-            if x + wide > to { break }
-            let e: f32 = if b.edge { u } else { 0.0 }
-            if b.edge { w.c.round(x, y - BADGE_HIGH * 0.5 * u, wide, BADGE_HIGH * u, 4.0 * u, 0xffffff) }
-            w.c.round(x + e, y - BADGE_HIGH * 0.5 * u + e, wide - 2.0 * e, BADGE_HIGH * u - 2.0 * e, 4.0 * u - e, b.back)
-            if b.icon { draw_chip(mut w.c, x + BADGE_SIDE * u, y - ICON * 0.5 * u, u, b.color, b.back) }
-            let _ = w.text.write(mut w.c, b.text, x + BADGE_SIDE * u + icon, y + 3.8 * u, BADGE_TEXT * u, b.color)
+            let wide: f32 = w.draw_badge(b, x, to, y, u)
+            if wide == 0.0 { break }
             w.badges.push(Badge { x, wide, ..b.clone() })
             x += wide + BADGE_GAP * u
         }
     }
     // The one that the mouse is on may be gone, such as when the processor goes on in the chip's place.
     if w.over is .Badge { n } { if n >= w.badges.len() { w.over = .Nothing } }
+}
+
+/// Draws one from `x` on. Answers how wide it is, or 0 if it would go past `to`, and then there's none.
+priv fn Window.draw_badge(mut w: Window, b: Badge, x: f32, to: f32, y: f32, u: f32) -> f32 {
+    let icon: f32 = if b.icon { (ICON + ICON_GAP) * u } else { 0.0 }
+    let wide: f32 = w.text.width(b.text, BADGE_TEXT * u) + BADGE_SIDE * 2.0 * u + icon
+    if x + wide > to { return 0.0 }
+    let e: f32 = if b.edge { u } else { 0.0 }
+    if b.edge { w.c.round(x, y - BADGE_HIGH * 0.5 * u, wide, BADGE_HIGH * u, 4.0 * u, 0xffffff) }
+    w.c.round(x + e, y - BADGE_HIGH * 0.5 * u + e, wide - 2.0 * e, BADGE_HIGH * u - 2.0 * e, 4.0 * u - e, b.back)
+    if b.icon { draw_chip(mut w.c, x + BADGE_SIDE * u, y - ICON * 0.5 * u, u, b.color, b.back) }
+    let _ = w.text.write(mut w.c, b.text, x + BADGE_SIDE * u + icon, y + 3.8 * u, BADGE_TEXT * u, b.color)
+    wide
+}
+
+/// What a song's file is, in a few letters each: its kind, how exact it is, how many numbers and bits a second it has, and its
+/// channels. Nothing if there's more to say than labels have room for.
+pub fn song_facts(i: korotkoff.pcm.Info) -> Vec<str> {
+    let out: Vec<str> = [i.kind.clone()]
+    let rate: str = bloodamp.player.kilohertz(i.format.rate)
+    let parts: Vec<str> = if i.note.is_empty() { ["Hz", bloodamp.player.layout(i.format.channels)] } else { [] }
+    for p in i.note.split(", ") { if !p.is_empty() { parts.push(p.clone()) } }
+    for p in parts {
+        if p.len() > 14 { return [] }
+        if !p.ends_with("Hz") { out.push(p.clone()); continue }
+        if i.bits > 0 { out.push("${i.bits}-bit") }
+        out.push(rate.clone())
+        if i.kbps > 0 { out.push("${i.kbps} kbps") }
+    }
+    out
+}
+
+/// Whether it's finer than a CD in both ways, and nothing of it was left out.
+pub fn is_fine(i: korotkoff.pcm.Info) -> bool { i.bits >= 24 && i.format.rate > 48_000 }
+
+/// Draws what a song's file is between `from` and `to`, after the name of the station that it's on.
+pub fn Window.draw_facts(mut w: Window, v: View, from: f32, to: f32, y: f32, u: f32) {
+    let x: f32 = from
+    if !v.station.is_empty() {
+        let name: str = w.text.fit(v.station, 12.0 * u, (to - from) * 0.5)
+        x = w.text.write(mut w.c, name, x, y + 4.0 * u, 12.0 * u, w.soft()) + 8.0 * u
+    }
+    let all: Vec<Badge> = if v.fine { [Badge { text: "Hi-Res", back: DARK_BLOOD }] } else { [] }
+    for f in v.facts { all.push(Badge { text: f.clone(), back: TRACK }) }
+    for b in all {
+        let wide: f32 = w.draw_badge(b, x, to, y, u)
+        if wide == 0.0 { break }
+        x += wide + BADGE_GAP * u
+    }
 }
 
 /// The sign of a chip: a square with another in it, and three pins on each side. It starts on a whole dot, to be sharp.
