@@ -54,13 +54,16 @@ pub struct Known { pub dir: str, pub items: Vec<bloodamp.browse.Item>, pub at: u
 
 /// Where things are, in dots.
 @derive(Copy)
-pub struct Shelf { pub u: f32, pub left: f32, pub right: f32, pub places: f32, pub path: f32, pub list: f32, pub end: f32, pub row: f32 }
+pub struct Shelf { pub u: f32, pub left: f32, pub right: f32, pub places: f32, pub path: f32, pub list: f32, pub end: f32, pub row: f32, pub foot: f32 }
 
 pub fn Window.shelf(w: Window) -> Shelf {
     let u: f32 = w.x.scale()
     // On a wide screen, a column in the middle.
     let side: f32 = std.f32.max((w.c.w.to_f32() - 760.0 * u) * 0.5, 0.0) + 16.0 * u
-    Shelf { u, left: side, right: w.c.w.to_f32() - side, places: 68.0 * u, path: 102.0 * u, list: 122.0 * u, end: w.c.h.to_f32() - 48.0 * u, row: 28.0 * u }
+    let high: f32 = w.c.h.to_f32()
+    // On glass there's some room around it, and what's at the bottom is on a piece of its own.
+    if w.x.is_bare() { return Shelf { u, left: side + 8.0 * u, right: w.c.w.to_f32() - side - 8.0 * u, places: 76.0 * u, path: 108.0 * u, list: 128.0 * u, end: high - 72.0 * u, row: 28.0 * u, foot: high - 33.0 * u } }
+    Shelf { u, left: side, right: w.c.w.to_f32() - side, places: 68.0 * u, path: 102.0 * u, list: 122.0 * u, end: w.c.h.to_f32() - 48.0 * u, row: 28.0 * u, foot: high - 24.0 * u }
 }
 
 pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
@@ -230,20 +233,23 @@ priv fn Window.open_typed(mut w: Window, text: str) needs { bloodamp.win.Api, bl
 }
 
 /// Where the address is typed: from the left to the right.
-priv fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.aside(s.left) + w.text.width(w.shelf_title(), 18.0 * s.u) + 14.0 * s.u, s.right - 38.0 * s.u) }
+/// The middle of the button that shuts it.
+pub fn Window.shut_x(w: Window, s: Shelf) -> f32 { s.right - (if w.x.is_bare() { 4.0 } else { 12.0 }) * s.u }
+pub fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.aside(s.left) + w.text.width(w.shelf_title(), 18.0 * s.u) + 14.0 * s.u, s.right - (if w.x.is_bare() { 36.0 } else { 38.0 }) * s.u) }
 priv fn Window.shelf_title(w: Window) -> str { if w.browser.saving { "Save" } else { "Open" } }
 
 priv fn Window.draw_address(mut w: Window, s: Shelf) {
     let u: f32 = s.u
     let (l, r) = w.address_box(s)
     let on: bool = w.browser.typing
-    w.c.round(l, 13.0 * u, r - l, 30.0 * u, 8.0 * u, if on || w.over == .Address { TRACK } else { LIFT })
+    if !w.is_light() { w.c.round(l, 13.0 * u, r - l, 30.0 * u, 8.0 * u, if on || w.over == .Address { TRACK } else { LIFT }) }
+    else if on || w.over == .Address { w.c.pane(l, 12.0 * u, r - l, 32.0 * u, 16.0 * u, 0xffffff, 26) }
     let text: str = w.browser.address.clone()
-    let from: f32 = l + 10.0 * u
+    let from: f32 = l + (if w.is_light() { 14.0 } else { 10.0 }) * u
     let room: f32 = r - 10.0 * u - from
     if text.is_empty() {
         let hint: str = w.text.fit(if w.browser.saving { "A name for the playlist" } else { "A web address, or a folder" }, 13.0 * u, room)
-        let _ = w.text.write(mut w.c, hint, from, 32.5 * u, 13.0 * u, if on { FAINT } else { DIM })
+        let _ = w.text.write(mut w.c, hint, from, 32.5 * u, 13.0 * u, if on && !w.is_light() { FAINT } else { w.soft() })
     }
     // What's around the caret, if there's no room for all of it.
     let start: u64 = 0
@@ -253,7 +259,7 @@ priv fn Window.draw_address(mut w: Window, s: Shelf) {
     while w.text.width(text[start..end], 13.0 * u) > room { end = letter_from(text, end, true) }
     let shown: str = text[start..end].clone()
     if on && w.browser.marked { let wide: f32 = w.text.width(shown, 13.0 * u); w.c.round(from - 2.0 * u, 18.0 * u, wide + 4.0 * u, 20.0 * u, 3.0 * u, DARK_BLOOD) }
-    let _ = w.text.write(mut w.c, shown, from, 32.5 * u, 13.0 * u, if on { TEXT } else { DIM })
+    let _ = w.text.write(mut w.c, shown, from, 32.5 * u, 13.0 * u, if on { TEXT } else { w.soft() })
     if on && !w.browser.marked {
         let x: f32 = from + w.text.width(text[start..caret], 13.0 * u)
         w.c.round(x, 19.0 * u, std.f32.max(1.5 * u, 1.0), 18.0 * u, 0.0, BRIGHT)
@@ -424,7 +430,7 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
     let x: f32 = px.to_f32()
     let y: f32 = py.to_f32()
     let u: f32 = s.u
-    if (y - 28.0 * u).abs() <= 16.0 * u && (x - (s.right - 12.0 * u)).abs() <= 16.0 * u { return .Shut }
+    if (y - 28.0 * u).abs() <= 16.0 * u && (x - w.shut_x(s)).abs() <= 16.0 * u { return .Shut }
     let (from, to) = w.address_box(s)
     if (y - 28.0 * u).abs() <= 15.0 * u && x >= from && x < to { return .Address }
     if (y - s.places).abs() <= 13.0 * u {
@@ -433,7 +439,8 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
         return .Nothing
     }
     if (y - s.path).abs() <= 14.0 * u { return if x < s.left - 4.0 * u || x >= s.right { .Nothing } else if x >= s.right - STAR * u && w.browser.dir != bloodamp.browse.ROOT { .Star } else if x >= s.right - 2.0 * STAR * u { if w.browser.dir != bloodamp.browse.ROOT || x < s.right - STAR * u { .Again } else { .Up } } else { .Up } }
-    if y >= s.end { return if (w.browser.files > 0 || w.browser.saving) && x >= w.all_from(s) && x < s.right && (y - s.end - 24.0 * u).abs() <= 15.0 * u { .All } else { .Nothing } }
+    if y >= s.end && y < s.foot - 15.0 * u { return .Nothing }
+    if y >= s.end { return if (w.browser.files > 0 || w.browser.saving) && x >= w.all_from(s) && x < s.right && (y - s.foot).abs() <= 15.0 * u { .All } else { .Nothing } }
     if y < s.list { return .Nothing }
     if x >= s.right && x < s.right + 14.0 * u && w.shelf_handle(s).is_some() { return .Rail }
     let n: u64 = std.f32.max((y - s.list + w.browser.scroll) / s.row, 0.0).to_u64()
@@ -579,16 +586,39 @@ pub fn Window.draw_browser(mut w: Window) {
     let wide: i64 = w.c.w.to_i64()
     let high: i64 = w.c.h.to_i64()
     w.keep_shelf()
-    w.c.fill(0, 0, wide, high, GROUND)
+    if w.is_light() {
+        // The rows end where the glass does at the bottom, and below the path at the top.
+        let b: bloodamp.paint.Box = w.shelf_boxes(s)[3]
+        let top: u64 = s.list.to_u64() - std.num.min(s.list.to_u64(), 1)
+        let part: bloodamp.paint.Box = bloodamp.paint.Box { x: b.x, y: top, w: b.w, h: b.y + b.h - std.num.min(top, b.y + b.h) }
+        let under: bloodamp.canvas.Canvas = w.cut_out(part.h)
+        w.draw_items(Shelf { list: s.list - top.to_f32(), end: s.end - top.to_f32(), ..s })
+        w.lay_back(under, part, u)
+    }
+    else {
+        w.c.fill(0, 0, wide, high, GROUND)
+        w.draw_items(s)
+        // Rows can stick out at both ends.
+        w.c.fill(0, 0, wide, s.list.to_i64(), GROUND)
+        w.c.fill(0, s.end.to_i64(), wide, high - s.end.to_i64(), GROUND)
+        if w.browser.scroll > 0.0 { w.c.fill(0, s.list.to_i64() - 1, wide, 1, LIFT) }
+        w.c.fill(0, s.end.to_i64(), wide, 1, LIFT)
+    }
+    w.draw_rest(s)
+}
+
+/// The rows of the folder, and the handle beside them.
+priv fn Window.draw_items(mut w: Window, s: Shelf) {
+    let u: f32 = s.u
     for i in (w.browser.scroll / s.row).to_u64()..w.browser.items.len() {
         let y: f32 = s.list + i.to_f32() * s.row - w.browser.scroll
-        if y >= s.end { break }
+        if y >= s.end + 6.0 * u { break }
         let on: bool = w.browser.at is .Some(n) && n == i
-        if on { w.c.round(s.left - 8.0 * u, y, s.right - s.left + 6.0 * u, s.row, 6.0 * u, LIFT) }
+        if on { w.lift_up(s.left - 8.0 * u, y, s.right - s.left + 6.0 * u, s.row, 6.0 * u, LIFT) }
         let mid: f32 = y + s.row * 0.5
         let x: f32 = s.left + 8.0 * u
         let folder: bool = w.browser.items[i].folder
-        let color: u32 = if on { TEXT } else { DIM }
+        let color: u32 = if on { TEXT } else { w.soft() }
         if folder { w.draw_folder(x, mid, u, if on { BRIGHT } else { BLOOD }) }
         else if w.browser.items[i].list { for k in 0..3u64 { w.c.round(x - 7.0 * u, mid + (k.to_f32() * 5.0 - 6.0) * u, (if k == 2 { 9.0 } else { 14.0 }) * u, 2.0 * u, 1.0 * u, color) } }
         else if w.browser.items[i].film {
@@ -602,25 +632,24 @@ pub fn Window.draw_browser(mut w: Window) {
         }
         let from: f32 = s.left + 26.0 * u
         let name: str = w.text.fit(korotkoff.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
-        let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+        let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on || w.is_light() { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
-    if w.browser.items.is_empty() && (w.browser.quiet || !w.is_looking()) { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, DIM) }
-    // Rows can stick out at both ends.
-    w.c.fill(0, 0, wide, s.list.to_i64(), GROUND)
-    w.c.fill(0, s.end.to_i64(), wide, high - s.end.to_i64(), GROUND)
-    if w.browser.scroll > 0.0 { w.c.fill(0, s.list.to_i64() - 1, wide, 1, LIFT) }
-    w.c.fill(0, s.end.to_i64(), wide, 1, LIFT)
+    if w.browser.items.is_empty() && (w.browser.quiet || !w.is_looking()) { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, w.soft()) }
     if w.shelf_handle(s) is .Some(h) {
         let lit: bool = w.over == .Rail || w.held == .Rail
         w.c.round(s.right + 4.0 * u, h.0 + 2.0 * u, 5.0 * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
     }
+}
 
+/// What's around the rows.
+priv fn Window.draw_rest(mut w: Window, s: Shelf) {
+    let u: f32 = s.u
     let _ = w.text.write(mut w.c, w.shelf_title(), s.left + w.aside(s.left), 34.0 * u, 18.0 * u, TEXT)
     w.draw_address(s)
-    let x: f32 = s.right - 12.0 * u
+    let x: f32 = w.shut_x(s)
     let y: f32 = 28.0 * u
-    if w.over == .Shut { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
-    let color: u32 = if w.over == .Shut { TEXT } else { DIM }
+    if w.over == .Shut { w.lift_up(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+    let color: u32 = if w.over == .Shut { TEXT } else { w.soft() }
     for a in [-1.0f32, 1.0] {
         let r: f32 = 5.5 * u
         let t: f32 = 0.8 * u
@@ -631,52 +660,53 @@ pub fn Window.draw_browser(mut w: Window) {
     for i in 0..chips.len() {
         let here: bool = w.browser.places[i].path == w.browser.dir
         let over: bool = w.over == Spot.Place { n: i }
-        w.c.round(chips[i].0, s.places - 12.0 * u, chips[i].1 - chips[i].0, 24.0 * u, 12.0 * u, if here { DARK_BLOOD } else if over { TRACK } else { LIFT })
+        if here || !w.is_light() { w.c.round(chips[i].0, s.places - 12.0 * u, chips[i].1 - chips[i].0, 24.0 * u, 12.0 * u, if here { DARK_BLOOD } else if over { TRACK } else { LIFT }) }
+        else { w.lift_up(chips[i].0, s.places - 12.0 * u, chips[i].1 - chips[i].0, 24.0 * u, 12.0 * u, if over { LIFT } else { PANEL }) }
         let name: str = w.chip_name(i, u)
         let mine: bool = i < w.browser.favorites.len()
-        if mine { w.draw_star(chips[i].0 + 15.0 * u, s.places, 5.0 * u, if here || over { TEXT } else { DIM }) }
+        if mine { w.draw_star(chips[i].0 + 15.0 * u, s.places, 5.0 * u, if here || over { TEXT } else { w.soft() }) }
         let _ = w.text.write(mut w.c, name, chips[i].0 + (if mine { 24.0 } else { 10.0 }) * u, s.places + 4.0 * u, 12.0 * u, if here || over { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
 
     let top: bool = w.browser.dir == bloodamp.browse.ROOT
     let lit: bool = w.over == .Up && !top
-    if lit { w.c.round(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + (8.0 - 2.0 * STAR) * u, 26.0 * u, 6.0 * u, PANEL) }
+    if lit { w.lift_up(s.left - 8.0 * u, s.path - 13.0 * u, s.right - s.left + (8.0 - 2.0 * STAR) * u, 26.0 * u, 6.0 * u, PANEL) }
     if !top {
         // Filled if it's a favorite.
         let (x, y): (f32, f32) = (s.right - 12.0 * u, s.path)
         let mine: bool = w.is_favorite(w.browser.dir)
         let on: bool = w.over == .Star
-        if on { w.c.round(x - 13.0 * u, y - 13.0 * u, 26.0 * u, 26.0 * u, 13.0 * u, PANEL) }
-        w.draw_star(x, y, 8.0 * u, if mine { BRIGHT } else if on { TEXT } else { DIM })
+        if on { w.lift_up(x - 13.0 * u, y - 13.0 * u, 26.0 * u, 26.0 * u, 13.0 * u, PANEL) }
+        w.draw_star(x, y, 8.0 * u, if mine { BRIGHT } else if on { TEXT } else { w.soft() })
         if !mine { w.draw_star(x, y, 5.0 * u, if on { PANEL } else { GROUND }) }
     }
     {
         // Lit for as long as that takes.
         let (x, y): (f32, f32) = (s.right - (12.0 + STAR) * u, s.path)
         let on: bool = w.over == .Again
-        if on { w.c.round(x - 13.0 * u, y - 13.0 * u, 26.0 * u, 26.0 * u, 13.0 * u, PANEL) }
-        w.draw_again(x, y, u, if w.is_looking() { BRIGHT } else if on { TEXT } else { DIM })
+        if on { w.lift_up(x - 13.0 * u, y - 13.0 * u, 26.0 * u, 26.0 * u, 13.0 * u, PANEL) }
+        w.draw_again(x, y, u, if w.is_looking() { BRIGHT } else if on { TEXT } else { w.soft() })
     }
     if !top {
         // An arrow, up to the folder this one is in.
-        let color: u32 = if lit { TEXT } else { DIM }
+        let color: u32 = if lit { TEXT } else { w.soft() }
         let x: f32 = s.left + 8.0 * u
         w.c.polygon([(x, s.path - 6.5 * u), (x + 6.0 * u, s.path), (x - 6.0 * u, s.path)], color)
         w.c.round(x - 1.25 * u, s.path - 1.0 * u, 2.5 * u, 7.0 * u, 0.0, color)
     }
     let from: f32 = s.left + (if top { 0.0 } else { 26.0 * u })
     let path: str = w.fit_end(if top && std.os.target() is .Windows { "Computer" } else { korotkoff.tags.clean(w.browser.dir) }, 12.0 * u, s.right - from - 2.0 * STAR * u)
-    let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { DIM })
+    let _ = w.text.write(mut w.c, path, from, s.path + 4.0 * u, 12.0 * u, if lit { TEXT } else { w.soft() })
 
     let folders: u64 = 0
     let lists: u64 = 0
     for it in w.browser.items { if it.folder { folders += 1 } else if it.list { lists += 1 } }
-    let base: f32 = s.end + 28.0 * u
+    let base: f32 = s.foot + 4.0 * u
     let count: str = "${many(folders, "folder")}, ${many(w.browser.files, "file")}${if lists > 0 { ", ${many(lists, "playlist")}" } else { "" }}"
-    let _ = w.text.write(mut w.c, count, s.left, base, 12.0 * u, DIM)
+    let _ = w.text.write(mut w.c, count, s.left, base, 12.0 * u, w.soft())
     if w.browser.files > 0 || w.browser.saving {
         let x: f32 = w.all_from(s)
-        w.c.round(x, s.end + 10.0 * u, s.right - x, 28.0 * u, 14.0 * u, if w.over == .All { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD })
+        w.c.round(x, s.foot - 14.0 * u, s.right - x, 28.0 * u, 14.0 * u, if w.over == .All { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD })
         let _ = w.text.write(mut w.c, w.all_text(), x + 12.0 * u, base, 12.0 * u, 0xffffff)
     }
 }

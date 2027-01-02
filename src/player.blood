@@ -1182,7 +1182,7 @@ priv fn Player.show_window(mut p: Player, out: bloodamp.sound.Server, mut win: b
     if !p.trouble.is_empty() { win.say(p.trouble); p.trouble = "" }
     if !p.remark.is_empty() { win.mention(p.remark); p.remark = "" }
     // The browser covers the picture.
-    if win.is_browsing() { p.show.fresh = false }
+    if win.is_covered() { p.show.fresh = false }
     let past_ns: u64 = now - p.drawn_at
     // A film's picture goes on as soon as it's due. The rest can wait for the next frame, and the clock for longer.
     let due: bool = p.show.fresh || past_ns >= FRAME_NS && (win.changed(now) || !p.learned.is_empty() || win.shows_bars() && p.moving())

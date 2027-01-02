@@ -1,0 +1,52 @@
+namespace bloodamp.window
+
+test "a spectrum that's only drawn where it moved looks like one that's drawn anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        let trouble: str = ""
+        for (wide, high) in [(480u64, 560u64), (390, 320), (1300, 760)] {
+            w.c.resize(wide, high)
+            let l: Layout = Layout { graph: 62.0, graph_h: high.to_f32() * 0.24, ..w.layout() }
+            let s: bloodamp.spectrum.Spectrum = bloodamp.spectrum.empty()
+            s.bars = std.Vec.filled(24, 0.0f32)
+            s.marks = s.bars.clone()
+            let seed: u64 = 7
+            for turn in 0..32u64 {
+                for i in 0..24u64 {
+                    seed = (seed * 1_103_515_245 + 12345) % 2_147_483_648
+                    // Some stay, some go all the way up or down, and the marks are at the bar or above it.
+                    let to: f32 = (seed / 65536 % 101).to_f32() / 100.0
+                    if seed / 256 % 4 != 0 { s.bars[i] = to }
+                    s.marks[i] = std.f32.max(s.bars[i], if turn % 3 == 0 { 0.0 } else { s.marks[i] - 0.1 })
+                }
+                // At the end it comes to rest: first too low to be seen, and then all the way.
+                if turn >= 30 { for i in 0..24u64 { s.bars[i] = 0.0; s.marks[i] = if turn == 30 { 0.001 } else { 0.0 } } }
+                w.draw_behind(s, l, false)
+                w.stale = false
+                let some: Vec<u32> = w.back.px.clone()
+                w.stale = true
+                w.draw_behind(s, l, false)
+                w.stale = false
+                if some != w.back.px { trouble = "turn $turn at $wide by $high" }
+            }
+        }
+        w.close()
+        assert trouble == ""
+    }
+}
+
+test "what's in front of the spectrum waits a little, but not for long" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.stale = false
+        w.changed = false
+        let first: bool = w.is_due(1_000_000_000)
+        let early: bool = w.is_due(1_050_000_000)
+        let owed: bool = !w.owes_sheet(1_060_000_000) && w.owes_sheet(1_100_000_000)
+        let late: bool = w.is_due(1_100_000_000) && !w.owes_sheet(1_900_000_000)
+        w.changed = true
+        let at_once: bool = w.is_due(1_110_000_000)
+        w.close()
+        assert first && !early && owed && late && at_once
+    }
+}

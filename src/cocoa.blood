@@ -71,10 +71,10 @@ pub struct Display {
     /// The layer above the glass, or 0 if the system has none. Whether `put` and `send` are for that, and where the glass is.
     priv sheet: u64 = 0,
     priv above: bool = false,
-    priv panes: [u64; 3] = [0; 3],
+    priv panes: [u64; 4] = [0; 4],
     priv glow: u64 = 255,
     /// The same as the window has it. It's told with the next picture, or the two wouldn't move as one.
-    priv told: [u64; 4] = [0, 0, 0, 255],
+    priv told: [u64; 5] = [0, 0, 0, 0, 255],
     priv wheel: f64 = 0.0,
     priv files: Vec<str> = [],
     priv text: str = "",
@@ -115,7 +115,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     if !(std.os.target() is .MacOs) { return 0 }
     let c: u64 = bloodamp.mac.Api.new_class(bloodamp.mac.Api.class(c"NSView"), c"BloodampView", 0)
     if c == 0 { return 0 }
-    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving", c"offer", c"pressed", c"film", c"over", c"bar", c"pill", c"drop", c"group", c"tools"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
+    for name in [c"to", c"from", c"window", c"layer", c"changing", c"asked", c"wanted", c"leaving", c"offer", c"pressed", c"film", c"over", c"bar", c"pill", c"drop", c"list", c"group", c"tools"] { let _ = bloodamp.mac.Api.add_field(c, name, 8, 3, c"Q") }
     let event: u64 = bloodamp.mac.Api.on_event().raw()
     for name in [c"keyDown:", c"mouseDown:", c"mouseUp:", c"mouseMoved:", c"mouseDragged:", c"mouseExited:", c"scrollWheel:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), event, c"v@:@")
@@ -144,7 +144,7 @@ priv fn view_class() -> u64 needs { bloodamp.mac.Api } {
     // A click counts even if another program was in front, as it does on the other systems.
     let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(c"acceptsFirstMouse:"), bloodamp.mac.Api.on_yes().raw(), c"B@:@")
     let order: u64 = bloodamp.mac.Api.on_order().raw()
-    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampOffer:", c"bloodampMove:", c"bloodampZoom:", c"bloodampButtons:", c"bloodampOver:", c"bloodampBar:", c"bloodampPill:", c"bloodampDrop:", c"bloodampGlow:", c"bloodampSheet:", c"bloodampEnd:"] {
+    for name in [c"bloodampShow:", c"bloodampTitle:", c"bloodampSize:", c"bloodampFull:", c"bloodampPointer:", c"bloodampLayer:", c"bloodampOffer:", c"bloodampMove:", c"bloodampZoom:", c"bloodampButtons:", c"bloodampOver:", c"bloodampBar:", c"bloodampPill:", c"bloodampDrop:", c"bloodampList:", c"bloodampGlow:", c"bloodampSheet:", c"bloodampEnd:"] {
         let _ = bloodamp.mac.Api.add_method(c, bloodamp.mac.Api.sel(name), order, c"v@:@")
     }
     bloodamp.mac.Api.finish_class(c)
@@ -225,12 +225,12 @@ pub fn make(w: u64, h: u64, least_w: u64, least_h: u64, glass: bool = true) -> u
         let _ = bloodamp.mac.Api.tell(group, bloodamp.mac.Api.sel(c"setContentView:"), inside)
         bloodamp.mac.Api.tell_f64(group, bloodamp.mac.Api.sel(c"setSpacing:"), NECK)
         let _ = bloodamp.mac.Api.set_field(view, c"group", group)
-        for (name, keeps) in [(c"bar", 34u64), (c"pill", 9u64), (c"drop", 9u64)] {
+        for (name, keeps) in [(c"list", 18u64), (c"bar", 34), (c"pill", 9u64), (c"drop", 9u64)] {
             let g: u64 = bloodamp.mac.Api.tell_rect(bloodamp.mac.Api.ask(bloodamp.mac.Api.class(c"NSGlassEffectView"), alloc), bloodamp.mac.Api.sel(c"initWithFrame:"), bloodamp.mac.Rect { w: 100.0, h: 40.0 })
             let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setTintColor:"), tint)
             let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setAutoresizingMask:"), keeps)
             let _ = bloodamp.mac.Api.tell(g, bloodamp.mac.Api.sel(c"setHidden:"), 1)
-            let _ = bloodamp.mac.Api.tell(if keeps == 34 { view } else { inside }, bloodamp.mac.Api.sel(c"addSubview:"), g)
+            let _ = bloodamp.mac.Api.tell(if keeps & 2 != 0 { view } else { inside }, bloodamp.mac.Api.sel(c"addSubview:"), g)
             let _ = bloodamp.mac.Api.set_field(view, name, g)
         }
         let _ = bloodamp.mac.Api.tell(view, bloodamp.mac.Api.sel(c"addSubview:"), group)
@@ -464,7 +464,8 @@ pub fn on_order(view: u64, what: u64, o: u64) {
         else if what == bloodamp.mac.Api.sel(c"bloodampBar:") { set_pane(view, field(view, c"bar"), value, 26.0) }
         else if what == bloodamp.mac.Api.sel(c"bloodampPill:") { set_pane(view, field(view, c"pill"), value, 100.0) }
         else if what == bloodamp.mac.Api.sel(c"bloodampDrop:") { set_pane(view, field(view, c"drop"), value, 18.0) }
-        else if what == bloodamp.mac.Api.sel(c"bloodampGlow:") { for name in [c"bar", c"group"] { let g: u64 = field(view, name); if g != 0 { bloodamp.mac.Api.tell_f64(g, bloodamp.mac.Api.sel(c"setAlphaValue:"), value.to_f64() / 255.0) } } }
+        else if what == bloodamp.mac.Api.sel(c"bloodampList:") { set_pane(view, field(view, c"list"), value, 18.0) }
+        else if what == bloodamp.mac.Api.sel(c"bloodampGlow:") { for name in [c"bar", c"list", c"group"] { let g: u64 = field(view, name); if g != 0 { bloodamp.mac.Api.tell_f64(g, bloodamp.mac.Api.sel(c"setAlphaValue:"), value.to_f64() / 255.0) } } }
         else if what == bloodamp.mac.Api.sel(c"bloodampSize:") { if field(view, c"changing") == 0 { set_size(window, value & 0xffff_ffff, value >> 32) } }
         else if what == bloodamp.mac.Api.sel(c"bloodampFull:") {
             // While it's still on its way in or out it can't turn round. `on_change` sees to that then.
@@ -949,24 +950,25 @@ pub fn Display.is_above(d: Display) -> bool { d.above }
 pub fn Display.set_above(mut d: Display, on: bool) -> bool needs { bloodamp.mac.Api } {
     if d.sheet == 0 || on == d.above { return false }
     d.above = on
-    if !on { d.set_panes([0; 3], 255); d.tell_panes() }
+    if !on { d.set_panes([0; 4], 255); d.tell_panes() }
     order(d.view, c"bloodampOver:", number(if on { 1 } else { 0 }))
     true
 }
-/// Where the glass is, as `set_pane` takes it: below the controls, below the buttons at the top right, and below the menu. 0 is for
-/// none. And how much of it there is, up to 255.
-pub fn Display.set_panes(mut d: Display, to: [u64; 3], glow: u64) needs { bloodamp.mac.Api } {
+/// Where the glass is, as `set_pane` takes it: below the controls, below the buttons at the top right, below the menu, and below a
+/// list. 0 is for none. And how much of it there is, up to 255.
+pub fn Display.set_panes(mut d: Display, to: [u64; 4], glow: u64) needs { bloodamp.mac.Api } {
     if d.sheet == 0 { return }
     d.glow = glow
     d.panes = to
 }
 
 priv fn Display.tell_panes(mut d: Display) needs { bloodamp.mac.Api } {
-    let now: [u64; 4] = [d.panes[0], d.panes[1], d.panes[2], d.glow]
+    let now: [u64; 5] = [d.panes[0], d.panes[1], d.panes[2], d.panes[3], d.glow]
     if now[0] != d.told[0] { order(d.view, c"bloodampBar:", number(now[0])) }
     if now[1] != d.told[1] { order(d.view, c"bloodampPill:", number(now[1])) }
     if now[2] != d.told[2] { order(d.view, c"bloodampDrop:", number(now[2])) }
-    if now[3] != d.told[3] { order(d.view, c"bloodampGlow:", number(now[3])) }
+    if now[3] != d.told[3] { order(d.view, c"bloodampList:", number(now[3])) }
+    if now[4] != d.told[4] { order(d.view, c"bloodampGlow:", number(now[4])) }
     d.told = now
 }
 
