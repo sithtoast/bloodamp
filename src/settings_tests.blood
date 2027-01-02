@@ -44,3 +44,15 @@ test "a file that can't be read is left alone" {
         assert read("/long").is_empty() && !save("/long", Settings { volume: .Some(1) })
     }
 }
+
+test "places in books are kept, the last ones longest" {
+    let s: Settings = parse("place = 40 /a b.m4b\nplace = 0 /c\nplace = x /d\nplace = 5\nplace = 5 \nplace = 7 /e\nplace = 41 /a b.m4b\n")
+    assert s.places == [("/e", 7), ("/a b.m4b", 41)] && !s.is_empty()
+    // Another Bloodamp may have written some too. A book that's over goes, and so does one whose name would be two lines.
+    assert merge("volume = 5\nplace = 7 /e\nplace = 9 /f\n", Settings { places: [("/e", 0), ("/g\nh", 3), ("/f", 10), ("/i", 1)] }) == "volume = 5\nplace = 10 /f\nplace = 1 /i\n"
+    assert merge("place = 7 /e\n", Settings { volume: .Some(3) }) == "place = 7 /e\nvolume = 3\n"
+    let text: str = "#\n"
+    for i in 0..150u64 { text = merge(text, Settings { places: [("/$i", i + 1)] }) }
+    let all: Vec<(str, u64)> = parse(text).places
+    assert all.len() == MOST_PLACES && all[0] == ("/50", 51) && all[99] == ("/149", 150)
+}

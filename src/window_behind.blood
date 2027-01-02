@@ -84,7 +84,7 @@ pub fn Window.draw_behind(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layou
 
 /// Whether what's in front has to be drawn now, or can wait until something else calls for it.
 pub fn Window.is_due(mut w: Window, now: u64) -> bool {
-    if w.changed || w.stale || now >= w.sheet_at + SHEET_NS { w.sheet_at = now; w.owes = false; return true }
+    if w.changed || w.stale || w.dropped != w.drop || now >= w.sheet_at + SHEET_NS { w.sheet_at = now; w.owes = false; return true }
     w.owes = true
     false
 }
@@ -109,6 +109,9 @@ pub fn Window.draw_music(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, 
     w.draw_list(v, Layout { list: l.list - y, end: l.end - y, ..l })
     w.lay_back(under, list, l.u)
     w.draw_stats(v, l)
+    // There's glass below the list already.
+    w.draw_drop(l, false, 256)
+    w.dropped = w.drop
     w.draw_over()
     w.changed = false
     w.flush()

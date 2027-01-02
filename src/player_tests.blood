@@ -49,3 +49,32 @@ test "whatever goes on in the list, the player knows which song is which" {
 }
 
 priv fn has(p: Player, path: str) -> bool { for f in p.files { if f == path { return true } }; false }
+
+test "a book goes on where someone stopped, and is over at its end" {
+    assert place_of(10, 36000).is_none() && place_of(30, 36000) == .Some(30) && place_of(35969, 36000) == .Some(35969) && place_of(35970, 36000) == .Some(0)
+    let p: Player = Player { files: ["/a.m4b", "/b.mp3", "/c.mp3"], infos: [.None, .None, .None], shapes: [.None, .None, .None], volume: 1, show: bloodamp.show.new(), places: std.Map.new<str, u64>() }
+    for (n, long) in [(0u64, 60u64), (1, 1799), (2, 1800)] { p.infos[n] = .Some(korotkoff.pcm.Info { format: korotkoff.pcm.Format { rate: 10, channels: 2 }, frames: long * 10 }) }
+    assert p.is_book(0) && !p.is_book(1) && p.is_book(2) && !p.is_book(3)
+    // While it plays that's only noted now and then, but at once when it has to be.
+    p.note(0, .Some(40), 1, false)
+    assert p.spot(0) == 40_000 && p.spot(1) == 0 && p.spot(9) == 0
+    p.note(0, .Some(41), 2, false)
+    assert p.spot(0) == 40_000
+    p.note(0, .Some(42), 3, true)
+    p.note(0, .None, 4, true)
+    assert p.spot(0) == 42_000
+    p.note(0, .Some(72), 3 + NOTE_NS, false)
+    p.note(2, .Some(50), 9, true)
+    assert p.spot(0) == 72_000 && p.kept.places == [("/a.m4b", 72), ("/c.mp3", 50)]
+    p.note(0, .Some(0), 10, false)
+    assert p.spot(0) == 0 && p.kept.places == [("/c.mp3", 50), ("/a.m4b", 0)]
+}
+
+test "chapters follow each other, and going back first leads to the start of one" {
+    let l: Vec<bloodamp.chapters.Chapter> = []
+    for i in 0..3u64 { l.push(bloodamp.chapters.Chapter { at: i * 10_000_000_000, name: "$i" }) }
+    let s: u64 = 1_000_000_000
+    assert chapter_from(l, 0, true) == .Some(1) && chapter_from(l, 19 * s, true) == .Some(2) && chapter_from(l, 25 * s, true).is_none()
+    assert chapter_from(l, 14 * s, false) == .Some(1) && chapter_from(l, 11 * s, false) == .Some(0) && chapter_from(l, s, false).is_none() && chapter_from(l, 5 * s, false) == .Some(0)
+    assert chapter_from([], s, true).is_none() && chapter_from([], s, false).is_none()
+}

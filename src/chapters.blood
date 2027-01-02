@@ -1,0 +1,273 @@
+/// The chapters of audiobooks and films: where each starts, and what it's called.
+///
+/// MP4 files have them as a track of words that the sound names as its own, as a list that Nero came up with, or both.
+/// Matroska has a place of its own for them. Only what's needed is read, and a file that makes no sense has none.
+namespace bloodamp.chapters
+
+/// Where it starts, in billionths of a second.
+@derive(Eq)
+pub struct Chapter { pub at: u64, pub name: str }
+
+/// Nobody has more, or longer names.
+priv const MOST: u64 = 2000
+priv const LONGEST: u64 = 1024
+/// The most that one list in a file can take.
+priv const TABLE: u64 = 4_194_304
+/// How far before its start it counts as being in a chapter: whoever goes there can end up a little early.
+priv const NEAR: u64 = 50_000_000
+
+/// The chapter that `t` billionths of a second is in.
+pub fn at(l: [Chapter], t: u64) -> Option<u64> {
+    let n: Option<u64> = .None
+    for i in 0..l.len() { if l[i].at <= t + NEAR { n = .Some(i) } }
+    n
+}
+
+/// What's in the file, in order. One chapter is as good as none.
+pub fn read(path: str) -> Vec<Chapter> needs { std.sys.Fs } {
+    let l: Vec<Chapter> = try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size: u64 = std.sys.Fs.size(fd)?
+        let head: Vec<u8> = piece(fd, 0, std.num.min(size, 12))
+        if cannula.webm.is_webm(head) { in_matroska(fd, size) } else if cannula.mp4.is_mp4(head) { in_mp4(fd, size, !bloodamp.far.is_far(path)) } else { [] }
+    } catch { _ => [] }
+    l.sort_by { a, b => a.at.cmp(b.at) }
+    if l.len() < 2 { return [] }
+    for i in 0..l.len() { l[i].name = korotkoff.tags.clean(l[i].name); if l[i].name.trim().is_empty() { l[i].name = "Chapter ${i + 1}" } }
+    l
+}
+
+/// `n` bytes from `at` on, or fewer if the file ends or can't be read.
+priv fn piece(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { while out.len() < n { if std.sys.Fs.read_at(fd, at + out.len(), n - out.len(), mut out)? == 0 { break } } } catch { _ => () }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A part of a file: where its contents start and end.
+@derive(Copy)
+priv struct Part { id: u32, from: u64, to: u64 }
+
+priv fn word(d: [u8], at: u64) -> u64 { if at + 4 <= d.len() { std.bytes.load_u32_be(d, at).to_u64() } else { 0 } }
+
+/// The parts of an MP4 file between `from` and `to`.
+priv fn parts(fd: std.os.Fd, from: u64, to: u64) -> Vec<Part> needs { std.sys.Fs } {
+    let out: Vec<Part> = []
+    let at: u64 = from
+    while at + 8 <= to && out.len() < 4096 {
+        let h: Vec<u8> = piece(fd, at, std.num.min(16, to - at))
+        if h.len() < 8 { break }
+        let (size, head): (u64, u64) = (word(h, 0), 8)
+        if size == 1 && h.len() == 16 { size = std.bytes.load_u64_be(h, 8); head = 16 }
+        if size == 0 || size > to - at { size = to - at }
+        if size < head { break }
+        out.push(Part { id: word(h, 4).to_u32(), from: at + head, to: at + size })
+        at += size
+    }
+    out
+}
+
+/// What's inside the part that `path` leads to. Without one, that's empty.
+priv fn inside(fd: std.os.Fd, p: Part, path: [u32]) -> Part needs { std.sys.Fs } {
+    let now: Part = p
+    for id in path {
+        let next: Part = Part { id, from: 0, to: 0 }
+        for q in parts(fd, now.from, now.to) { if q.id == id { next = q; break } }
+        now = next
+    }
+    now
+}
+priv fn contents(fd: std.os.Fd, p: Part) -> Vec<u8> needs { std.sys.Fs } { if p.to - p.from > TABLE { [] } else { piece(fd, p.from, p.to - p.from) } }
+
+priv const MOOV: u32 = 0x6d6f6f76
+priv const TRAK: u32 = 0x7472616b
+priv const MDIA: u32 = 0x6d646961
+priv const MINF: u32 = 0x6d696e66
+priv const STBL: u32 = 0x7374626c
+
+/// The names of a track are all over the file, so those are only read `near` by.
+priv fn in_mp4(fd: std.os.Fd, size: u64, near: bool) -> Vec<Chapter> needs { std.sys.Fs } {
+    let all: Part = inside(fd, Part { id: 0, from: 0, to: size }, [MOOV])
+    let nero: Vec<Chapter> = nero_list(contents(fd, inside(fd, all, [0x75647461, 0x6368706c])))
+    if !near { return nero }
+    // Which track has them is said by those that they're for.
+    let wanted: Vec<u64> = []
+    let tracks: Vec<Part> = []
+    for t in parts(fd, all.from, all.to) {
+        if t.id != TRAK { continue }
+        tracks.push(t)
+        let d: Vec<u8> = contents(fd, inside(fd, t, [0x74726566, 0x63686170]))
+        for i in 0..d.len() / 4 { wanted.push(word(d, i * 4)) }
+    }
+    for t in tracks {
+        let h: Vec<u8> = contents(fd, inside(fd, t, [0x746b6864]))
+        if h.is_empty() || !wanted.contains(word(h, if h[0] == 1 { 20 } else { 12 })) { continue }
+        // It can also have a track of pictures for them.
+        if word(contents(fd, inside(fd, t, [MDIA, 0x68646c72])), 8) != 0x74657874 { continue }
+        let l: Vec<Chapter> = track(fd, t)
+        // The other list has no room for more than 255.
+        if l.len() >= nero.len() { return l }
+    }
+    nero
+}
+
+/// Nero's list. Its clock has ten million ticks to a second.
+@overflow(wrap)
+priv fn nero_list(d: [u8]) -> Vec<Chapter> {
+    let out: Vec<Chapter> = []
+    if d.len() < 9 { return out }
+    let at: u64 = if d[0] == 0 { 5 } else { 9 }
+    while at + 9 <= d.len() && out.len() < MOST {
+        let t: u64 = std.bytes.load_u64_be(d, at)
+        let n: u64 = d[at + 8].to_u64()
+        if at + 9 + n > d.len() || t > 0xff_ffff_ffff_ffff { break }
+        out.push(Chapter { at: t * 100, name: std.text.from_utf8_lossy(d[at + 9..at + 9 + n]) })
+        at += 9 + n
+    }
+    out
+}
+
+/// A track whose packets are the names, each shown for as long as its chapter lasts.
+priv fn track(fd: std.os.Fd, t: Part) -> Vec<Chapter> needs { std.sys.Fs } {
+    let head: Vec<u8> = contents(fd, inside(fd, t, [MDIA, 0x6d646864]))
+    if head.is_empty() { return [] }
+    let scale: u64 = word(head, if head[0] == 1 { 20 } else { 12 })
+    if scale == 0 { return [] }
+    let list: Part = inside(fd, t, [MDIA, MINF, STBL])
+    let (lasts, sizes, chunks): (Vec<u8>, Vec<u8>, Vec<u8>) = (contents(fd, inside(fd, list, [0x73747473])), contents(fd, inside(fd, list, [0x7374737a])), contents(fd, inside(fd, list, [0x73747363])))
+    let (near, far): (Vec<u8>, Vec<u8>) = (contents(fd, inside(fd, list, [0x7374636f])), contents(fd, inside(fd, list, [0x636f3634])))
+    let count: u64 = std.num.min(word(sizes, 8), MOST)
+    // When each starts.
+    let starts: Vec<u64> = []
+    let now: u64 = 0
+    for i in 0..std.num.min(word(lasts, 4), lasts.len() / 8) {
+        for _ in 0..std.num.min(word(lasts, 8 + i * 8), count - starts.len()) { starts.push(now); now += word(lasts, 12 + i * 8) }
+    }
+    let out: Vec<Chapter> = []
+    // How many of them each stretch of the file has.
+    let row: u64 = 0
+    for c in 0..std.num.min(word(if far.is_empty() { near } else { far }, 4), MOST) {
+        while row + 1 < word(chunks, 4) && word(chunks, 8 + (row + 1) * 12) == c + 1 { row += 1 }
+        let at: u64 = if far.is_empty() { word(near, 8 + c * 4) } else if 16 + c * 8 <= far.len() { std.bytes.load_u64_be(far, 8 + c * 8) } else { break }
+        for _ in 0..std.num.min(word(chunks, 12 + row * 12), count) {
+            let i: u64 = out.len()
+            if i >= starts.len() { return out }
+            let size: u64 = if word(sizes, 4) > 0 { word(sizes, 4) } else { word(sizes, 12 + i * 4) }
+            if at > 0xffff_ffff_ffff { return out }
+            out.push(Chapter { at: (starts[i].to_f64() / scale.to_f64() * 1.0e9).to_u64(), name: said(piece(fd, at, std.num.min(size, LONGEST + 2))) })
+            at += size
+        }
+    }
+    out
+}
+
+/// What a packet of words says: its length, and that many bytes.
+priv fn said(d: [u8]) -> str {
+    if d.len() < 2 { return "" }
+    let t: [u8] = d[2..std.num.min(2 + (d[0].to_u64() << 8 | d[1].to_u64()), d.len())]
+    if t.len() >= 2 && (t[0] == 0xfe && t[1] == 0xff || t[0] == 0xff && t[1] == 0xfe) {
+        let big: bool = t[0] == 0xfe
+        let units: Vec<u16> = []
+        for i in 1..t.len() / 2 { let (a, b): (u16, u16) = (t[i * 2].to_u16(), t[i * 2 + 1].to_u16()); units.push(if big { a << 8 | b } else { b << 8 | a }) }
+        return wide(units)
+    }
+    std.text.from_utf8_lossy(t)
+}
+
+priv fn wide(units: [u16]) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < units.len() {
+        let c: u32 = units[i].to_u32()
+        if c >= 0xd800 && c < 0xdc00 && i + 1 < units.len() && units[i + 1] >= 0xdc00 && units[i + 1] < 0xe000 { c = 0x10000 + ((c - 0xd800) << 10) + (units[i + 1].to_u32() - 0xdc00); i += 1 }
+        out.push(if c >= 0xd800 && c < 0xe000 { "�" } else { bloodamp.font.char_str(c) })
+        i += 1
+    }
+    out
+}
+
+/// What's in Matroska at `at`: its name, and where its contents start and end. One that doesn't say how long it is goes on to `to`.
+priv fn element(fd: std.os.Fd, at: u64, to: u64) -> Option<Part> needs { std.sys.Fs } {
+    if at >= to { return .None }
+    let h: Vec<u8> = piece(fd, at, std.num.min(12, to - at))
+    if h.is_empty() || h[0] < 16 { return .None }
+    let n: u64 = h[0].leading_zeros().to_u64() + 1
+    if n >= h.len() || h[n] == 0 { return .None }
+    let id: u32 = 0
+    for i in 0..n { id = id << 8 | h[i].to_u32() }
+    let m: u64 = h[n].leading_zeros().to_u64() + 1
+    if n + m > h.len() { return .None }
+    let most: u64 = (1u64 << (8 - m)) - 1
+    let size: u64 = h[n].to_u64() & most
+    let open: bool = size == most
+    for i in 1..m { size = size << 8 | h[n + i].to_u64(); open = open && h[n + i] == 255 }
+    let from: u64 = at + n + m
+    .Some(Part { id, from, to: if open || size > to - std.num.min(from, to) { to } else { from + size } })
+}
+
+priv fn elements(fd: std.os.Fd, p: Part) -> Vec<Part> needs { std.sys.Fs } {
+    let out: Vec<Part> = []
+    let at: u64 = p.from
+    while out.len() < MOST { let .Some(e) = element(fd, at, p.to) else { break }; out.push(e); at = e.to }
+    out
+}
+
+priv fn number(fd: std.os.Fd, p: Part) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for b in piece(fd, p.from, std.num.min(p.to - p.from, 8)) { n = n << 8 | b.to_u64() }
+    n
+}
+
+priv const SEGMENT: u32 = 0x18538067
+priv const SEEK_HEAD: u32 = 0x114d9b74
+priv const CHAPTERS: u32 = 0x1043a770
+priv const CLUSTER: u32 = 0x1f43b675
+
+priv fn in_matroska(fd: std.os.Fd, size: u64) -> Vec<Chapter> needs { std.sys.Fs } {
+    let film: Part = Part { id: 0, from: 0, to: 0 }
+    for e in elements(fd, Part { id: 0, from: 0, to: size }) { if e.id == SEGMENT { film = e; break } }
+    let at: u64 = film.from
+    let told: u64 = 0
+    // They're before the film itself, or the list at its start says where.
+    for _ in 0..64u64 {
+        let .Some(e) = element(fd, at, film.to) else { break }
+        if e.id == CHAPTERS { return editions(fd, e) }
+        if e.id == CLUSTER { break }
+        if e.id == SEEK_HEAD {
+            for s in elements(fd, e) {
+                let (what, where_to): (u64, u64) = (0, 0)
+                for x in elements(fd, s) { if x.id == 0x53ab { what = number(fd, x) } else if x.id == 0x53ac { where_to = number(fd, x) } }
+                if what == CHAPTERS.to_u64() { told = where_to }
+            }
+        }
+        at = e.to
+    }
+    if told == 0 || told > film.to - film.from { return [] }
+    if element(fd, film.from + told, film.to) is .Some(e) && e.id == CHAPTERS { editions(fd, e) } else { [] }
+}
+
+/// There can be several ways to cut a film into chapters. The first one is taken, or the one that's said to be usual.
+priv fn editions(fd: std.os.Fd, p: Part) -> Vec<Chapter> needs { std.sys.Fs } {
+    let out: Vec<Chapter> = []
+    for e in elements(fd, p) {
+        if e.id != 0x45b9 { continue }
+        let l: Vec<Chapter> = []
+        let usual: bool = false
+        for c in elements(fd, e) {
+            if c.id == 0x45db { usual = number(fd, c) == 1 }
+            if c.id != 0xb6 { continue }
+            let (at, name, named, hidden): (u64, str, bool, bool) = (0, "", false, false)
+            for x in elements(fd, c) {
+                if x.id == 0x91 { at = number(fd, x) }
+                if x.id == 0x98 { hidden = number(fd, x) == 1 }
+                // It can have a name in each of several languages.
+                if x.id == 0x80 && !named { for y in elements(fd, x) { if y.id == 0x85 { name = std.text.from_utf8_lossy(piece(fd, y.from, std.num.min(y.to - y.from, LONGEST))); named = true } } }
+            }
+            if !hidden { l.push(Chapter { at, name }) }
+        }
+        if out.is_empty() || usual { out = l }
+        if usual { break }
+    }
+    out
+}

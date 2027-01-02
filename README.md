@@ -31,7 +31,8 @@ Without `--window` it plays in the terminal, and only the sound of films.
 | Space | pause |
 | Left, Right | back or forward 5 seconds |
 | Up, Down | louder, softer |
-| `n`, `b` | next, previous |
+| `n`, `b` | next, previous. In music and audiobooks with [chapters](docs/playing.md#audiobooks-and-chapters), that's the chapter. |
+| `]`, `[` | next and previous chapter, in films too |
 | `0` | start of the song |
 | `r` | [shuffles](docs/playing.md#the-list) the list, and puts it back in order |
 | `q` | quit |
@@ -59,7 +60,7 @@ And in the window:
 | Kind | What |
 |---|---|
 | **Music** | WAV, FLAC, MP2, MP3, Opus and Ogg Vorbis, and FLAC in an Ogg file |
-| **M4A** | AAC, HE-AAC or Apple Lossless (ALAC) |
+| **M4A** | AAC, HE-AAC or Apple Lossless (ALAC), also as iPhone ringtones (.m4r) and audiobooks (.m4b) |
 | **Tracker music** | MOD, S3M, XM and IT |
 | **Films** | MP4, QuickTime (.mov), WebM and Matroska (.mkv) |
 | **Their pictures** | H.264, H.265 (HEVC), VP8, VP9, AV1, MPEG-4 (Xvid, DivX) and VC-1. H.265, VP9 and AV1 can have up to 12 bits a colour. HDR films (HDR10 and HLG) are brought down to what a common screen shows. |

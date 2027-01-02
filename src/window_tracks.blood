@@ -7,7 +7,7 @@ priv const LINE: f32 = 26.0
 priv const WIDE: f32 = 300.0
 
 /// A line of the menu: a choice, or what the ones below it are.
-priv struct Line { text: str, choice: Option<u64> = .None }
+priv struct Line { text: str, choice: Option<u64> = .None, chapter: Option<u64> = .None }
 
 priv fn Window.lines(w: Window) -> Vec<Line> {
     let out: Vec<Line> = []
@@ -18,6 +18,8 @@ priv fn Window.lines(w: Window) -> Vec<Line> {
         if i == sounds { out.push(Line { text: "Subtitles" }) }
         out.push(Line { text: w.choices[i].name.clone(), choice: .Some(i) })
     }
+    if !w.chapters.is_empty() { out.push(Line { text: "Chapters" }) }
+    for i in 0..w.chapters.len() { out.push(Line { text: w.chapters[i].name.clone(), chapter: .Some(i) }) }
     out
 }
 
@@ -34,17 +36,32 @@ priv fn Window.card(w: Window, l: Layout, count: u64) -> Card {
     Card { x: l.far - wide, y, w: wide, h: fit.to_f32() * LINE * l.u + 12.0 * l.u, fit, from: std.num.min(w.menu_from, count - fit) }
 }
 
+/// Whether there's anything to choose from, or to go to.
+pub fn Window.has_menu(w: Window) -> bool { !w.choices.is_empty() || !w.chapters.is_empty() }
+
+/// Whether it has the chapters of the file at `path`, or none if that's "".
+pub fn Window.has_chapters(w: Window, path: str) -> bool { w.chapters_of == path }
+pub fn Window.set_chapters(mut w: Window, path: str, move l: Vec<bloodamp.chapters.Chapter>) {
+    w.chapters_of = path.clone()
+    w.chapters = l
+    w.chapter = .None
+    w.changed = true
+    w.shut_empty()
+}
+priv fn Window.shut_empty(mut w: Window) { if w.has_menu() { w.menu_from = 0 } else { w.menu = false; w.drop = 0.0; w.speed = 0.0 } }
+
 /// Takes over what there is to choose from. Without any, there's no menu.
 pub fn Window.set_choices(mut w: Window, v: View) {
     if w.choices == v.choices { return }
     w.choices = v.choices.clone()
     w.changed = true
-    if w.choices.is_empty() { w.menu = false; w.drop = 0.0; w.speed = 0.0 }
+    w.shut_empty()
 }
 
 pub fn Window.show_menu(mut w: Window, on: bool) {
-    w.menu = on && !w.choices.is_empty()
-    if w.menu { w.menu_from = 0 }
+    w.menu = on && w.has_menu()
+    // With nothing else in it, it opens at the chapter that's on, with some of those before.
+    if w.menu { w.menu_from = if w.choices.is_empty() && w.chapter is .Some(n) { n - std.num.min(n, 2) } else { 0 } }
     // What it says could be in the way.
     if w.menu { w.notice = "" }
     w.over = .Nothing
@@ -64,7 +81,7 @@ pub fn Window.menu_spot(w: Window, l: Layout, x: f32, y: f32) -> Spot {
     if x < k.x || x >= k.x + k.w || y < k.y || y >= k.y + k.h { return .Nothing }
     let n: u64 = k.from + std.f32.max((y - k.y - 6.0 * l.u) / (LINE * l.u), 0.0).to_u64()
     if n >= k.from + k.fit { return .Menu }
-    if all[n].choice is .Some(i) { .Choice { n: i } } else { .Menu }
+    if all[n].choice is .Some(i) { .Choice { n: i } } else if all[n].chapter is .Some(i) { .Chapter { n: i } } else { .Menu }
 }
 
 pub fn Window.draw_menu(mut w: Window, l: Layout) {
@@ -94,7 +111,7 @@ priv fn Window.drop_card(w: Window, l: Layout) -> Card {
     let k: Card = w.card(l, w.lines().len())
     let d: f32 = w.drop
     let small: f32 = 28.0 * l.u
-    let x: f32 = l.far - 114.0 * l.u - small * 0.5
+    let x: f32 = w.tracks_x(l) - small * 0.5
     let y: f32 = 14.0 * l.u
     let wide: f32 = d * d
     Card { x: x + (k.x - x) * wide, y: y + (k.y - y) * d, w: small + (k.w - small) * wide, h: small + (k.h - small) * wide, ..k }
@@ -141,6 +158,18 @@ priv fn Window.write_lines(mut w: Window, k: Card, all: Vec<Line>, u: f32) {
         let y: f32 = k.y + 6.0 * u + i.to_f32() * LINE * u
         let base: f32 = y + LINE * u * 0.5 + 4.5 * u
         let line: Line = all[k.from + i].clone()
+        if line.chapter is .Some(n) {
+            let (on, over): (bool, bool) = (w.chapter is .Some(now) && now == n, w.over == Spot.Chapter { n })
+            if over && floats { w.c.pane(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 12.0 * u, 0xffffff, 44) }
+            else if over { w.c.round(k.x + 6.0 * u, y, k.w - 12.0 * u, LINE * u, 6.0 * u, LIFT) }
+            if on { w.c.round(k.x + 14.0 * u, y + (LINE * 0.5 - 4.0) * u, 8.0 * u, 8.0 * u, 4.0 * u, BLOOD) }
+            let time: str = bloodamp.screen.clock(w.chapters[n].at / 1_000_000_000)
+            let end: f32 = k.x + k.w - 14.0 * u - w.text.width_even(time, 12.0 * u)
+            let _ = w.text.write_even(mut w.c, time, end, base, 12.0 * u, if floats { w.soft() } else { FAINT })
+            let name: str = w.text.fit(line.text, 13.0 * u, end - k.x - 40.0 * u)
+            let _ = w.text.write(mut w.c, name, k.x + 30.0 * u, base, 13.0 * u, if on || floats { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
+            continue
+        }
         let .Some(n) = line.choice else { let _ = w.text.write(mut w.c, line.text, k.x + 12.0 * u, base, 12.0 * u, if floats { w.soft() } else { FAINT }); continue }
         let c: bloodamp.tracks.Choice = w.choices[n].clone()
         let over: bool = w.over == Spot.Choice { n: n } && !c.bad
@@ -156,10 +185,15 @@ priv fn Window.write_lines(mut w: Window, k: Card, all: Vec<Line>, u: f32) {
     w.c.round(k.x + k.w - 5.0 * u, k.y + 6.0 * u + room * k.from.to_f32() / all.len().to_f32(), 3.0 * u, tall, 2.0 * u, FAINT)
 }
 
-/// A screen with two lines of words on it, with its middle at `x`, `y`.
+/// A screen with two lines of words on it, with its middle at `x`, `y`. If there are only chapters, it's a list of those.
 pub fn Window.draw_tracks_button(mut w: Window, x: f32, y: f32, u: f32) {
     let on: bool = w.over == .Tracks || w.menu
     if on { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+    if w.choices.is_empty() {
+        let color: u32 = if on { TEXT } else { w.soft() }
+        for i in 0..3u64 { let at: f32 = y + (i.to_f32() * 5.5 - 6.5) * u; w.c.round(x - 8.0 * u, at, 2.0 * u, 2.0 * u, u, color); w.c.round(x - 3.5 * u, at, 11.5 * u, 2.0 * u, u, color) }
+        return
+    }
     w.c.round(x - 9.0 * u, y - 7.0 * u, 18.0 * u, 14.0 * u, 3.0 * u, if on { TEXT } else { w.soft() })
     for b in [(-6.0f32, 5.0f32, -1.0f32), (0.5f32, 5.5f32, -1.0f32), (-6.0f32, 8.0f32, 2.5f32), (3.5f32, 2.5f32, 2.5f32)] { w.c.round(x + b.0 * u, y + b.2 * u, b.1 * u, 1.8 * u, 0.0, if on { LIFT } else { GROUND }) }
 }

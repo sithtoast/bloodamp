@@ -9,9 +9,9 @@ test "names sort the way people do" {
 test "a folder shows its folders, and then what can be played" {
     provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
         for d in ["/m/Zoo", "/m/.hidden"] { std.sys.Fs.make_dir_all(d)? }
-        for f in ["/m/Zoo/a.mp3", "/m/b 10.MP4", "/m/b 9.flac", "/m/notes.txt", "/m/.hidden/x.mp3", "/m/.y.mp3"] { std.sys.Fs.write(f, b"x")? }
+        for f in ["/m/Zoo/a.mp3", "/m/b 10.MP4", "/m/b 9.flac", "/m/Ring.m4r", "/m/Book.M4B", "/m/notes.txt", "/m/.hidden/x.mp3", "/m/.y.mp3"] { std.sys.Fs.write(f, b"x")? }
         let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list("/m")?
-        assert l.len() == 3
+        assert l.len() == 5 && l[3].name == "Book.M4B" && !l[3].film && l[4].name == "Ring.m4r" && !l[4].film
         assert l[0].name == "Zoo" && l[0].folder && l[0].path.replace("\\", "/") == "/m/Zoo"
         assert l[1].name == "b 9.flac" && !l[1].film && l[2].name == "b 10.MP4" && l[2].film
         // Everything in it, and in the folders inside. What's named itself is taken as it is.
@@ -19,7 +19,7 @@ test "a folder shows its folders, and then what can be played" {
         let out: Vec<str> = []
         while s.step(mut out) {}
         for i in 0..out.len() { out[i] = out[i].replace("\\", "/") }
-        assert out == ["/m/notes.txt", "/m/Zoo/a.mp3", "/m/b 9.flac", "/m/b 10.MP4"]
+        assert out == ["/m/notes.txt", "/m/Zoo/a.mp3", "/m/b 9.flac", "/m/b 10.MP4", "/m/Book.M4B", "/m/Ring.m4r"]
     }
 }
 

@@ -75,3 +75,39 @@ test "the list is saved, replaces a playlist or goes into one, and so does a sin
         assert bad == ""
     }
 }
+
+test "chapters are in the menu, for music too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.c.resize(480, 560)
+        w.rows = rows(1)
+        let bad: str = ""
+        let l: Layout = w.layout()
+        let (x, y): (i64, i64) = (w.tracks_x(l).to_i64(), (28.0 * l.u).to_i64())
+        if w.spot(x, y) == .Tracks { bad = "there's nothing to choose yet" }
+        let all: Vec<bloodamp.chapters.Chapter> = []
+        for i in 0..40u64 { all.push(bloodamp.chapters.Chapter { at: i * 60_000_000_000, name: "Part $i" }) }
+        w.set_chapters("/a.m4b", all)
+        if w.spot(x, y) != .Tracks || !w.has_chapters("/a.m4b") { bad = "the button" }
+        let v: View = View { title: "A", at_ms: 20 * 60_000 + 5, long_ms: 40 * 60_000 }
+        let _ = w.commands(v)
+        w.show_menu(true)
+        // It opens near the one that's on. The first line is what they are.
+        let out: Vec<bloodamp.screen.Key> = []
+        let (cx, cy): (i64, i64) = ((l.far - 100.0 * l.u).to_i64(), (50.0 * l.u + 6.0 * l.u + 26.0 * l.u * 2.5).to_i64())
+        if w.chapter != .Some(20) || w.spot(cx, cy) != (Spot.Chapter { n: 19 }) { bad = "the one that's on" }
+        w.over = Spot.Chapter { n: 19 }
+        w.draw_title(v, l)
+        w.draw_time(v, l)
+        w.draw_controls(v, l)
+        w.draw_menu(l)
+        w.press(cx, cy, v, mut out)
+        if out != [bloodamp.screen.Key.Chapter { n: 19 }] || w.menu { bad = "a click on one" }
+        w.show_menu(true)
+        w.set_chapters("", [])
+        if w.menu || w.spot(x, y) == .Tracks { bad = "without them there's no menu" }
+        w.close()
+        assert bad == ""
+    }
+}

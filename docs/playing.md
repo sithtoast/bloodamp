@@ -6,6 +6,7 @@ What the window, its browser and the command line can do. The keys are in the [R
 
 - [The window](#the-window)
 - [The list](#the-list)
+- [Audiobooks and chapters](#audiobooks-and-chapters)
 - [The browser](#the-browser)
 - [Playlists](#playlists)
 - [On the command line](#on-the-command-line)
@@ -26,6 +27,12 @@ Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL d
 The button with two arrows that cross, or `r`, shuffles the list. What's playing goes to the top, and the others follow in the order that's shown, each of them once. Another click puts the list back in the order it had. What's added while it's shuffled is mixed, too, and comes after the rest. It's always off when Bloodamp starts.
 
 With the mouse on a song, there are two buttons at the end of its row. The plus adds it to a [playlist](#playlists), and the cross takes it out of the list. The file stays where it is. If it's the one that's playing, the next one begins.
+
+## Audiobooks and chapters
+
+An audiobook (.m4b) goes on where you stopped, and so does other sound that lasts half an hour or more. `0` goes to its start. Your place is kept from half a minute in until half a minute before the end, for the last 100 of them. Films, and what's on the web, begin at the start.
+
+If there are chapters in the file, a button beside the folder button lists them, and a click on one goes there. There's a gap in the time bar where each starts, if there's room, and the one you're in is named beside the controls. `]` and `[` go to the next and the previous one. So do `n`, `b` and the two buttons beside Pause, and past the last chapter they go on to the next file. In films, chapters are in the same menu as the sound and the subtitles, and only `]` and `[` go through them. They're read from MP4 and Matroska files.
 
 ## The browser
 
@@ -53,7 +60,7 @@ In Apple's Music, File > Library has what exports the XML that Bloodamp reads. S
 
 ## What it remembers
 
-The volume, the video chip you chose, whether the statistics are shown, gold or red in `i`, your favorite folders, the last one in the browser and the last one with a playlist are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
+The volume, the video chip you chose, whether the statistics are shown, gold or red in `i`, your favorite folders, the last one in the browser, the last one with a playlist and your place in audiobooks are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
 
 - Linux: `~/.config/bloodamp/settings.txt`, or in `$XDG_CONFIG_HOME`
 - macOS: `~/Library/Application Support/Bloodamp/settings.txt`

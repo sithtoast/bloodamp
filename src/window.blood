@@ -95,6 +95,7 @@ pub enum Spot {
     /// One of the labels beside a film's controls.
     Badge { n: u64 }
     Choice { n: u64 }
+    Chapter { n: u64 }
     /// These are in the browser: its close button, the folder above, all files, the list's handle, where to type an address.
     Shut, Up, All, Rail, Address
     /// What adds the list to a playlist that's there.
@@ -179,10 +180,18 @@ pub linear struct Window {
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
     priv menu_from: u64 = 0,
+    /// The chapters of what's on, which file those are of, and the one that it's in.
+    priv chapters: Vec<bloodamp.chapters.Chapter> = [],
+    priv chapters_of: str = "",
+    priv chapter: Option<u64> = .None,
+    /// It lasts ten hours or more, and the time needs more room.
+    priv hours: bool = false,
     /// How far the controls have faded in, and how far the menu has come out of its button, both 0 to 1. The menu goes a little
     /// further on its way, at this speed. And when they last moved, or 0 if they're at rest.
     priv glow: f32 = 1.0,
     priv drop: f32 = 0.0,
+    /// The same, as it was drawn last over music.
+    priv dropped: f32 = 0.0,
     priv speed: f32 = 0.0,
     priv moved: u64 = 0,
     priv calm: bool = false,
@@ -394,6 +403,8 @@ priv fn ease(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
 
 pub fn Window.layout(w: Window) -> Layout {
     let u: f32 = w.x.scale()
+    // For the time on each side of its bar.
+    let room: f32 = (if w.hours { 62.0 } else { 50.0 }) * u
     let wide: f32 = w.c.w.to_f32()
     let high: f32 = w.c.h.to_f32()
     let right: f32 = wide - 16.0 * u
@@ -409,7 +420,7 @@ pub fn Window.layout(w: Window) -> Layout {
         let list: f32 = if music { graph + graph_h + 20.0 * u } else { high }
         return Layout {
             u, w: wide, h: high, left: side, right: wide - side, graph, graph_h, time: controls - 36.0 * u,
-            seek_l: side + 50.0 * u, seek_r: wide - side - 50.0 * u, controls, middle: wide * 0.5,
+            seek_l: side + room, seek_r: wide - side - room, controls, middle: wide * 0.5,
             volume_l: wide - side - 76.0 * u, volume_r: wide - side - 4.0 * u, list, row: 28.0 * u, near: 16.0 * u, far: wide - 22.0 * u, end: if music { controls - 74.0 * u } else { high },
         }
     }
@@ -422,7 +433,7 @@ pub fn Window.layout(w: Window) -> Layout {
         right -= side
         return Layout {
             u, w: wide, h: high, left: side + 16.0 * u, right, graph: 0.0, graph_h: high, time: controls - 38.0 * u,
-            seek_l: side + 66.0 * u, seek_r: wide - side - 66.0 * u, controls, middle: wide * 0.5,
+            seek_l: side + 16.0 * u + room, seek_r: wide - side - 16.0 * u - room, controls, middle: wide * 0.5,
             volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: high, row: 28.0 * u, near: side + 16.0 * u, far: right, end: high,
         }
     }
@@ -433,7 +444,7 @@ pub fn Window.layout(w: Window) -> Layout {
     let controls: f32 = time + 40.0 * u
     Layout {
         u, w: wide, h: high, left: 16.0 * u, right, graph, graph_h, time,
-        seek_l: 66.0 * u, seek_r: wide - 66.0 * u, controls, middle: wide * 0.5,
+        seek_l: 16.0 * u + room, seek_r: wide - 16.0 * u - room, controls, middle: wide * 0.5,
         volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: controls + 34.0 * u, row: 28.0 * u, near: 16.0 * u, far: right, end: high,
     }
 }
@@ -446,7 +457,7 @@ pub fn Window.soft(w: Window) -> u32 { if w.is_light() { 0xe6dedc } else { DIM }
 /// What the controls float on over a film, and the buttons at the top right.
 pub fn Window.bar(w: Window, l: Layout) -> bloodamp.paint.Box { box(l.left - 18.0 * l.u, l.time - 20.0 * l.u, l.right - l.left + 36.0 * l.u, l.h - FLOAT * l.u - l.time + 20.0 * l.u) }
 pub fn Window.pill(w: Window, l: Layout) -> bloodamp.paint.Box {
-    let from: f32 = (if w.choices.is_empty() { w.open_x(l) } else { l.far - 114.0 * l.u }) - 20.0 * l.u
+    let from: f32 = (if w.has_menu() { w.tracks_x(l) } else { w.open_x(l) }) - 20.0 * l.u
     box(from, 10.0 * l.u, l.far + 8.0 * l.u - from, 36.0 * l.u)
 }
 pub fn box(x: f32, y: f32, w: f32, h: f32) -> bloodamp.paint.Box { bloodamp.paint.Box { x: std.f32.max(x, 0.0).to_u64(), y: std.f32.max(y, 0.0).to_u64(), w: w.to_u64(), h: h.to_u64() } }
@@ -494,6 +505,9 @@ priv fn Window.take_grip(mut w: Window, x: i64, y: i64, now: u64) needs { blooda
 /// The middle of the button that opens the browser.
 priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.far - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
 
+/// The middle of the button for the menu, if there's one.
+pub fn Window.tracks_x(w: Window, l: Layout) -> f32 { l.far - (if w.film.is_some() { 114.0 } else { 46.0 }) * l.u }
+
 pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     if w.about { return w.about_spot(px.to_f32(), py.to_f32()) }
     let l: Layout = w.layout()
@@ -505,8 +519,8 @@ pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     if w.film.is_some() && (y - 28.0 * u).abs() <= 16.0 * u {
         if (x - (l.far - 12.0 * u)).abs() <= 16.0 * u { return .Screen }
         if (x - (l.far - 46.0 * u)).abs() <= 16.0 * u { return .List }
-        if !w.choices.is_empty() && (x - (l.far - 114.0 * u)).abs() <= 16.0 * u { return .Tracks }
     }
+    if w.has_menu() && (y - 28.0 * u).abs() <= 16.0 * u && (x - w.tracks_x(l)).abs() <= 16.0 * u { return .Tracks }
     let edge: f32 = if w.floats() { 14.0 * u } else { 0.0 }
     if y >= l.list && y < l.end {
         if x >= l.w - 12.0 * u - edge && x < l.w - edge && w.handle(l).is_some() { return .Scroll }
@@ -537,6 +551,8 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
     let out: Vec<bloodamp.screen.Key> = []
     w.now = v.now
     w.set_choices(v)
+    w.chapter = bloodamp.chapters.at(w.chapters, v.at_ms * 1_000_000)
+    w.hours = v.long_ms >= 36_000_000
     for e in w.x.events() {
         match e {
             .Close => out.push(.Quit),
@@ -613,11 +629,11 @@ pub fn Window.tell_menus(mut w: Window, playing: bool, mixed: bool) needs { bloo
     w.x.tell_menus(bloodamp.cocoa.Offer { playing, songs: !w.rows.is_empty(), film, list: film && !w.filled, mixed })
 }
 
-priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+pub fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
     w.changed = true
     // A press beside the menu only shuts it.
-    if w.menu && !(spot == .Menu || spot is .Choice { .. }) { w.show_menu(false); return }
+    if w.menu && !(spot == .Menu || spot is .Choice { .. } || spot is .Chapter { .. }) { w.show_menu(false); return }
     match spot {
         .Previous => out.push(.Previous),
         .Play => out.push(.Pause),
@@ -639,6 +655,7 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
         },
         .Open => w.browse(v.path),
         .Tracks => w.show_menu(true),
+        .Chapter { n } => { out.push(.Chapter { n }); w.show_menu(false) },
         .Choice { n } => if n < w.choices.len() && !w.choices[n].bad {
             out.push(.Choose { sound: w.choices[n].sound, n: w.choices[n].n })
             w.show_menu(false)
@@ -710,6 +727,8 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: ang
     if w.x.is_stuck(w.c.w, w.c.h) { w.x.leave_chip(); w.stale = true; w.bare = false; w.wrote = .None }
     w.playing = v.playing
     w.set_choices(v)
+    w.chapter = bloodamp.chapters.at(w.chapters, v.at_ms * 1_000_000)
+    w.hours = v.long_ms >= 36_000_000
     w.now = v.now
     if v.now >= w.notice_end { w.notice = "" }
     if w.looks_long(v.now) != w.slow { w.slow = !w.slow; w.changed = true }
@@ -861,7 +880,7 @@ priv fn Window.show_row(mut w: Window, n: u64, l: Layout) {
 pub fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let from: f32 = l.near + w.aside(l.near)
-    let room: f32 = l.far - from - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
+    let room: f32 = l.far - from - ((if w.film.is_none() { 38.0f32 } else { 106.0 }) + (if w.has_menu() { 34.0 } else { 0.0 })) * u
     let title: str = w.text.fit(v.title, 18.0 * u, room)
     let _ = w.text.write(mut w.c, title, from, 32.0 * u, 18.0 * u, TEXT)
     let detail: str = w.text.fit(v.detail, 12.0 * u, room)
@@ -870,8 +889,8 @@ pub fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let at: f32 = w.open_x(l)
     if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
     w.draw_folder(at, 28.0 * u, u, if w.over == .Open { TEXT } else { w.soft() })
+    if w.has_menu() { w.draw_tracks_button(w.tracks_x(l), 28.0 * u, u) }
     if w.film.is_none() { return }
-    if !w.choices.is_empty() { w.draw_tracks_button(l.far - 114.0 * u, 28.0 * u, u) }
     // To the list and back, and to the whole screen and back.
     let y: f32 = 28.0 * u
     for s in [Spot.List, Spot.Screen] {
@@ -940,6 +959,17 @@ pub fn Window.draw_time(mut w: Window, v: View, l: Layout) {
     }
     let lit: bool = w.held == .Seek || w.over == .Seek
     w.slider(l.seek_l, l.seek_r, l.time, done, u, lit && v.long_ms > 0)
+    if v.long_ms == 0 { return }
+    // A gap where each chapter starts, unless there'd be more gaps than bar.
+    if w.chapters.len().to_f32() * 14.0 * u > l.seek_r - l.seek_l { return }
+    let knob: f32 = l.seek_l + (l.seek_r - l.seek_l) * done
+    let last: f32 = l.seek_l
+    for c in w.chapters {
+        let x: f32 = l.seek_l + (l.seek_r - l.seek_l) * (c.at.to_f64() / 1.0e6 / v.long_ms.to_f64()).to_f32()
+        if x < last + 5.0 * u || x > l.seek_r - 4.0 * u { continue }
+        last = x
+        if (x - knob).abs() > 9.0 * u { w.c.round(x - 0.75 * u, l.time - 2.5 * u, 1.5 * u, 5.0 * u, 0.0, GROUND) }
+    }
 }
 
 /// Where the first of `n` bars starts, how wide each is, and how far apart. Whole dots, so all look alike.
@@ -971,7 +1001,13 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     let y: f32 = l.controls
     let m: f32 = l.middle
     let after: f32 = l.left
-    if !w.rows.is_empty() {
+    let end: f32 = if w.mix_x(l) is .Some(x) { x - 20.0 * u } else { m - 72.0 * u }
+    // In a book, the chapter says more than which file of the list it is.
+    if w.film.is_none() && w.chapter is .Some(n) && n < w.chapters.len() && end - l.left >= 40.0 * u {
+        let name: str = w.text.fit(w.chapters[n].name, 12.0 * u, end - l.left)
+        let _ = w.text.write(mut w.c, name, l.left, y + 4.0 * u, 12.0 * u, w.soft())
+    }
+    else if !w.rows.is_empty() {
         let count: str = "${v.song + 1} of ${w.rows.len()}"
         let wide: f32 = w.text.width(count, 12.0 * u)
         // In a small window, long lists leave no room for that. Their rows have numbers, too.
@@ -980,7 +1016,7 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
             after += wide + 12.0 * u
         }
     }
-    w.draw_badges(v, after, if w.mix_x(l) is .Some(x) { x - 20.0 * u } else { m - 72.0 * u }, y, u)
+    w.draw_badges(v, after, end, y, u)
     if w.mix_x(l) is .Some(x) {
         let over: bool = w.over == .Shuffle
         if over { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }

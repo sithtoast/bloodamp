@@ -15,6 +15,9 @@ pub enum Key {
     Seek { ms: u64 }
     Volume { percent: u32 }
     Song { n: u64 }
+    /// A chapter of what's playing, and the ones before and after where it is.
+    Chapter { n: u64 }
+    Earlier, Later
     /// Takes a song out of the list.
     Remove { n: u64 }
     /// Asks which playlist a song goes in.
@@ -131,6 +134,8 @@ pub fn letter(c: u8) -> Option<Key> {
         '-' | 'j' => .Some(.Softer),
         '0' => .Some(.Start),
         'r' => .Some(.Shuffle),
+        '[' => .Some(.Earlier),
+        ']' => .Some(.Later),
         'a' => .Some(.Voice),
         's' => .Some(.Words),
         'c' => .Some(.Chip),
