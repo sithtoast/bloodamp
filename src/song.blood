@@ -21,6 +21,8 @@ pub struct Song {
     pub info: korotkoff.pcm.Info,
     priv data: Vec<u8>,
     priv dec: Decoder,
+    /// The picture that's in the file, if all of that was read at once.
+    pub cover: Vec<u8> = [],
 }
 
 /// Whether a file that starts with `d` is read as it plays, and `open` needs no more of it.
@@ -60,6 +62,13 @@ pub fn open(path: str, move data: Vec<u8>) -> Song needs { std.sys.Fs } fails { 
 
 /// Works out what `data` is from its contents, not its name. `like` is for films with several sounds.
 pub fn open_as(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
+    let cover: Vec<u8> = if is_streamed(data) { [] } else { bloodamp.cover.within(data) }
+    let s: Song = decode(path, data, like)?
+    s.cover = cover
+    s
+}
+
+priv fn decode(path: str, move data: Vec<u8>, like: bloodamp.tracks.Like) -> Song needs { std.sys.Fs } fails { korotkoff.pcm.Error } {
     if is_streamed(data) {
         let d: bloodamp.film.Decoder = bloodamp.film.open_as(path, like)?
         return Song { path: path.clone(), info: d.info.clone(), data: [], dec: .Film { d } }

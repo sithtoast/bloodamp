@@ -50,6 +50,11 @@ pub struct Row {
 pub struct View {
     pub title: str = "",
     pub detail: str = "",
+    /// What a song's file is, for a label each, and whether it's finer than a CD. Without these, `detail` says it.
+    pub facts: Vec<str> = [],
+    pub fine: bool = false,
+    /// The station that a song is on.
+    pub station: str = "",
     pub path: str = "",
     pub song: u64 = 0,
     pub at_ms: u64 = 0,
@@ -179,6 +184,20 @@ pub linear struct Window {
     priv columns: Vec<Column> = [],
     /// When what's in front of that was drawn, and whether it should be again.
     priv sheet_at: u64 = 0,
+    /// The song's cover, what's behind everything for that, as colours and as large as the window, and the sharp one as it's drawn.
+    priv cover_id: u64 = 0,
+    priv art: Option<bloodamp.cover.Art> = .None,
+    priv tint: Vec<f32> = [],
+    priv wall: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {},
+    priv thumb: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {},
+    priv thumb_id: u64 = 0,
+    /// The one before that, since when it's been giving way, and whether that's over. Then how much room is made for a cover.
+    priv art_was: Option<bloodamp.cover.Art> = .None,
+    priv tint_was: Vec<f32> = [],
+    priv turned: u64 = 0,
+    priv settled: bool = true,
+    priv side_was: f32 = 0.0,
+    priv side_now: f32 = 0.0,
     priv owes: bool = false,
     /// The labels beside a film's controls, as they were last drawn.
     priv badges: Vec<Badge> = [],
@@ -235,7 +254,7 @@ pub fn Window.seen(w: Window) -> bool { w.seen }
 pub fn Window.is_watched(w: Window) -> bool { w.seen && !w.x.is_slow() && !w.is_covered() }
 /// Whether something other than the passing of time calls for drawing.
 pub fn Window.changed(w: Window, now: u64) -> bool {
-    w.changed || w.stale || w.owes_sheet(now) || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.is_moving(now) || !w.notice.is_empty() && now >= w.notice_end || w.looks_long(now) != w.slow
+    w.changed || w.stale || w.is_turning() || w.owes_sheet(now) || w.x.is_stuck(w.c.w, w.c.h) || !w.browser.on && w.is_moving(now) || !w.notice.is_empty() && now >= w.notice_end || w.looks_long(now) != w.slow
 }
 
 /// Says something for a few seconds. With nothing to say, it stops saying what it did.
@@ -793,11 +812,15 @@ priv fn Window.show_row(mut w: Window, n: u64, l: Layout) {
 pub fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let from: f32 = l.near + w.aside(l.near)
+    if w.film.is_none() { from += w.draw_cover(from, v.now, u); w.settle(v.now) }
     let room: f32 = l.far - from - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
     let title: str = w.text.fit(v.title, 18.0 * u, room)
     let _ = w.text.write(mut w.c, title, from, 32.0 * u, 18.0 * u, TEXT)
-    let detail: str = w.text.fit(v.detail, 12.0 * u, room)
-    let _ = w.text.write(mut w.c, detail, from, 52.0 * u, 12.0 * u, w.soft())
+    if w.film.is_none() && !v.facts.is_empty() { w.draw_facts(v, from, from + room, 49.0 * u, u) }
+    else {
+        let detail: str = w.text.fit(v.detail, 12.0 * u, room)
+        let _ = w.text.write(mut w.c, detail, from, 52.0 * u, 12.0 * u, w.soft())
+    }
 
     let at: f32 = w.open_x(l)
     if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }

@@ -21,11 +21,11 @@ test "a spectrum that's only drawn where it moved looks like one that's drawn an
                 }
                 // At the end it comes to rest: first too low to be seen, and then all the way.
                 if turn >= 30 { for i in 0..24u64 { s.bars[i] = 0.0; s.marks[i] = if turn == 30 { 0.001 } else { 0.0 } } }
-                w.draw_behind(s, l, false)
+                w.draw_behind(s, l, false, 0)
                 w.stale = false
                 let some: Vec<u32> = w.back.px.clone()
                 w.stale = true
-                w.draw_behind(s, l, false)
+                w.draw_behind(s, l, false, 0)
                 w.stale = false
                 if some != w.back.px { trouble = "turn $turn at $wide by $high" }
             }
