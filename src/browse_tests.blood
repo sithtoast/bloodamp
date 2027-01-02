@@ -84,3 +84,22 @@ test "a link to a folder is a folder, and one that leads back up isn't followed 
         assert out == ["/m/Linked/Old/c.mp3", "/m/Linked/b.mp3", "/m/Zoo/a.mp3", "/m/song.mp3"]
     }
 }
+
+test "cloud drives are in one place, by their names" {
+    assert bloodamp.browse.cloud_name("OneDrive-Personal", ["OneDrive-Personal", "Box-Box"]) == "OneDrive" && bloodamp.browse.cloud_name("Dropbox", ["Dropbox"]) == "Dropbox"
+    assert bloodamp.browse.cloud_name("GoogleDrive-a@b.org", ["GoogleDrive-a@b.org", "GoogleDrive-c"]) == "Google Drive (a@b.org)"
+    if !(std.os.target() is .MacOs) { assert !bloodamp.browse.is_cloud("/h/Library/CloudStorage/a/b.mp3"); return }
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        std.sys.Fs.make_dir_all("/none")?
+        for p in bloodamp.browse.places("/none") { assert p.name != "Cloud" }
+        for d in ["CloudStorage/OneDrive-Personal/Music", "CloudStorage/.x", "Mobile Documents/com~apple~CloudDocs/A"] { std.sys.Fs.make_dir_all("/h/Library/$d")? }
+        let dir: str = ""
+        for p in bloodamp.browse.places("/h") { if p.name == "Cloud" { dir = p.path.clone() } }
+        assert dir == "/h/Library/CloudStorage"
+        let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list(dir)?
+        assert l.len() == 2 && l[0].name == "iCloud Drive" && l[1].name == "OneDrive" && l[1].folder
+        // There and back.
+        for it in l { assert bloodamp.browse.list(it.path)?.len() == 1 && (bloodamp.browse.up(it.path) ?? "") == dir }
+        assert bloodamp.browse.is_cloud("${l[0].path}/A/b.mp3") && bloodamp.browse.is_cloud("${l[1].path}/b.mp3") && !bloodamp.browse.is_cloud("/h/Music/b.mp3")
+    }
+}

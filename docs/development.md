@@ -34,7 +34,7 @@ Where things are, how they are tested, and what they follow.
 ### The window
 
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
-- `src/browse.blood`: what's in folders, and what a drag brought. `finder.blood` looks into them in the background, and `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
+- `src/browse.blood`: what's in folders, and what a drag brought. `finder.blood` looks into them in the background, and `window_browse.blood` shows it. `lists.blood` reads and writes playlists, and `shuffle.blood` mixes up the order of songs.
 
 ### From the web
 

@@ -5,6 +5,7 @@
 What the window, its browser and the command line can do. The keys are in the [README](../README.md#play).
 
 - [The window](#the-window)
+- [The list](#the-list)
 - [The browser](#the-browser)
 - [Playlists](#playlists)
 - [On the command line](#on-the-command-line)
@@ -20,11 +21,17 @@ Songs with the same sample rate and number of channels follow each other without
 
 Under WSL, dropping needs a program on the Linux side: Microsoft says that WSL doesn't pass drags from Windows on to Linux windows. The Windows version takes them from Explorer, and the macOS one from Finder.
 
+## The list
+
+The button with two arrows that cross, or `r`, shuffles the list. What's playing goes to the top, and the others follow in the order that's shown, each of them once. Another click puts the list back in the order it had. What's added while it's shuffled is mixed, too, and comes after the rest. It's always off when Bloodamp starts.
+
+With the mouse on a song, there are two buttons at the end of its row. The plus adds it to a [playlist](#playlists), and the cross takes it out of the list. The file stays where it is. If it's the one that's playing, the next one begins.
+
 ## The browser
 
 The folder button, or `o`, opens a browser inside the window. Click through the folders and pick a file, or play all the files in a folder at once. The arrow keys, Page Up and Down, Enter and Backspace work there too, a letter goes to the next name that starts with it, and Esc closes it. Files and folders can also be dropped on the window from other programs. Either way they're added to the list, and the first of them plays. Without a file or folder, `./bloodamp --window` starts in the browser.
 
-The star at the end of the path, or `*`, makes the folder in view a favorite, and takes that back. Favorites are the first buttons at the top, as many as there's room for. With nothing playing, the browser opens in the folder that you were in the last time.
+The star at the end of the path, or `*`, makes the folder in view a favorite, and takes that back. Favorites are the first buttons at the top, as many as there's room for. On a Mac, Cloud is there too if there are any cloud drives, such as iCloud Drive, OneDrive, Google Drive and Dropbox. A file that's only in the cloud is fetched when it's played, which can take a while. Everything else goes on meanwhile. With nothing playing, the browser opens in the folder that you were in the last time.
 
 The browser remembers what was in the last 40 folders until Bloodamp is closed, so going back to one takes no time, even on another computer. The round arrow beside the star, or F5, reads the folder in view again. One that was read more than five minutes ago is read again by itself, and stays in view until that's done.
 
@@ -32,7 +39,13 @@ At the top of the browser is a box for a web address, which `u` goes to directly
 
 ## Playlists
 
-`p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list. In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
+`p` saves the list as a playlist, in the folder you go to and under the name you type. On a Mac that's also Save Playlist in the File menu. Songs in the same folder or below it are written without the rest of their path, so the folder can be moved with the playlist in it. A playlist opens like any other file, and its songs are added to the list.
+
+With the name of a playlist that's there already, or after a click on it, there are two buttons: one adds the list to the end of it, without the songs that it has, and the other replaces it. To change a playlist, open it with nothing else in the list, take songs out or add some, and press `p`: its name is filled in. Its file only changes once it's saved.
+
+The plus on a song asks which playlist that goes in. A click on one is enough, or type a name at the top for a new one. Songs can be added to M3U playlists, but not to PLS. The folder that the last playlist was in is where this begins the next time.
+
+In Apple's Music, File > Library has what exports the XML that Bloodamp reads. Songs that are only in the cloud are left out, and those from Apple Music that are locked can't be played.
 
 ## On the command line
 
@@ -40,7 +53,7 @@ At the top of the browser is a box for a web address, which `u` goes to directly
 
 ## What it remembers
 
-The volume, the video chip you chose, whether the statistics are shown, gold or red in `i`, your favorite folders and the last one in the browser are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
+The volume, the video chip you chose, whether the statistics are shown, gold or red in `i`, your favorite folders, the last one in the browser and the last one with a playlist are there again the next time. `--volume` and `--chip` only count for that one time. They're in a text file, which you can change while Bloodamp isn't running, or delete to begin anew:
 
 - Linux: `~/.config/bloodamp/settings.txt`, or in `$XDG_CONFIG_HOME`
 - macOS: `~/Library/Application Support/Bloodamp/settings.txt`

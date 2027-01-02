@@ -1,0 +1,51 @@
+namespace bloodamp.player
+
+priv fn named(p: Player, n: u64) -> str { if n < p.files.len() { p.files[n].clone() } else { "" } }
+
+test "whatever goes on in the list, the player knows which song is which" {
+    provide { bloodamp.far.None } {
+        for seed in 0..300u64 {
+            let files: Vec<str> = []
+            for i in 0..12u64 { files.push("/$i.mp3") }
+            let p: Player = Player { files: files.clone(), infos: std.Vec.filled(12, .None), shapes: std.Vec.filled(12, .None), volume: 1, show: bloodamp.show.new(), places: std.Map.new<str, u64>() }
+            for i in 0..12u64 { p.born.push(i) }
+            // One is heard, the next is being decoded, and another is being opened.
+            let (heard, out): (u64, u64) = (seed % 11, (seed * 7 + 3) % 12)
+            p.number = heard + 1
+            p.parts = [Part { at: 0, song: heard, pos: 5 }, Part { at: 90, song: heard + 1, pos: 0 }]
+            p.errand = .Some(Errand { song: out, ms: 0, pick: .None })
+            p.chosen = .Some((out, 1, .None))
+            p.learned = [heard, out]
+            p.next = .Some(Loader { song: heard + 1, data: std.bytes.Bytes.new(), done: false, failed: false })
+            let (now, then, sent): (str, str, str) = (files[heard].clone(), files[heard + 1].clone(), files[out].clone())
+            for turn in 0..8u64 {
+                let n: u64 = p.files.len()
+                let order: Vec<u64> = bloodamp.shuffle.mixed(n, [], seed * 31 + turn)
+                // Every other time one goes.
+                let gone: str = if turn % 2 == 1 { named(p, order.pop() ?? 0) } else { "" }
+                p.rearrange(order)
+                assert p.files.len() == (if gone.is_empty() { n } else { n - 1 }) && p.infos.len() == p.files.len() && p.shapes.len() == p.files.len() && p.born.len() == p.files.len()
+                let (a, b, c): (bool, bool, bool) = (has(p, now), has(p, then), has(p, sent))
+                let parts: u64 = 0
+                for x in p.parts { assert named(p, x.song) == (if x.pos == 5 { now } else { then }); parts += 1 }
+                assert parts == (if a { 1u64 } else { 0 }) + (if b { 1 } else { 0 })
+                if b { assert named(p, p.number) == then && p.next is .Some(l) && l.song == p.number } else { assert p.next.is_none() && p.number < p.files.len() }
+                assert p.errand is .Some(e) && (if c { named(p, e.song) == sent && !e.stale } else { e.song == bloodamp.shuffle.GONE && e.stale })
+                assert if p.chosen is .Some(k) { c && named(p, k.0) == sent } else { !c }
+                for i in 0..p.files.len() { assert p.places.get_cloned_str(p.files[i]) == .Some(i) }
+            }
+            assert p.moves.len() == 8
+            // And back in order.
+            let order: Vec<u64> = []
+            for i in 0..p.files.len() { order.push(i) }
+            let born: Vec<u64> = p.born.clone()
+            order.sort_by { a, b => born[a].cmp(born[b]) }
+            p.rearrange(order)
+            for i in 1..p.files.len() { assert p.born[i - 1] < p.born[i] && p.files[i] == files[p.born[i]] }
+            while !p.files.is_empty() { p.rearrange([]) }
+            assert p.number == 0 && p.parts.is_empty() && p.song.is_none()
+        }
+    }
+}
+
+priv fn has(p: Player, path: str) -> bool { for f in p.files { if f == path { return true } }; false }

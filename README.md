@@ -33,6 +33,7 @@ Without `--window` it plays in the terminal, and only the sound of films.
 | Up, Down | louder, softer |
 | `n`, `b` | next, previous |
 | `0` | start of the song |
+| `r` | [shuffles](docs/playing.md#the-list) the list, and puts it back in order |
 | `q` | quit |
 
 And in the window:
@@ -41,7 +42,7 @@ And in the window:
 |---|---|
 | `o` | opens the [browser](docs/playing.md#the-browser), to pick files and folders |
 | `u` | goes to the box for a web address or the path of a folder |
-| `p` | saves the list as a [playlist](docs/playing.md#playlists) |
+| `p` | saves the list as a [playlist](docs/playing.md#playlists), or adds it to one |
 | `i` | says which version this is, and what it's made with |
 
 | With a film | Does |

@@ -1,0 +1,77 @@
+namespace bloodamp.window
+
+priv fn rows(n: u64) -> Vec<Row> { let out: Vec<Row> = []; for i in 0..n { out.push(Row { name: "Song $i", long: "1:0$i" }) }; out }
+
+test "a song in the list has buttons, and the list follows when songs go" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        let bad: str = ""
+        for (wide, high, n) in [(480u64, 560u64, 5u64), (390, 420, 40), (1300, 760, 5)] {
+            w.c.resize(wide, high)
+            w.rows = rows(n)
+            w.scroll = 0.0
+            let l: Layout = w.layout()
+            let (y, end): (i64, f32) = ((l.list + l.row * 1.5).to_i64(), w.row_end(l))
+            if w.spot((end - LEAVE * l.u).to_i64(), y) != (Spot.Leave { n: 1 }) || w.spot((end - ADD * l.u).to_i64(), y) != (Spot.Add { n: 1 }) || w.spot(100, y) != (Spot.Song { n: 1 }) { bad = "buttons at $wide" }
+            if w.spot((l.middle - 90.0 * l.u).to_i64(), l.controls.to_i64()) != .Shuffle || w.spot((l.middle - 50.0 * l.u).to_i64(), l.controls.to_i64()) != .Previous { bad = "shuffle at $wide" }
+            w.over = Spot.Leave { n: 1 }
+            w.draw_controls(View { mixed: true }, l)
+            w.draw_list(View {}, l)
+        }
+        // Without the second, whoever looks at the last stays there, and the one that's playing isn't looked for.
+        w.rows = rows(4)
+        w.followed = .Some(2)
+        w.rearrange([0, 2, 3])
+        if w.rows.len() != 3 || w.rows[1].name != "Song 2" || w.followed != .Some(1) { bad = "one is gone" }
+        w.rearrange([2, 0, 1])
+        if w.rows[0].name != "Song 3" || w.followed.is_some() { bad = "another order" }
+        w.rearrange([])
+        if !w.rows.is_empty() || w.spot((w.layout().middle - 90.0).to_i64(), w.layout().controls.to_i64()) == .Shuffle { bad = "nothing left" }
+        w.close()
+        assert bad == ""
+    }
+}
+
+priv fn there(name: str, list: bool) -> bloodamp.browse.Item { bloodamp.browse.Item { name: name.clone(), path: "/m/$name", list } }
+
+test "the list is saved, replaces a playlist or goes into one, and so does a single song" {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+        if std.os.target() is .Windows { return }
+        let w: Window = none()
+        w.text = bloodamp.font.load() ?? bloodamp.font.empty()
+        w.c.resize(480, 560)
+        let bad: str = ""
+        let all: Vec<bloodamp.browse.Item> = [there("a.mp3", false), there("Trip.m3u8", true), there("x.pls", true)]
+        for (song, name, button, more) in [("", "Trip", Spot.All, false), ("", "Trip.m3u8", Spot.More, true), ("", "New", Spot.All, false), ("/m/a.mp3", "New", Spot.All, true)] {
+            w.browser = Browser { on: true, saving: true, song: song.clone(), address: name.clone() }
+            w.fill("/m", all, "")
+            let s: Shelf = w.shelf()
+            if w.browser.items.len() != 2 { bad = "songs are in the way" }
+            if w.more_at(s).is_some() != (song.is_empty() && name != "New") { bad = "what's offered for $name" }
+            let x: f32 = if button == .All { s.right - 20.0 * s.u } else { (w.more_at(s) ?? (0.0, 0.0)).0 + 10.0 * s.u }
+            if w.shelf_spot(x.to_i64(), s.foot.to_i64()) != button { bad = "the button for $name" }
+            w.draw_browser()
+            w.shelf_press(x.to_i64(), s.foot.to_i64())
+            let to: str = if name == "New" { "/m/New.m3u8" } else { "/m/Trip.m3u8" }
+            if !(w.take_save() is .Some(a) && a.to == to && a.more == more && a.song == song) || w.browser.on || !w.browser.song.is_empty() { bad = "$name isn't saved" }
+        }
+        // A click on a playlist is enough for a song, but not on one that can't be written.
+        w.browser = Browser { on: true, saving: true, song: "/m/a.mp3" }
+        w.fill("/m", all, "")
+        if w.has_all() { bad = "there's no name yet" }
+        w.take_item(1)
+        if w.take_save().is_some() || !w.browser.on { bad = "a PLS file" }
+        w.take_item(0)
+        if !(w.take_save() is .Some(a) && a.to == "/m/Trip.m3u8" && a.more && a.song == "/m/a.mp3") { bad = "a click" }
+        // The list remembers where it's from, unless there's more in it.
+        w.came_from("/m/Trip.m3u8", true)
+        if w.list_from != "/m/Trip.m3u8" || !(w.take_changes().lists is .Some(d) && d == "/m") { bad = "where it's from" }
+        w.came_from("/m/b.mp3", false)
+        if w.list_from.is_empty() { bad = "a song more" }
+        w.came_from("/m/Two.m3u", false)
+        if !w.list_from.is_empty() { bad = "two playlists" }
+        w.close()
+        assert bad == ""
+    }
+}

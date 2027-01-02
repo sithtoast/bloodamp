@@ -5,6 +5,8 @@ namespace bloodamp.screen
 @derive(Copy, Eq)
 pub enum Key {
     Quit, Pause, Next, Previous, Back, Forward, Louder, Softer, Start
+    /// Mixes up the list, or puts it back in order.
+    Shuffle
     /// A film's next sound, and its next words.
     Voice, Words
     /// The next video chip.
@@ -13,6 +15,10 @@ pub enum Key {
     Seek { ms: u64 }
     Volume { percent: u32 }
     Song { n: u64 }
+    /// Takes a song out of the list.
+    Remove { n: u64 }
+    /// Asks which playlist a song goes in.
+    Add { n: u64 }
     /// One of the choices in a film.
     Choose { sound: bool, n: u64 }
 }
@@ -124,6 +130,7 @@ pub fn letter(c: u8) -> Option<Key> {
         '+' | '=' | 'k' => .Some(.Louder),
         '-' | 'j' => .Some(.Softer),
         '0' => .Some(.Start),
+        'r' => .Some(.Shuffle),
         'a' => .Some(.Voice),
         's' => .Some(.Words),
         'c' => .Some(.Chip),
