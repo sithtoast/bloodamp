@@ -38,7 +38,7 @@ Neither is signed, so Windows may warn before it runs a copy that was downloaded
 
 ## macOS
 
-It needs macOS 15 or later on Apple silicon.
+It needs macOS 15 or later on Apple silicon. From macOS 26 on, the controls lie on the system's own glass, and before that on dark panels.
 
 ### Build it
 

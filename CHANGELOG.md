@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0 - 2027-01-02
+
+Album art, audiobooks that go on where you stopped, and a window of glass on the Mac.
+
+- On a Mac, the window has no title bar any more. Films go up to its top edge, and the controls, the list and the browser lie on macOS's own glass, over what plays. That's from macOS 26 on. Older ones have dark panels in the same places. The spectrum takes the whole width, with its reflection below it.
+- A song's cover is beside its title, and on a Mac it's also behind everything, soft and dark. It's the one in the file, or a picture beside it called `cover`, `folder`, `front`, `album` or `albumart`. Nothing is looked up on the web. The JPEG and PNG decoders are written in Blood, like the rest.
+- Labels below the title say what a song's file is: its kind, bits, rate, bitrate and channels, and `Hi-Res` for more than a CD has.
+- Audiobooks (.m4b) and iPhone ringtones (.m4r) are found in folders and the browser. An audiobook goes on where you stopped, and so does other sound that lasts half an hour or more. `0` goes to its start.
+- [Chapters](docs/playing.md#audiobooks-and-chapters) of audiobooks and films, from MP4 and Matroska files, are in a menu, and the time bar has a gap where each starts. `]` and `[` go to the next and the previous one. In music and audiobooks that have them, Next and Previous do, too.
+- The button with two crossing arrows, or `r`, [shuffles the list](docs/playing.md#the-list), and puts it back in the order it had.
+- Songs can be taken out of the list, and added to a playlist, with two buttons at the end of their row. `p` can also add the list to a playlist that's there, or replace it.
+- On a Mac, the browser has your cloud drives in one place, such as iCloud Drive, OneDrive, Google Drive and Dropbox. A file that's only in the cloud is fetched when it's played.
+
 ## 0.7.1 - 2027-01-01
 
 Files and stations on the web play over IPv6, too.
