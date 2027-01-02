@@ -94,3 +94,30 @@ test "one station on several servers is told from several songs" {
     assert !same([("http://a.com/", "One Radio"), ("http://b.com/", "Another")]) && same([("http://a.com/", "(#1"), ("http://b.com/", "(#2")])
     assert !same([]) && !same([("http://a.com/x", ""), ("http://a.com/x", "")])
 }
+
+test "songs are added to the end of a playlist, and all else in it stays" {
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        if std.os.target() is .Windows { return }
+        std.sys.Fs.make_dir_all("/m/sub")?
+        let some: Vec<bloodamp.lists.Song> = [bloodamp.lists.Song { path: "/m/a.mp3", title: "A", seconds: 5 }, bloodamp.lists.Song { path: "/m/sub/b.mp3" }, bloodamp.lists.Song { path: "https://a.org/r", title: "R" }, bloodamp.lists.Song { path: "/m/sub/b.mp3" }]
+        // One of them is in it, in another way of writing. It has its own remarks, lines as on Windows, and no end to the last.
+        for (was, now, n) in [
+            ("\u{feff}#EXTM3U\r\n#PLAYLIST:Mine\r\nsub/../a.mp3", "\u{feff}#EXTM3U\r\n#PLAYLIST:Mine\r\nsub/../a.mp3\r\nsub/b.mp3\r\n#EXTINF:-1,R\r\nhttps://a.org/r\r\n", 2u64),
+            ("", "#EXTM3U\n#EXTINF:5,A\na.mp3\nsub/b.mp3\n#EXTINF:-1,R\nhttps://a.org/r\n", 3),
+            ("a.mp3\nsub/b.mp3\nhttps://a.org/r\n", "a.mp3\nsub/b.mp3\nhttps://a.org/r\n", 0),
+        ] {
+            std.sys.Fs.write("/m/x.m3u", std.bytes.of_str(was))?
+            assert bloodamp.lists.add(some, "/m/x.m3u")? == .Some(n)
+            assert std.sys.Fs.read_text("/m/x.m3u")? == now
+        }
+        // One that isn't there yet, and one with letters of one byte.
+        assert bloodamp.lists.add(some[..1], "/m/new.m3u8")? == .Some(1) && std.sys.Fs.read_text("/m/new.m3u8")? == "#EXTM3U\n#EXTINF:5,A\na.mp3\n"
+        std.sys.Fs.write("/m/old.m3u", b"\xfc.mp3\n")?
+        assert bloodamp.lists.add(some[..1], "/m/old.m3u")? == .Some(1) && std.sys.Fs.read_text("/m/old.m3u")? == "ü.mp3\n#EXTINF:5,A\na.mp3\n"
+        // What isn't such a list stays as it was.
+        for (to, was) in [("/m/a.pls", "[playlist]\nFile1=c.mp3\n"), ("/m/b.m3u", "[playlist]\nFile1=c.mp3\n"), ("/m/c.m3u8", "#EXTM3U\n#EXT-X-TARGETDURATION:6\n"), ("/m/d.m3u8", "<plist></plist>")] {
+            std.sys.Fs.write(to, std.bytes.of_str(was))?
+            assert bloodamp.lists.add(some, to)?.is_none() && std.sys.Fs.read_text(to)? == was
+        }
+    }
+}

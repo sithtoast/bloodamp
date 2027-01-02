@@ -1,0 +1,21 @@
+namespace bloodamp.shuffle
+
+test "a list that's mixed up has every song once, and begins with what's playing" {
+    let starts: Vec<u64> = std.Vec.filled(10, 0u64)
+    for seed in 0..2000u64 {
+        let l: Vec<u64> = mixed(10, [3, 4], seed)
+        assert l.len() == 10 && l[0] == 3 && l[1] == 4
+        starts[l[2]] += 1
+        let all: Vec<u64> = l.clone()
+        all.sort_by { a, b => a.cmp(b) }
+        for i in 0..10u64 { assert all[i] == i }
+    }
+    // Any of the other eight is next about as often.
+    for i in 0..10u64 { if i == 3 || i == 4 { assert starts[i] == 0 } else { assert starts[i] > 180 && starts[i] < 320 } }
+    assert mixed(0, [], 1).is_empty() && mixed(1, [0], 1) == [0] && mixed(2, [1, 1, 7], 1) == [1, 0]
+}
+
+test "what's left out of a list is gone, and the rest knows its place" {
+    assert places([2, 0], 3) == [1, GONE, 0]
+    assert places([], 2) == [GONE, GONE]
+}

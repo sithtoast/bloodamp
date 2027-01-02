@@ -4,6 +4,8 @@ namespace bloodamp.lists
 
 /// How the names of lists end that are shown in a folder.
 pub const LISTS: [str; 3] = [".m3u8", ".m3u", ".pls"]
+/// Those that can be saved, and added to.
+pub const M3U: [str; 2] = [".m3u8", ".m3u"]
 /// And of one that's only a list if there's one in it.
 priv const EXPORTED: [str; 1] = [".xml"]
 /// The longest list that's read, in bytes. A library of a hundred thousand songs takes about this.
@@ -20,13 +22,16 @@ pub fn is_list(path: str) -> bool { !bloodamp.far.is_far(path) && (bloodamp.has_
 
 /// What's in the list at `path`, or nothing if it isn't one.
 pub fn read(path: str) -> Option<Vec<Entry>> needs { std.sys.Fs } {
+    let data: Vec<u8> = try { whole(path)? } catch { _ => return .None }
+    parse(text(data), bloodamp.browse.up(bloodamp.browse.absolute(path)) ?? bloodamp.browse.ROOT)
+}
+
+priv fn whole(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let data: std.bytes.Bytes = std.bytes.Bytes.new()
-    try {
-        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
-        defer std.sys.Fs.close_quiet(move fd)
-        while data.len() < MOST && std.sys.Fs.read_at(fd, data.len(), 1_048_576, mut data)? > 0 {}
-    } catch { _ => return .None }
-    parse(text(std.bytes.Bytes.into_vec(move data)), bloodamp.browse.up(bloodamp.browse.absolute(path)) ?? bloodamp.browse.ROOT)
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    while data.len() < MOST && std.sys.Fs.read_at(fd, data.len(), 1_048_576, mut data)? > 0 {}
+    std.bytes.Bytes.into_vec(move data)
 }
 
 /// Old lists have letters of one byte each.
@@ -171,9 +176,14 @@ priv fn plain(s: str) -> str {
 }
 
 /// The list as an M3U file in folder `dir`. What's in that folder is written from there on, so that both can be moved together.
-pub fn write(songs: [Song], dir: str) -> str {
+pub fn write(songs: [Song], dir: str) -> str { "$HEAD${lines(songs, dir)}" }
+
+/// How an M3U file begins.
+priv const HEAD: str = "#EXTM3U\n"
+
+/// The lines for some songs.
+priv fn lines(songs: [Song], dir: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("#EXTM3U\n")
     let inside: str = if dir.ends_with("/") || dir.ends_with("\\") { dir.clone() } else if std.os.target() is .Windows { "$dir\\" } else { "$dir/" }
     for s in songs {
         if !s.title.is_empty() { out.push_str("#EXTINF:${if s.seconds > 0 { "${s.seconds}" } else { "-1" }},${s.title.replace("\n", " ").replace("\r", " ")}\n") }
@@ -186,12 +196,39 @@ pub fn write(songs: [Song], dir: str) -> str {
     std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
 }
 
-/// Saves the list to `to`, which only changes once all of it is there.
-pub fn save(songs: [Song], to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Saves the list to `to`.
+pub fn save(songs: [Song], to: str) needs { std.sys.Fs } fails { std.sys.IoError } { put(std.bytes.of_str(write(songs, bloodamp.browse.up(to) ?? bloodamp.browse.ROOT)), to)? }
+
+/// Adds the songs to the end of the M3U list at `to`, but for those that are in it already. All else in the file stays as it
+/// is. Without a file there, they're a new one. Answers how many were added, or nothing if that's no such list.
+pub fn add(songs: [Song], to: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir: str = bloodamp.browse.up(to) ?? bloodamp.browse.ROOT
+    let old: Vec<u8> = if std.sys.Fs.exists(to)? { whole(to)? } else { [] }
+    let said: str = text(old)
+    if old.len() >= MOST || !bloodamp.has_ending(to, M3U) || said.trim().starts_with("<") || said.trim().starts_with("[") { return .None }
+    let .Some(there) = parse(said, dir) else { return .None }
+    let known: Map<str, bool> = Map.new<str, bool>()
+    for e in there { known.insert(if bloodamp.far.is_far(e.path) { e.path.clone() } else { bloodamp.browse.absolute(e.path) }, true) }
+    let fresh: Vec<Song> = []
+    for s in songs { if !known.contains_str(s.path) { known.insert(s.path.clone(), true); fresh.push(Song { path: s.path.clone(), title: s.title.clone(), seconds: s.seconds }) } }
+    if fresh.is_empty() { return .Some(0) }
+    // One with letters of one byte gets those that others have now.
+    let good: bool = try { let _ = std.text.from_utf8_slice(old)?; true } catch { _ => false }
+    let out: Vec<u8> = if good { old } else { std.bytes.of_str(said) }
+    let more: str = if said.trim().is_empty() { HEAD } else if said.ends_with("\n") || said.ends_with("\r") { "" } else { "\n" }
+    more = "$more${lines(fresh, dir)}"
+    if said.contains("\r\n") { more = more.replace("\n", "\r\n") }
+    out.push_bytes(std.bytes.of_str(more))
+    put(out, to)?
+    .Some(fresh.len())
+}
+
+/// Writes a file, which only changes once all of it is there.
+priv fn put(data: [u8], to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let (pid, nonce) = std.sys.Fs.temp_seed(to)
     let part: str = "$to.$pid-$nonce.part"
     try {
-        std.sys.Fs.write(part, std.bytes.of_str(write(songs, bloodamp.browse.up(to) ?? bloodamp.browse.ROOT)))?
+        std.sys.Fs.write(part, data.to_vec())?
         std.sys.Fs.rename(part, to)?
     } catch { e => { std.sys.Fs.remove(part) ?? (); fail e } }
 }

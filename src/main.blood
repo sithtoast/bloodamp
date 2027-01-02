@@ -127,7 +127,7 @@ priv fn run(c: Cli) -> u8 needs { std.sys.Host, std.tasks.Tasks, bloodamp.win.Ap
     }
     // What's said here is only for this time.
     let book: str = bloodamp.settings.place()
-    let start: bloodamp.player.Start = bloodamp.player.Start { seconds: c.start, settings: bloodamp.settings.read(book), book }
+    let start: bloodamp.player.Start = bloodamp.player.Start { seconds: c.start, list: if c.files.len() == 1 { c.files[0].clone() } else { "" }, settings: bloodamp.settings.read(book), book }
     if c.volume is .Some(v) { start.settings.volume = .Some(std.num.min(v, 100)) }
     if maker != .Nobody { start.settings.chip = .Some(bloodamp.chip.Pick { maker }) }
     try {

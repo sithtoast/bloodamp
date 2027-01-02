@@ -1,0 +1,43 @@
+/// The order of a list: mixed up, and back.
+namespace bloodamp.shuffle
+
+/// What has no place in the list any more.
+pub const GONE: u64 = 0xffff_ffff_ffff_ffff
+
+/// Mixes up what's in `l` from place `from` on. The same `seed` gives the same order.
+@overflow(wrap)
+pub fn mix(mut l: Vec<u64>, from: u64, seed: u64) {
+    let s: u64 = seed
+    let i: u64 = l.len()
+    while i > from + 1 {
+        // SplitMix64, which makes something random even of a clock.
+        s += 0x9e37_79b9_7f4a_7c15
+        let x: u64 = (s ^ s >> 30) * 0xbf58_476d_1ce4_e5b9
+        x = (x ^ x >> 27) * 0x94d0_49bb_1331_11eb
+        x = x ^ x >> 31
+        let j: u64 = from + x % (i - from)
+        i -= 1
+        let was: u64 = l[i]
+        l[i] = l[j]
+        l[j] = was
+    }
+}
+
+/// A list of `n` songs in another order: first those in `first`, and then the others, mixed.
+pub fn mixed(n: u64, first: [u64], seed: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in first { if i < n && !has(out, i) { out.push(i) } }
+    let kept: u64 = out.len()
+    for i in 0..n { if !has(out[..kept], i) { out.push(i) } }
+    mix(mut out, kept, seed)
+    out
+}
+
+priv fn has(l: [u64], n: u64) -> bool { for i in l { if i == n { return true } }; false }
+
+/// Where each of `n` songs goes in `order`, which has their numbers. Those that aren't in it are gone.
+pub fn places(order: [u64], n: u64) -> Vec<u64> {
+    let to: Vec<u64> = std.Vec.filled(n, GONE)
+    for i in 0..order.len() { to[order[i]] = i }
+    to
+}

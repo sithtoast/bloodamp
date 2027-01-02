@@ -2,7 +2,7 @@
 /// another program brought.
 namespace bloodamp.browse
 
-pub const MUSIC: [str; 12] = [".wav", ".flac", ".mp2", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".mod", ".s3m", ".xm", ".it"]
+pub const MUSIC: [str; 14] = [".wav", ".flac", ".mp2", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".m4r", ".m4b", ".mod", ".s3m", ".xm", ".it"]
 pub const FILMS: [str; 5] = [".webm", ".mkv", ".mp4", ".m4v", ".mov"]
 /// Folders inside folders are followed this far down.
 priv const DEEPEST: u64 = 16
@@ -42,9 +42,38 @@ priv fn drives() -> Vec<Item> needs { bloodamp.win.Api } {
     out
 }
 
+/// Where macOS has what cloud drives keep, a folder for each, and where iCloud Drive is, from a user's own folder on.
+priv const CLOUDS: str = "/Library/CloudStorage"
+priv const ICLOUD: str = "/Library/Mobile Documents/com~apple~CloudDocs"
+
+/// Whether a file may have to come from a cloud drive first, which takes as long as the web does.
+pub fn is_cloud(path: str) -> bool { std.os.target() is .MacOs && (path.contains("$CLOUDS/") || path.contains("$ICLOUD/")) }
+
+/// What the folder of a cloud drive is called: "OneDrive-Personal" is OneDrive, unless there are two of those.
+pub fn cloud_name(folder: str, all: [str]) -> str {
+    let at: u64 = folder.find("-") ?? return folder.clone()
+    let who: str = folder[..at].clone()
+    let same: u64 = 0
+    for f in all { if f == who || f.starts_with("$who-") { same += 1 } }
+    let name: str = match who { "GoogleDrive" => "Google Drive", "ProtonDrive" => "Proton Drive", _ => who.clone() }
+    if same > 1 && at + 1 < folder.len() { "$name (${folder[at + 1..]})" } else { name }
+}
+
+/// The cloud drives, by their names. iCloud Drive is somewhere else than all others.
+priv fn clouds(home: str) -> Vec<Item> needs { std.sys.Fs } {
+    let out: Vec<Item> = []
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list("$home$CLOUDS") ?? [] { if !e.name.starts_with(".") && (e.kind is .Dir || e.kind is .Symlink) { names.push(e.name.clone()) } }
+    for n in names { out.push(Item { name: cloud_name(n, names), path: "$home$CLOUDS/$n", folder: true }) }
+    if is_dir("$home$ICLOUD") { out.push(Item { name: "iCloud Drive", path: "$home$ICLOUD", folder: true }) }
+    out.sort_by { a, b => order(a.name, b.name) }
+    out
+}
+
 /// The folders and playable files in `dir`, folders first. Hidden ones are left out.
 pub fn list(dir: str) -> Vec<Item> needs { std.sys.Fs, bloodamp.win.Api } fails { std.sys.IoError } {
     if dir == ROOT && std.os.target() is .Windows { return drives() }
+    if std.os.target() is .MacOs && dir.ends_with(CLOUDS) { return clouds(dir[..dir.len() - CLOUDS.len()]) }
     let folders: Vec<Item> = []
     let files: Vec<Item> = []
     for e in std.sys.Fs.list(dir)? {
@@ -119,6 +148,8 @@ pub fn typed(text: str, dir: str, home: str) -> Option<str> needs { std.sys.Fs }
 /// The folder that `path` is in. The root is in none.
 pub fn up(path: str) -> Option<str> {
     if path == ROOT || path.is_empty() { return .None }
+    // That one is shown with the other cloud drives.
+    if std.os.target() is .MacOs && path.ends_with(ICLOUD) { return .Some("${path[..path.len() - ICLOUD.len()]}$CLOUDS") }
     .Some(std.path.parent_in(std.path.host_flavor(), path) ?? ROOT)
 }
 
@@ -137,6 +168,7 @@ pub fn places(home: str) -> Vec<Place> needs { std.sys.Fs } {
         }
     }
     if !windows.is_empty() { out.push(Place { name: "Windows", path: windows }) }
+    if std.os.target() is .MacOs && !clouds(home).is_empty() { out.push(Place { name: "Cloud", path: "$home$CLOUDS" }) }
     out.push(Place { name: "Computer", path: ROOT })
     out
 }

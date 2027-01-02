@@ -5,6 +5,8 @@ namespace bloodamp.settings
 /// A file that's longer isn't ours, and nobody has more favorites.
 priv const MOST_BYTES: u64 = 1_000_000
 pub const MOST_FAVORITES: u64 = 50
+/// How many books it's known of how far someone got.
+pub const MOST_PLACES: u64 = 100
 
 /// All of it, or only what has changed. What isn't there wasn't set.
 pub struct Settings {
@@ -18,6 +20,10 @@ pub struct Settings {
     /// The folder that the browser was in last, and those that are kept at its top.
     pub folder: Option<str> = .None,
     pub favorites: Option<Vec<str>> = .None,
+    /// The folder that the last playlist was in.
+    pub lists: Option<str> = .None,
+    /// How far someone got in a book, in seconds, the last one last. As a change, 0 is for one that's over.
+    pub places: Vec<(str, u64)> = [],
 }
 
 /// Where the file is, or nothing if there's no place for it.
@@ -59,6 +65,8 @@ pub fn parse(text: str) -> Settings {
             "statistics" => if said == "on" { s.stats = .Some(true) } else if said == "off" { s.stats = .Some(false) },
             "about" => if said == "red" { s.red = .Some(true) } else if said == "gold" { s.red = .Some(false) },
             "folder" => if !h.1.is_empty() { s.folder = .Some(h.1.clone()) },
+            "place" => if place_in(h.1) is .Some(p) { s.set_place(p.0, p.1) },
+            "playlists" => if !h.1.is_empty() { s.lists = .Some(h.1.clone()) },
             "favorite" => { let known: bool = false; for f in favorites { if f == h.1 { known = true } }; if !h.1.is_empty() && !known && favorites.len() < MOST_FAVORITES { favorites.push(h.1.clone()) } },
             _ => (),
         }
@@ -67,7 +75,7 @@ pub fn parse(text: str) -> Settings {
     s
 }
 
-pub fn Settings.is_empty(s: Settings) -> bool { s.volume.is_none() && s.chip.is_none() && s.stats.is_none() && s.red.is_none() && s.folder.is_none() && s.favorites.is_none() }
+pub fn Settings.is_empty(s: Settings) -> bool { s.volume.is_none() && s.chip.is_none() && s.stats.is_none() && s.red.is_none() && s.folder.is_none() && s.favorites.is_none() && s.lists.is_none() && s.places.is_empty() }
 
 /// Puts what `more` has in place of what was there.
 pub fn Settings.add(mut s: Settings, more: Settings) {
@@ -77,15 +85,37 @@ pub fn Settings.add(mut s: Settings, more: Settings) {
     if more.red is .Some(b) { s.red = .Some(b) }
     if more.folder is .Some(f) { s.folder = .Some(f.clone()) }
     if more.favorites is .Some(f) { s.favorites = .Some(f.clone()) }
+    if more.lists is .Some(f) { s.lists = .Some(f.clone()) }
+    for (path, at) in more.places { s.set_place(path, at) }
+}
+
+/// Puts a book at the end of the places, in the place of what was known of it.
+pub fn Settings.set_place(mut s: Settings, path: str, at: u64) {
+    s.places.retain { p => p.0 != path }
+    s.places.push((path.clone(), at))
+}
+
+/// A place as it's in the file: the seconds, and what file that's in.
+priv fn place_in(text: str) -> Option<(str, u64)> {
+    let end: u64 = text.find(" ") ?? return .None
+    let at: u64 = std.num.parse_u64(text[..end]) ?? return .None
+    if at == 0 || end + 1 == text.len() { .None } else { .Some((text[end + 1..].clone(), at)) }
 }
 
 /// The text of a file once `s` has changed.
 pub fn merge(old: str, s: Settings) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     if old.is_empty() { out.push_str("# What Bloodamp remembers. Change it while Bloodamp isn't running, or delete the file to begin anew.\n") }
+    // What another Bloodamp has written since stays, but not more than there's room for.
+    let places: Settings = Settings {}
+    if !s.places.is_empty() {
+        for l in old.lines() { if halves(l) is .Some(h) && h.0 == "place" && place_in(h.1) is .Some(p) { places.set_place(p.0, p.1) } }
+        for (path, at) in s.places { places.set_place(path, at) }
+        places.places.retain { p => p.1 > 0 }
+    }
     for l in old.lines() {
         if halves(l) is .Some(h) {
-            let anew: bool = match h.0 { "volume" => s.volume.is_some(), "chip" => s.chip.is_some(), "statistics" => s.stats.is_some(), "about" => s.red.is_some(), "folder" => s.folder.is_some(), "favorite" => s.favorites.is_some(), _ => false }
+            let anew: bool = match h.0 { "volume" => s.volume.is_some(), "chip" => s.chip.is_some(), "statistics" => s.stats.is_some(), "about" => s.red.is_some(), "folder" => s.folder.is_some(), "favorite" => s.favorites.is_some(), "playlists" => s.lists.is_some(), "place" => !s.places.is_empty(), _ => false }
             if anew { continue }
         }
         out.push_str("$l\n")
@@ -95,7 +125,9 @@ pub fn merge(old: str, s: Settings) -> str {
     if s.stats is .Some(b) { out.push_str("statistics = ${if b { "on" } else { "off" }}\n") }
     if s.red is .Some(b) { out.push_str("about = ${if b { "red" } else { "gold" }}\n") }
     if s.folder is .Some(f) { if is_line(f) { out.push_str("folder = $f\n") } }
+    if s.lists is .Some(f) { if is_line(f) { out.push_str("playlists = $f\n") } }
     if s.favorites is .Some(all) { for f in all { if is_line(f) { out.push_str("favorite = $f\n") } } }
+    for i in places.places.len() - std.num.min(places.places.len(), MOST_PLACES)..places.places.len() { let p: (str, u64) = places.places[i].clone(); if is_line(p.0) { out.push_str("place = ${p.1} ${p.0}\n") } }
     std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
 }
 

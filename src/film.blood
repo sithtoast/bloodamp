@@ -29,6 +29,7 @@ pub fn Shape.size_name(s: Shape) -> str {
 
 pub struct Decoder {
     pub info: korotkoff.pcm.Info,
+    pub chapters: Vec<bloodamp.chapters.Chapter> = [],
     /// The track to show and what it looks like, if there's one that can be shown.
     pub shape: Option<Shape> = .None,
     priv reader: cannula.Reader,
@@ -342,6 +343,7 @@ pub fn open_as(path: str, like: bloodamp.tracks.Like) -> Decoder needs { std.sys
             d.info.frames = (d.reader.length.to_f64() / 1.0e9 * 48000.0 + 0.5).to_u64()
         },
     }
+    d.chapters = bloodamp.chapters.read(path)
     if !title.is_empty() { d.info.title = title }
     if !artist.is_empty() { d.info.artist = artist }
     d

@@ -46,6 +46,9 @@ pub struct Row {
     pub bad: bool = false,
 }
 
+/// What's to be saved: the list, or only `song` of it, as the playlist `to`, or at the end of that if it's to have `more`.
+pub struct Save { pub to: str, pub more: bool = false, pub song: str = "" }
+
 /// What there is to show besides the list.
 pub struct View {
     pub title: str = "",
@@ -62,6 +65,8 @@ pub struct View {
     /// It's happening now, and `long_ms` is all of it so far.
     pub live: bool = false,
     pub playing: bool = false,
+    /// The list is mixed up.
+    pub mixed: bool = false,
     pub volume: u32 = 0,
     /// What there is to read on a film's picture.
     pub words: bloodamp.words.Said = bloodamp.words.Said {},
@@ -86,13 +91,20 @@ pub struct View {
 pub enum Spot {
     Nothing, Previous, Play, Next, Seek, Volume, Scroll, Picture, List, Screen, Open
     Song { n: u64 }
+    /// On the song that the pointer is on: what adds it to a playlist, and what takes it out of the list.
+    Add { n: u64 }
+    Leave { n: u64 }
+    Shuffle
     /// The button for a film's sounds and words, what it opens, and what there is to choose there.
     Tracks, Menu
     /// One of the labels beside a film's controls.
     Badge { n: u64 }
     Choice { n: u64 }
+    Chapter { n: u64 }
     /// These are in the browser: its close button, the folder above, all files, the list's handle, where to type an address.
     Shut, Up, All, Rail, Address
+    /// What adds the list to a playlist that's there.
+    More
     /// What makes the folder in view a favorite.
     Star
     /// The button that reads the folder in view again.
@@ -159,7 +171,9 @@ pub linear struct Window {
     /// Files and folders that were picked or dropped, to be played.
     priv wanted: Vec<str> = [],
     /// Where to save the list, once that was said.
-    priv save_to: str = "",
+    priv save_to: Option<Save> = .None,
+    /// The playlist that the list came from, or that it was saved in last.
+    priv list_from: str = "",
     /// Files are being dragged over the window.
     priv dragged: bool = false,
     /// Something that went wrong, and until when to say so.
@@ -171,10 +185,18 @@ pub linear struct Window {
     priv choices: Vec<bloodamp.tracks.Choice> = [],
     priv menu: bool = false,
     priv menu_from: u64 = 0,
+    /// The chapters of what's on, which file those are of, and the one that it's in.
+    priv chapters: Vec<bloodamp.chapters.Chapter> = [],
+    priv chapters_of: str = "",
+    priv chapter: Option<u64> = .None,
+    /// It lasts ten hours or more, and the time needs more room.
+    priv hours: bool = false,
     /// How far the controls have faded in, and how far the menu has come out of its button, both 0 to 1. The menu goes a little
     /// further on its way, at this speed. And when they last moved, or 0 if they're at rest.
     priv glow: f32 = 1.0,
     priv drop: f32 = 0.0,
+    /// The same, as it was drawn last over music.
+    priv dropped: f32 = 0.0,
     priv speed: f32 = 0.0,
     priv moved: u64 = 0,
     priv calm: bool = false,
@@ -238,6 +260,7 @@ pub fn Window.start_with(mut w: Window, s: bloodamp.settings.Settings) {
     w.red = s.red ?? false
     if s.folder is .Some(f) { w.browser.last = f.clone() }
     if s.favorites is .Some(f) { w.browser.favorites = f.clone() }
+    if s.lists is .Some(f) { w.browser.lists = f.clone() }
 }
 
 /// The settings that were changed since this was asked last.
@@ -269,8 +292,45 @@ pub fn Window.has_waiting(w: Window, text: str) -> bool { w.waiting == text }
 /// What has been picked or dropped since last time.
 pub fn Window.take_wanted(mut w: Window) -> Vec<str> { std.mem.replace(mut w.wanted, []) }
 
-/// Where the list should be saved, or "". It's only told once.
-pub fn Window.take_save(mut w: Window) -> str { std.mem.replace(mut w.save_to, "") }
+/// What should be saved, if anything. It's only told once.
+pub fn Window.take_save(mut w: Window) -> Option<Save> { std.mem.replace(mut w.save_to, .None) }
+
+/// That was done. The next time it's offered to change the same playlist.
+pub fn Window.keeps_list(mut w: Window, a: Save) {
+    if a.song.is_empty() { w.list_from = a.to.clone() }
+    w.list_folder(a.to)
+}
+
+/// Remembers the folder that playlist `path` is in.
+priv fn Window.list_folder(mut w: Window, path: str) {
+    let dir: str = bloodamp.browse.up(path) ?? return
+    if w.browser.lists != dir { w.browser.lists = dir.clone(); w.changes.lists = .Some(dir) }
+}
+
+/// What's played now came from `path`, and nothing else is in the list if that's `all`.
+pub fn Window.came_from(mut w: Window, path: str, all: bool) needs { std.sys.Fs } {
+    let list: bool = !bloodamp.far.is_far(path) && bloodamp.has_ending(path, bloodamp.lists.M3U)
+    if list { w.list_folder(bloodamp.browse.absolute(path)) }
+    if all { w.list_from = if list { bloodamp.browse.absolute(path) } else { "" } }
+    // Two playlists are neither of them.
+    else if list { w.list_from = "" }
+}
+
+/// Puts the rows in another order, or leaves some out. `order` has the numbers they have now.
+pub fn Window.rearrange(mut w: Window, order: [u64]) {
+    let fewer: bool = order.len() < w.rows.len()
+    let to: Vec<u64> = bloodamp.shuffle.places(order, w.rows.len())
+    let rows: Vec<Row> = []
+    for i in order { rows.push(std.mem.replace(mut w.rows[i], Row { name: "" })) }
+    w.rows = rows
+    // Whoever takes songs out stays where they are in the list. One that's mixed up shows what's playing.
+    w.followed = if fewer && w.followed is .Some(n) && n < to.len() && to[n] != bloodamp.shuffle.GONE { .Some(to[n]) } else { .None }
+    let most: f32 = w.most(w.layout())
+    w.scroll = std.f32.clamp(w.scroll, 0.0, most)
+    w.changed = true
+    // Another song may be under the pointer now.
+    if !w.browser.on && w.held == .Nothing && w.over != .Nothing { w.over = w.spot(w.pointer[0], w.pointer[1]) }
+}
 
 /// A film's picture takes up the whole window.
 priv fn Window.is_filled(w: Window) -> bool { w.film.is_some() && w.filled }
@@ -362,6 +422,8 @@ priv fn ease(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
 
 pub fn Window.layout(w: Window) -> Layout {
     let u: f32 = w.x.scale()
+    // For the time on each side of its bar.
+    let room: f32 = (if w.hours { 62.0 } else { 50.0 }) * u
     let wide: f32 = w.c.w.to_f32()
     let high: f32 = w.c.h.to_f32()
     let right: f32 = wide - 16.0 * u
@@ -377,7 +439,7 @@ pub fn Window.layout(w: Window) -> Layout {
         let list: f32 = if music { graph + graph_h + 20.0 * u } else { high }
         return Layout {
             u, w: wide, h: high, left: side, right: wide - side, graph, graph_h, time: controls - 36.0 * u,
-            seek_l: side + 50.0 * u, seek_r: wide - side - 50.0 * u, controls, middle: wide * 0.5,
+            seek_l: side + room, seek_r: wide - side - room, controls, middle: wide * 0.5,
             volume_l: wide - side - 76.0 * u, volume_r: wide - side - 4.0 * u, list, row: 28.0 * u, near: 16.0 * u, far: wide - 22.0 * u, end: if music { controls - 74.0 * u } else { high },
         }
     }
@@ -390,7 +452,7 @@ pub fn Window.layout(w: Window) -> Layout {
         right -= side
         return Layout {
             u, w: wide, h: high, left: side + 16.0 * u, right, graph: 0.0, graph_h: high, time: controls - 38.0 * u,
-            seek_l: side + 66.0 * u, seek_r: wide - side - 66.0 * u, controls, middle: wide * 0.5,
+            seek_l: side + 16.0 * u + room, seek_r: wide - side - 16.0 * u - room, controls, middle: wide * 0.5,
             volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: high, row: 28.0 * u, near: side + 16.0 * u, far: right, end: high,
         }
     }
@@ -401,7 +463,7 @@ pub fn Window.layout(w: Window) -> Layout {
     let controls: f32 = time + 40.0 * u
     Layout {
         u, w: wide, h: high, left: 16.0 * u, right, graph, graph_h, time,
-        seek_l: 66.0 * u, seek_r: wide - 66.0 * u, controls, middle: wide * 0.5,
+        seek_l: 16.0 * u + room, seek_r: wide - 16.0 * u - room, controls, middle: wide * 0.5,
         volume_l: right - 76.0 * u, volume_r: right - 4.0 * u, list: controls + 34.0 * u, row: 28.0 * u, near: 16.0 * u, far: right, end: high,
     }
 }
@@ -414,13 +476,24 @@ pub fn Window.soft(w: Window) -> u32 { if w.is_light() { 0xe6dedc } else { DIM }
 /// What the controls float on over a film, and the buttons at the top right.
 pub fn Window.bar(w: Window, l: Layout) -> bloodamp.paint.Box { box(l.left - 18.0 * l.u, l.time - 20.0 * l.u, l.right - l.left + 36.0 * l.u, l.h - FLOAT * l.u - l.time + 20.0 * l.u) }
 pub fn Window.pill(w: Window, l: Layout) -> bloodamp.paint.Box {
-    let from: f32 = (if w.choices.is_empty() { w.open_x(l) } else { l.far - 114.0 * l.u }) - 20.0 * l.u
+    let from: f32 = (if w.has_menu() { w.tracks_x(l) } else { w.open_x(l) }) - 20.0 * l.u
     box(from, 10.0 * l.u, l.far + 8.0 * l.u - from, 36.0 * l.u)
 }
 pub fn box(x: f32, y: f32, w: f32, h: f32) -> bloodamp.paint.Box { bloodamp.paint.Box { x: std.f32.max(x, 0.0).to_u64(), y: std.f32.max(y, 0.0).to_u64(), w: w.to_u64(), h: h.to_u64() } }
 
 /// How far the list can scroll.
 priv fn Window.most(w: Window, l: Layout) -> f32 { std.f32.max(w.rows.len().to_f32() * l.row + 8.0 * l.u - (l.end - l.list), 0.0) }
+
+/// Where a row's text ends on the right.
+pub fn Window.row_end(w: Window, l: Layout) -> f32 { if !w.floats() { l.far - 2.0 * l.u } else { l.w - (if w.handle(l).is_some() { 35.0 } else { 28.0 }) * l.u } }
+
+/// How far before that the middles of its two buttons are, and how wide each is.
+priv const LEAVE: f32 = 8.0
+priv const ADD: f32 = 34.0
+priv const TOUCH: f32 = 26.0
+
+/// The middle of the button that mixes up the list, if there's anything to mix.
+priv fn Window.mix_x(w: Window, l: Layout) -> Option<f32> { if w.rows.len() < 2 { .None } else { .Some(l.middle - 90.0 * l.u) } }
 
 /// The top and height of the list's handle, if it has one.
 priv fn Window.handle(w: Window, l: Layout) -> Option<(f32, f32)> {
@@ -451,6 +524,9 @@ priv fn Window.take_grip(mut w: Window, x: i64, y: i64, now: u64) needs { blooda
 /// The middle of the button that opens the browser.
 priv fn Window.open_x(w: Window, l: Layout) -> f32 { l.far - (if w.film.is_some() { 80.0 } else { 12.0 }) * l.u }
 
+/// The middle of the button for the menu, if there's one.
+pub fn Window.tracks_x(w: Window, l: Layout) -> f32 { l.far - (if w.film.is_some() { 114.0 } else { 46.0 }) * l.u }
+
 pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     if w.about { return w.about_spot(px.to_f32(), py.to_f32()) }
     let l: Layout = w.layout()
@@ -462,13 +538,15 @@ pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
     if w.film.is_some() && (y - 28.0 * u).abs() <= 16.0 * u {
         if (x - (l.far - 12.0 * u)).abs() <= 16.0 * u { return .Screen }
         if (x - (l.far - 46.0 * u)).abs() <= 16.0 * u { return .List }
-        if !w.choices.is_empty() && (x - (l.far - 114.0 * u)).abs() <= 16.0 * u { return .Tracks }
     }
+    if w.has_menu() && (y - 28.0 * u).abs() <= 16.0 * u && (x - w.tracks_x(l)).abs() <= 16.0 * u { return .Tracks }
     let edge: f32 = if w.floats() { 14.0 * u } else { 0.0 }
     if y >= l.list && y < l.end {
         if x >= l.w - 12.0 * u - edge && x < l.w - edge && w.handle(l).is_some() { return .Scroll }
         let n: u64 = std.f32.max((y - l.list + w.scroll) / l.row, 0.0).to_u64()
-        return if n < w.rows.len() && x >= 8.0 * u + edge && x < l.w - 12.0 * u - edge { .Song { n } } else { .Nothing }
+        if !(n < w.rows.len() && x >= 8.0 * u + edge && x < l.w - 12.0 * u - edge) { return .Nothing }
+        let back: f32 = w.row_end(l) - x
+        return if (back - LEAVE * u).abs() <= TOUCH * 0.5 * u { .Leave { n } } else if (back - ADD * u).abs() <= TOUCH * 0.5 * u { .Add { n } } else { .Song { n } }
     }
     if (y - l.time).abs() <= 10.0 * u { return if x >= l.seek_l - 6.0 * u && x <= l.seek_r + 6.0 * u { .Seek } else if w.is_filled() { .Picture } else { .Nothing } }
     if (y - l.controls).abs() <= 22.0 * u {
@@ -476,6 +554,7 @@ pub fn Window.spot(w: Window, px: i64, py: i64) -> Spot {
         if off.abs() <= 22.0 * u { return .Play }
         if (off + 50.0 * u).abs() <= 20.0 * u { return .Previous }
         if (off - 50.0 * u).abs() <= 20.0 * u { return .Next }
+        if w.mix_x(l) is .Some(at) && (x - at).abs() <= 16.0 * u { return .Shuffle }
         if x >= l.volume_l - 6.0 * u && x <= l.volume_r + 6.0 * u && (y - l.controls).abs() <= 12.0 * u { return .Volume }
         if w.badge_at(l, x, y) is .Some(n) { return .Badge { n } }
     }
@@ -491,6 +570,8 @@ pub fn Window.commands(mut w: Window, v: View) -> Vec<bloodamp.screen.Key> needs
     let out: Vec<bloodamp.screen.Key> = []
     w.now = v.now
     w.set_choices(v)
+    w.chapter = bloodamp.chapters.at(w.chapters, v.at_ms * 1_000_000)
+    w.hours = v.long_ms >= 36_000_000
     for e in w.x.events() {
         match e {
             .Close => out.push(.Quit),
@@ -554,7 +635,7 @@ priv fn Window.take_key(mut w: Window, sym: u32, v: View, mut out: Vec<bloodamp.
     else if sym == KEY_U { let only: bool = !w.browser.on; w.browse(v.path); w.type_address(only) }
     else if sym == KEY_I { w.show_about(true) }
     else if sym == KEY_T { w.swap_stats() }
-    else if sym == KEY_P { if w.rows.is_empty() { w.say("There's no list to save yet") } else { w.browse(v.path); w.ask_name() } }
+    else if sym == KEY_P { if w.rows.is_empty() { w.say("There's no list to save yet") } else { w.ask_name(v.path) } }
     else if sym == bloodamp.x11.ESCAPE { if w.menu { w.show_menu(false) } else if w.full { w.set_full(false) } }
     else if sym == KEY_F { if w.film.is_some() { w.swap_full() } }
     else if sym == KEY_V { if w.film.is_some() { w.show_list(w.filled) } }
@@ -562,21 +643,24 @@ priv fn Window.take_key(mut w: Window, sym: u32, v: View, mut out: Vec<bloodamp.
 }
 
 /// Tells the menu bar of a Mac what it can offer.
-pub fn Window.tell_menus(mut w: Window, playing: bool) needs { bloodamp.mac.Api } {
+pub fn Window.tell_menus(mut w: Window, playing: bool, mixed: bool) needs { bloodamp.mac.Api } {
     let film: bool = w.film.is_some() && !w.browser.on
-    w.x.tell_menus(bloodamp.cocoa.Offer { playing, songs: !w.rows.is_empty(), film, list: film && !w.filled })
+    w.x.tell_menus(bloodamp.cocoa.Offer { playing, songs: !w.rows.is_empty(), film, list: film && !w.filled, mixed })
 }
 
-priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+pub fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<bloodamp.screen.Key>) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     let spot: Spot = w.spot(x, y)
     w.changed = true
     // A press beside the menu only shuts it.
-    if w.menu && !(spot == .Menu || spot is .Choice { .. }) { w.show_menu(false); return }
+    if w.menu && !(spot == .Menu || spot is .Choice { .. } || spot is .Chapter { .. }) { w.show_menu(false); return }
     match spot {
         .Previous => out.push(.Previous),
         .Play => out.push(.Pause),
         .Next => out.push(.Next),
         .Song { n } => if !w.rows[n].bad { out.push(.Song { n }) },
+        .Leave { n } => out.push(.Remove { n }),
+        .Add { n } => out.push(.Add { n }),
+        .Shuffle => out.push(.Shuffle),
         .Seek => if v.long_ms > 0 { w.held = spot; w.move_to(x, y, mut out) },
         .Volume => { w.held = spot; w.move_to(x, y, mut out) },
         .Scroll => {
@@ -590,6 +674,7 @@ priv fn Window.press(mut w: Window, x: i64, y: i64, v: View, mut out: Vec<blooda
         },
         .Open => w.browse(v.path),
         .Tracks => w.show_menu(true),
+        .Chapter { n } => { out.push(.Chapter { n }); w.show_menu(false) },
         .Choice { n } => if n < w.choices.len() && !w.choices[n].bad {
             out.push(.Choose { sound: w.choices[n].sound, n: w.choices[n].n })
             w.show_menu(false)
@@ -661,6 +746,8 @@ pub fn Window.draw(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: ang
     if w.x.is_stuck(w.c.w, w.c.h) { w.x.leave_chip(); w.stale = true; w.bare = false; w.wrote = .None }
     w.playing = v.playing
     w.set_choices(v)
+    w.chapter = bloodamp.chapters.at(w.chapters, v.at_ms * 1_000_000)
+    w.hours = v.long_ms >= 36_000_000
     w.now = v.now
     if v.now >= w.notice_end { w.notice = "" }
     if w.looks_long(v.now) != w.slow { w.slow = !w.slow; w.changed = true }
@@ -813,7 +900,7 @@ pub fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let from: f32 = l.near + w.aside(l.near)
     if w.film.is_none() { from += w.draw_cover(from, v.now, u); w.settle(v.now) }
-    let room: f32 = l.far - from - (if w.film.is_none() { 38.0 } else if w.choices.is_empty() { 106.0 } else { 140.0 }) * u
+    let room: f32 = l.far - from - ((if w.film.is_none() { 38.0f32 } else { 106.0 }) + (if w.has_menu() { 34.0 } else { 0.0 })) * u
     let title: str = w.text.fit(v.title, 18.0 * u, room)
     let _ = w.text.write(mut w.c, title, from, 32.0 * u, 18.0 * u, TEXT)
     if w.film.is_none() && !v.facts.is_empty() { w.draw_facts(v, from, from + room, 49.0 * u, u) }
@@ -825,8 +912,8 @@ pub fn Window.draw_title(mut w: Window, v: View, l: Layout) {
     let at: f32 = w.open_x(l)
     if w.over == .Open { w.c.round(at - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
     w.draw_folder(at, 28.0 * u, u, if w.over == .Open { TEXT } else { w.soft() })
+    if w.has_menu() { w.draw_tracks_button(w.tracks_x(l), 28.0 * u, u) }
     if w.film.is_none() { return }
-    if !w.choices.is_empty() { w.draw_tracks_button(l.far - 114.0 * u, 28.0 * u, u) }
     // To the list and back, and to the whole screen and back.
     let y: f32 = 28.0 * u
     for s in [Spot.List, Spot.Screen] {
@@ -895,6 +982,17 @@ pub fn Window.draw_time(mut w: Window, v: View, l: Layout) {
     }
     let lit: bool = w.held == .Seek || w.over == .Seek
     w.slider(l.seek_l, l.seek_r, l.time, done, u, lit && v.long_ms > 0)
+    if v.long_ms == 0 { return }
+    // A gap where each chapter starts, unless there'd be more gaps than bar.
+    if w.chapters.len().to_f32() * 14.0 * u > l.seek_r - l.seek_l { return }
+    let knob: f32 = l.seek_l + (l.seek_r - l.seek_l) * done
+    let last: f32 = l.seek_l
+    for c in w.chapters {
+        let x: f32 = l.seek_l + (l.seek_r - l.seek_l) * (c.at.to_f64() / 1.0e6 / v.long_ms.to_f64()).to_f32()
+        if x < last + 5.0 * u || x > l.seek_r - 4.0 * u { continue }
+        last = x
+        if (x - knob).abs() > 9.0 * u { w.c.round(x - 0.75 * u, l.time - 2.5 * u, 1.5 * u, 5.0 * u, 0.0, GROUND) }
+    }
 }
 
 /// Where the first of `n` bars starts, how wide each is, and how far apart. Whole dots, so all look alike.
@@ -926,12 +1024,28 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     let y: f32 = l.controls
     let m: f32 = l.middle
     let after: f32 = l.left
-    if !w.rows.is_empty() {
-        let count: str = "${v.song + 1} of ${w.rows.len()}"
-        let _ = w.text.write(mut w.c, count, l.left, y + 4.0 * u, 12.0 * u, w.soft())
-        after += w.text.width(count, 12.0 * u) + 12.0 * u
+    let end: f32 = if w.mix_x(l) is .Some(x) { x - 20.0 * u } else { m - 72.0 * u }
+    // In a book, the chapter says more than which file of the list it is.
+    if w.film.is_none() && w.chapter is .Some(n) && n < w.chapters.len() && end - l.left >= 40.0 * u {
+        let name: str = w.text.fit(w.chapters[n].name, 12.0 * u, end - l.left)
+        let _ = w.text.write(mut w.c, name, l.left, y + 4.0 * u, 12.0 * u, w.soft())
     }
-    w.draw_badges(v, after, m - 72.0 * u, y, u)
+    else if !w.rows.is_empty() {
+        let count: str = "${v.song + 1} of ${w.rows.len()}"
+        let wide: f32 = w.text.width(count, 12.0 * u)
+        // In a small window, long lists leave no room for that. Their rows have numbers, too.
+        if !(w.mix_x(l) is .Some(x) && l.left + wide > x - 18.0 * u) {
+            let _ = w.text.write(mut w.c, count, l.left, y + 4.0 * u, 12.0 * u, w.soft())
+            after += wide + 12.0 * u
+        }
+    }
+    w.draw_badges(v, after, end, y, u)
+    if w.mix_x(l) is .Some(x) {
+        let over: bool = w.over == .Shuffle
+        if over { w.c.round(x - 16.0 * u, y - 16.0 * u, 32.0 * u, 32.0 * u, 16.0 * u, LIFT) }
+        w.draw_mix(x, y, u, if v.mixed { BRIGHT } else if over { TEXT } else { w.soft() })
+        if v.mixed { w.c.round(x - 1.5 * u, y + 9.5 * u, 3.0 * u, 3.0 * u, 1.5 * u, BRIGHT) }
+    }
 
     let play: u32 = if w.over == .Play { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD }
     w.c.round(m - 21.0 * u, y - 21.0 * u, 42.0 * u, 42.0 * u, 21.0 * u, play)
@@ -960,6 +1074,17 @@ pub fn Window.draw_controls(mut w: Window, v: View, l: Layout) {
     w.slider(l.volume_l, l.volume_r, y, std.num.min(v.volume, 100).to_f32() / 100.0, u, lit)
 }
 
+/// Two arrows that cross, with their middle at `x`, `y`.
+priv fn Window.draw_mix(mut w: Window, x: f32, y: f32, u: f32, color: u32) {
+    let t: f32 = 0.9 * u
+    for a in [-1.0f32, 1.0] {
+        // From the left at one height to the right at the other.
+        let (from, to): (f32, f32) = (y - a * 4.0 * u, y + a * 4.0 * u)
+        w.c.polygon([(x - 7.5 * u, from - t), (x - 3.2 * u, from - t), (x + 2.8 * u, to - t), (x + 4.5 * u, to - t), (x + 4.5 * u, to + t), (x + 1.8 * u, to + t), (x - 4.2 * u, from + t), (x - 7.5 * u, from + t)], color)
+        w.c.polygon([(x + 4.2 * u, to - 3.2 * u), (x + 8.2 * u, to), (x + 4.2 * u, to + 3.2 * u)], color)
+    }
+}
+
 pub fn Window.draw_list(mut w: Window, v: View, l: Layout) {
     let u: f32 = l.u
     let size: f32 = 13.0 * u
@@ -982,8 +1107,10 @@ pub fn Window.draw_list(mut w: Window, v: View, l: Layout) {
         if y >= l.end + inset { break }
         let current: bool = i == v.song
         let bad: bool = w.rows[i].bad
+        let (add, leave): (bool, bool) = (w.over == Spot.Add { n: i }, w.over == Spot.Leave { n: i })
+        let on: bool = add || leave || w.over == Spot.Song { n: i }
         let over: bool = w.over == Spot.Song { n: i } && !bad
-        if current || over { let x: f32 = (if floats { 18.0 } else { 8.0 }) * u; w.lift_up(x, y, l.w - x - side, l.row, 6.0 * u, if current { LIFT } else { PANEL }) }
+        if current || on { let x: f32 = (if floats { 18.0 } else { 8.0 }) * u; w.lift_up(x, y, l.w - x - side, l.row, 6.0 * u, if current { LIFT } else { PANEL }) }
         let base: f32 = y + l.row * 0.5 + 4.5 * u
         if over && !current {
             let x: f32 = numbers - 9.0 * u
@@ -994,9 +1121,12 @@ pub fn Window.draw_list(mut w: Window, v: View, l: Layout) {
             let wide: f32 = w.text.width_even(n, 12.0 * u)
             let _ = w.text.write_even(mut w.c, n, numbers - wide, base, 12.0 * u, if current { BRIGHT } else { faint })
         }
-        let long: str = if bad { "can't be played" } else { w.rows[i].long.clone() }
-        let end: f32 = (if floats { l.w - side - 10.0 * u } else { l.far - 2.0 * u }) - (if long.is_empty() { 0.0 } else { w.text.width_even(long, 12.0 * u) })
-        let _ = w.text.write_even(mut w.c, long, end, base, 12.0 * u, faint)
+        // The buttons have the place of how long it is, and say what they do.
+        let long: str = if add { "Add to a playlist" } else if leave { "Remove from the list" } else if bad { "can't be played" } else if on { "" } else { w.rows[i].long.clone() }
+        let right: f32 = w.row_end(l)
+        if on { w.draw_row_buttons(right, y + l.row * 0.5, u, add, leave) }
+        let end: f32 = right - (if on { (ADD + 17.0) * u } else { 0.0 }) - (if long.is_empty() { 0.0 } else { w.text.width_even(long, 12.0 * u) })
+        let _ = w.text.write_even(mut w.c, long, end, base, 12.0 * u, if add || leave { TEXT } else { faint })
         let from: f32 = numbers + 12.0 * u
         let name: str = w.text.fit(w.rows[i].name, size, std.f32.max(end - from - 10.0 * u, 0.0))
         let _ = w.text.write(mut w.c, name, from, base, size, if current || floats && !bad { TEXT } else if bad { FAINT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
@@ -1008,6 +1138,19 @@ pub fn Window.draw_list(mut w: Window, v: View, l: Layout) {
     if w.handle(l) is .Some(h) {
         let lit: bool = w.over == .Scroll || w.held == .Scroll
         w.c.round(l.w - (if floats { 20.0 } else { 9.0 }) * u, h.0 + 2.0 * u, (if floats { 4.0 } else { 5.0 }) * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
+    }
+}
+
+/// A plus and a cross for the row that the pointer is on, which ends at `right`.
+priv fn Window.draw_row_buttons(mut w: Window, right: f32, y: f32, u: f32, add: bool, leave: bool) {
+    for (at, on) in [(ADD, add), (LEAVE, leave)] {
+        let x: f32 = right - at * u
+        if on { w.lift_up(x - 11.0 * u, y - 11.0 * u, 22.0 * u, 22.0 * u, 11.0 * u, TRACK) }
+        let color: u32 = if on { TEXT } else { w.soft() }
+        let (r, t): (f32, f32) = (5.0 * u, 0.8 * u)
+        if at == ADD { w.c.round(x - r, y - t, 2.0 * r, 2.0 * t, 0.0, color); w.c.round(x - t, y - r, 2.0 * t, 2.0 * r, 0.0, color); continue }
+        let k: f32 = 4.0 * u
+        for a in [-1.0f32, 1.0] { w.c.polygon([(x - k - 0.6 * u, y - a * (k - 0.6 * u)), (x - k + 0.6 * u, y - a * (k + 0.6 * u)), (x + k + 0.6 * u, y + a * (k - 0.6 * u)), (x + k - 0.6 * u, y + a * (k + 0.6 * u))], color) }
     }
 }
 

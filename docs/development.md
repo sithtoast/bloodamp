@@ -20,6 +20,7 @@ Where things are, how they are tested, and what they follow.
 ### Music
 
 - Sound comes from [Korotkoff](https://github.com/sithtoast/korotkoff), and DTS, TrueHD and MLP from [Korotkoff LGPL](https://github.com/sithtoast/korotkoff-lgpl). Both are packages that began as the decoders here. `src/song.blood` picks the decoder for a file, and `save.blood` writes what comes out to a file.
+- `src/chapters.blood` reads the chapters of audiobooks and films. Cannula leaves those out.
 - `src/tracker.blood`: what the four tracker formats have in common. `tracker_load.blood` reads MOD and S3M, `tracker_xm.blood` XM and `tracker_it.blood` IT. `tracker_play.blood` plays the notes and `tracker_mix.blood` mixes them.
 
 ### Films
@@ -35,7 +36,7 @@ Where things are, how they are tested, and what they follow.
 
 - `src/cover.blood`: finds a song's cover in the background and makes it sharp and soft. `jpeg.blood` and `png.blood` read pictures, and `window_cover.blood` draws it.
 - `src/window.blood`: the window's layout, drawing and mouse. `spectrum.blood` works out the bars, `canvas.blood` draws shapes, and `font.blood` reads fonts.
-- `src/browse.blood`: what's in folders, and what a drag brought. `finder.blood` looks into them in the background, and `window_browse.blood` shows it. `lists.blood` reads and writes playlists.
+- `src/browse.blood`: what's in folders, and what a drag brought. `finder.blood` looks into them in the background, and `window_browse.blood` shows it. `lists.blood` reads and writes playlists, and `shuffle.blood` mixes up the order of songs.
 
 ### From the web
 

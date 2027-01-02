@@ -43,13 +43,13 @@ priv fn Part.with(a: Part, b: Part) -> Part {
     Part { l: std.num.min(a.l, b.l), t: std.num.min(a.t, b.t), r: std.num.max(a.r, b.r), b: std.num.max(a.b, b.b) }
 }
 
-/// What the menu bar can offer: whether something plays, there's a list, a film is on, and the list is beside it.
+/// What the menu bar can offer: whether something plays, there's a list, a film is on, the list is beside it, and it's mixed up.
 @derive(Copy, Eq)
-pub struct Offer { pub playing: bool = false, pub songs: bool = false, pub film: bool = false, pub list: bool = false }
+pub struct Offer { pub playing: bool = false, pub songs: bool = false, pub film: bool = false, pub list: bool = false, pub mixed: bool = false }
 
 /// The same as a number, and back.
-pub fn Offer.bits(o: Offer) -> u64 { (if o.playing { 1 } else { 0 }) | (if o.songs { 2 } else { 0 }) | (if o.film { 4 } else { 0 }) | (if o.list { 8 } else { 0 }) }
-pub fn offer(bits: u64) -> Offer { Offer { playing: bits & 1 != 0, songs: bits & 2 != 0, film: bits & 4 != 0, list: bits & 8 != 0 } }
+pub fn Offer.bits(o: Offer) -> u64 { (if o.playing { 1 } else { 0 }) | (if o.songs { 2 } else { 0 }) | (if o.film { 4 } else { 0 }) | (if o.list { 8 } else { 0 }) | (if o.mixed { 16 } else { 0 }) }
+pub fn offer(bits: u64) -> Offer { Offer { playing: bits & 1 != 0, songs: bits & 2 != 0, film: bits & 4 != 0, list: bits & 8 != 0, mixed: bits & 16 != 0 } }
 
 /// Whether it has something for a key to do.
 pub fn Offer.has(o: Offer, sym: u32) -> bool {
@@ -363,6 +363,8 @@ priv fn menu(app: u64) needs { bloodamp.mac.Api } {
     key_entry(play, "Play", ' ', "p")
     key_entry(play, "Next", 'n', "\u{f703}")
     key_entry(play, "Previous", 'b', "\u{f702}")
+    divide(play)
+    key_entry(play, "Shuffle", 'r', "r")
     divide(play)
     key_entry(play, "Forward 5 Seconds", bloodamp.x11.RIGHT, "")
     key_entry(play, "Back 5 Seconds", bloodamp.x11.LEFT, "")
@@ -782,6 +784,7 @@ pub fn on_can(view: u64, what: u64, item: u64) -> u64 {
             bloodamp.mac.Api.drop(title)
         }
         if sym == 'v' { let _ = bloodamp.mac.Api.tell(item, bloodamp.mac.Api.sel(c"setState:"), if o.list { 1 } else { 0 }) }
+        if sym == 'r' { let _ = bloodamp.mac.Api.tell(item, bloodamp.mac.Api.sel(c"setState:"), if o.mixed { 1 } else { 0 }) }
         if o.has(sym) { 1 } else { 0 }
     }
 }

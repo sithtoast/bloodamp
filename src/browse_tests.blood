@@ -9,9 +9,9 @@ test "names sort the way people do" {
 test "a folder shows its folders, and then what can be played" {
     provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
         for d in ["/m/Zoo", "/m/.hidden"] { std.sys.Fs.make_dir_all(d)? }
-        for f in ["/m/Zoo/a.mp3", "/m/b 10.MP4", "/m/b 9.flac", "/m/notes.txt", "/m/.hidden/x.mp3", "/m/.y.mp3"] { std.sys.Fs.write(f, b"x")? }
+        for f in ["/m/Zoo/a.mp3", "/m/b 10.MP4", "/m/b 9.flac", "/m/Ring.m4r", "/m/Book.M4B", "/m/notes.txt", "/m/.hidden/x.mp3", "/m/.y.mp3"] { std.sys.Fs.write(f, b"x")? }
         let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list("/m")?
-        assert l.len() == 3
+        assert l.len() == 5 && l[3].name == "Book.M4B" && !l[3].film && l[4].name == "Ring.m4r" && !l[4].film
         assert l[0].name == "Zoo" && l[0].folder && l[0].path.replace("\\", "/") == "/m/Zoo"
         assert l[1].name == "b 9.flac" && !l[1].film && l[2].name == "b 10.MP4" && l[2].film
         // Everything in it, and in the folders inside. What's named itself is taken as it is.
@@ -19,7 +19,7 @@ test "a folder shows its folders, and then what can be played" {
         let out: Vec<str> = []
         while s.step(mut out) {}
         for i in 0..out.len() { out[i] = out[i].replace("\\", "/") }
-        assert out == ["/m/notes.txt", "/m/Zoo/a.mp3", "/m/b 9.flac", "/m/b 10.MP4"]
+        assert out == ["/m/notes.txt", "/m/Zoo/a.mp3", "/m/b 9.flac", "/m/b 10.MP4", "/m/Book.M4B", "/m/Ring.m4r"]
     }
 }
 
@@ -82,5 +82,24 @@ test "a link to a folder is a folder, and one that leads back up isn't followed 
         let out: Vec<str> = []
         while s.step(mut out) {}
         assert out == ["/m/Linked/Old/c.mp3", "/m/Linked/b.mp3", "/m/Zoo/a.mp3", "/m/song.mp3"]
+    }
+}
+
+test "cloud drives are in one place, by their names" {
+    assert bloodamp.browse.cloud_name("OneDrive-Personal", ["OneDrive-Personal", "Box-Box"]) == "OneDrive" && bloodamp.browse.cloud_name("Dropbox", ["Dropbox"]) == "Dropbox"
+    assert bloodamp.browse.cloud_name("GoogleDrive-a@b.org", ["GoogleDrive-a@b.org", "GoogleDrive-c"]) == "Google Drive (a@b.org)"
+    if !(std.os.target() is .MacOs) { assert !bloodamp.browse.is_cloud("/h/Library/CloudStorage/a/b.mp3"); return }
+    provide { std.sys.Fs = std.sys.MemFs(), bloodamp.win.Api } {
+        std.sys.Fs.make_dir_all("/none")?
+        for p in bloodamp.browse.places("/none") { assert p.name != "Cloud" }
+        for d in ["CloudStorage/OneDrive-Personal/Music", "CloudStorage/.x", "Mobile Documents/com~apple~CloudDocs/A"] { std.sys.Fs.make_dir_all("/h/Library/$d")? }
+        let dir: str = ""
+        for p in bloodamp.browse.places("/h") { if p.name == "Cloud" { dir = p.path.clone() } }
+        assert dir == "/h/Library/CloudStorage"
+        let l: Vec<bloodamp.browse.Item> = bloodamp.browse.list(dir)?
+        assert l.len() == 2 && l[0].name == "iCloud Drive" && l[1].name == "OneDrive" && l[1].folder
+        // There and back.
+        for it in l { assert bloodamp.browse.list(it.path)?.len() == 1 && (bloodamp.browse.up(it.path) ?? "") == dir }
+        assert bloodamp.browse.is_cloud("${l[0].path}/A/b.mp3") && bloodamp.browse.is_cloud("${l[1].path}/b.mp3") && !bloodamp.browse.is_cloud("/h/Music/b.mp3")
     }
 }

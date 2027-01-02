@@ -1,0 +1,78 @@
+namespace bloodamp.chapters
+
+priv fn joined(l: Vec<Vec<u8>>) -> Vec<u8> { let out: Vec<u8> = []; for d in l { for b in d { out.push(b) } }; out }
+priv fn four(n: u64) -> Vec<u8> { [(n >> 24 & 255).to_u8(), (n >> 16 & 255).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()] }
+priv fn fours(l: Vec<u64>) -> Vec<u8> { let out: Vec<u8> = []; for n in l { for b in four(n) { out.push(b) } }; out }
+priv fn text(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+priv fn raw(move l: Vec<u8>) -> Vec<u8> { l }
+priv fn boxed(id: str, d: Vec<u8>) -> Vec<u8> { joined([four(d.len() + 8), text(id), d.clone()]) }
+priv fn tagged(id: Vec<u8>, d: Vec<u8>) -> Vec<u8> { joined([id.clone(), raw([0x08, 0, 0, (d.len() >> 8).to_u8(), (d.len() & 255).to_u8()]), d.clone()]) }
+
+priv fn atom(at: u64, name: str, hidden: bool) -> Vec<u8> { tagged([0xb6], joined([tagged([0x91], four(at)), if hidden { tagged([0x98], [1]) } else { [] }, tagged([0x80], tagged([0x85], text(name)))])) }
+priv fn seek(at: u64) -> Vec<u8> { tagged([0x11, 0x4d, 0x9b, 0x74], tagged([0x4d, 0xbb], joined([tagged([0x53, 0xab], [0x10, 0x43, 0xa7, 0x70]), tagged([0x53, 0xac], four(at))]))) }
+
+/// An MP4 file with three names near its start, a track that says where those are, and a list of Nero's with `nero` names.
+priv fn book(nero: u64, chap: u64) -> Vec<u8> {
+    let names: Vec<u8> = joined([raw([0, 3]), text("One"), raw([0, 6, 0xfe, 0xff, 0, 0xfc, 0, 0x32]), raw([0, 0])])
+    let start: Vec<u8> = joined([boxed("ftyp", text("M4B ")), boxed("mdat", names)])
+    let table: Vec<u8> = boxed("stbl", joined([
+        boxed("stts", fours([0, 2, 1, 5000, 2, 2500])), boxed("stsz", fours([0, 0, 3, 5, 8, 2])),
+        // Two in the first stretch and one in the second.
+        boxed("stsc", fours([0, 2, 1, 2, 1, 2, 1, 1])), boxed("stco", fours([0, 2, 20, 33])),
+    ]))
+    let words: Vec<u8> = boxed("trak", joined([boxed("tkhd", fours([0, 0, 0, 7])), boxed("mdia", joined([boxed("mdhd", fours([0, 0, 0, 1000, 10000])), boxed("hdlr", joined([fours([0, 0]), text("text")])), boxed("minf", table)]))]))
+    let sound: Vec<u8> = boxed("trak", joined([boxed("tkhd", fours([0, 0, 0, 1])), boxed("tref", boxed("chap", fours([chap])))]))
+    let list: Vec<u8> = [1, 0, 0, 0, 0, 0, 0, 0, nero.to_u8()]
+    for i in 0..nero { for b in joined([fours([0, i * 10_000_000]), raw([2, 78, 48 + i.to_u8()])]) { list.push(b) } }
+    joined([start, boxed("moov", joined([sound, words, if nero == 0 { [] } else { boxed("udta", boxed("chpl", list)) }]))])
+}
+
+test "chapters are read from a track of names, or from Nero's list" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let three: Vec<Chapter> = [Chapter { at: 0, name: "One" }, Chapter { at: 5_000_000_000, name: "ü2" }, Chapter { at: 7_500_000_000, name: "Chapter 3" }]
+        std.sys.Fs.write("/a.m4b", book(2, 7))?
+        assert read("/a.m4b") == three
+        // Nothing names the track as its chapters, or the other list has more of them.
+        std.sys.Fs.write("/b.m4b", book(2, 9))?
+        assert read("/b.m4b") == [Chapter { at: 0, name: "N0" }, Chapter { at: 1_000_000_000, name: "N1" }]
+        std.sys.Fs.write("/c.m4b", book(5, 7))?
+        assert read("/c.m4b").len() == 5
+        // One is as good as none.
+        std.sys.Fs.write("/d.m4b", book(1, 9))?
+        assert read("/d.m4b").is_empty() && read("/none").is_empty()
+        // Wherever it's cut off or broken, that's no reason to stop.
+        let d: Vec<u8> = book(2, 7)
+        for i in 0..d.len() {
+            std.sys.Fs.write("/e.m4b", d[..i].to_vec())?
+            let _ = read("/e.m4b")
+            for x in [0u8, 1, 0x7f, 0xff] { let was: u8 = d[i]; d[i] = x; std.sys.Fs.write("/e.m4b", d)?; d[i] = was; let _ = read("/e.m4b") }
+        }
+    }
+}
+
+test "chapters of Matroska are read where its start says they are" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let one: Vec<u8> = tagged([0x45, 0xb9], joined([atom(0, "Wrong", false), atom(5, "Edition", false)]))
+        let two: Vec<u8> = tagged([0x45, 0xb9], joined([tagged([0x45, 0xdb], [1]), atom(2_000_000_000, "B", false), atom(0, "A", false), atom(1_000_000_000, "Hidden", true)]))
+        let chapters: Vec<u8> = tagged([0x10, 0x43, 0xa7, 0x70], joined([one, two]))
+        let want: Vec<Chapter> = [Chapter { at: 0, name: "A" }, Chapter { at: 2_000_000_000, name: "B" }]
+        let head: Vec<u8> = tagged([0x1a, 0x45, 0xdf, 0xa3], [0xec, 0x80])
+        let film: Vec<u8> = tagged([0x1f, 0x43, 0xb6, 0x75], [0xec, 0x80])
+        // Before the film, and after it.
+        std.sys.Fs.write("/a.mkv", joined([head.clone(), tagged([0x18, 0x53, 0x80, 0x67], joined([chapters.clone(), film.clone()]))]))?
+        assert read("/a.mkv") == want
+        let all: Vec<u8> = joined([head, tagged([0x18, 0x53, 0x80, 0x67], joined([seek(seek(0).len() + film.len()), film, chapters]))])
+        std.sys.Fs.write("/b.mkv", all)?
+        assert read("/b.mkv") == want
+        for i in 0..all.len() {
+            std.sys.Fs.write("/c.mkv", all[..i].to_vec())?
+            let _ = read("/c.mkv")
+            for x in [0u8, 1, 0x7f, 0xff] { let was: u8 = all[i]; all[i] = x; std.sys.Fs.write("/c.mkv", all)?; all[i] = was; let _ = read("/c.mkv") }
+        }
+    }
+}
+
+test "someone who goes to a chapter is in it" {
+    let l: Vec<Chapter> = [Chapter { at: 1_000_000_000, name: "A" }, Chapter { at: 9_000_000_000, name: "B" }]
+    assert at(l, 0).is_none() && at(l, 999_990_000) == .Some(0) && at(l, 8_900_000_000) == .Some(0) && at(l, 9_000_000_000) == .Some(1) && at([], 5).is_none()
+}

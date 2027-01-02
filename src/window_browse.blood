@@ -47,6 +47,10 @@ pub struct Browser {
     /// It's open to save the list: what's typed is a name for that. `sure` is the file that it was said is there already.
     pub saving: bool = false,
     pub sure: str = "",
+    /// The song that a playlist is picked for, if it's not for all of them.
+    pub song: str = "",
+    /// The folder that the last playlist was in.
+    pub lists: str = "",
 }
 
 /// A folder as it was at some time.
@@ -69,13 +73,16 @@ pub fn Window.shelf(w: Window) -> Shelf {
 pub fn Window.is_browsing(w: Window) -> bool { w.browser.on }
 
 /// Opens the browser where it was last, or else at what's playing, or else where it was the last time, or else among the films.
-pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+pub fn Window.browse(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } { w.browse_from("", playing) }
+
+/// The same, but in folder `first` if there's one.
+priv fn Window.browse_from(mut w: Window, first: str, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     if !w.x.is_open() { return }
     let near: str = if playing.is_empty() || bloodamp.far.is_far(playing) { "" } else { bloodamp.browse.up(bloodamp.browse.absolute(playing)) ?? bloodamp.browse.ROOT }
     w.browser.on = true
-    let here: str = w.browser.dir.clone()
+    let here: str = if first.is_empty() { w.browser.dir.clone() } else { first.clone() }
     if w.recall(here, "") is .Some(old) { w.look(bloodamp.finder.Ask { turn: 0, dirs: if old { [here] } else { [] }, home: w.home.clone(), usual: true, again: true }); w.browser.quiet = true }
-    else { w.look(bloodamp.finder.Ask { turn: 0, dirs: [here, near, w.browser.last.clone()], home: w.home.clone(), usual: true, fall: true }) }
+    else { w.look(bloodamp.finder.Ask { turn: 0, dirs: [here, w.browser.dir.clone(), near, w.browser.last.clone()], home: w.home.clone(), usual: true, fall: true }) }
     w.stop_saving()
     w.show_menu(false)
     w.over = .Nothing
@@ -116,12 +123,31 @@ pub fn Window.stop_browsing(mut w: Window) {
     w.changed = true
 }
 
-/// Asks for a folder and a name to save the list in.
-pub fn Window.ask_name(mut w: Window) {
+/// Asks for a folder and a name to save the list in. That's the playlist that it came from, if it's from one.
+pub fn Window.ask_name(mut w: Window, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+    let from: str = w.list_from.clone()
+    w.browse_from(if from.is_empty() { w.browser.lists.clone() } else { bloodamp.browse.up(from) ?? "" }, playing)
     if !w.browser.on { return }
-    w.browser.saving = true
-    w.browser.address = "Playlist"
+    w.start_saving()
+    w.browser.address = if from.is_empty() { "Playlist" } else { bloodamp.browse.last(from) }
     w.type_address(true)
+}
+
+/// Asks for the playlist that `song` is added to. A click on one is all it takes, and a name is for a new one.
+pub fn Window.ask_list(mut w: Window, song: str, playing: str) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
+    w.browse_from(w.browser.lists.clone(), playing)
+    if !w.browser.on { return }
+    w.start_saving()
+    w.browser.song = song.clone()
+    w.browser.address = ""
+    w.browser.caret = 0
+}
+
+/// From now on only folders and playlists are in view: songs would be in the way.
+priv fn Window.start_saving(mut w: Window) {
+    w.browser.saving = true
+    w.browser.at = .None
+    w.browser.items.retain { it => it.folder || it.list }
 }
 
 /// What was typed for a name is no address.
@@ -129,24 +155,44 @@ priv fn Window.stop_saving(mut w: Window) {
     if w.browser.saving { w.browser.address = ""; w.browser.caret = 0; w.browser.marked = false }
     w.browser.saving = false
     w.browser.sure = ""
+    w.browser.song = ""
 }
 
-/// Has the list saved under the name that's typed, in the folder in view.
-priv fn Window.save_here(mut w: Window) needs { std.sys.Fs } {
+/// The name that's typed, as a file's.
+priv fn Window.list_name(w: Window) -> str {
+    let name: str = w.browser.address.trim().clone()
+    if name.is_empty() || bloodamp.has_ending(name, bloodamp.lists.M3U) { name } else { "$name.m3u8" }
+}
+
+/// Whether there's a playlist of that name in view.
+priv fn Window.is_known(w: Window) -> bool {
+    let name: str = w.list_name()
+    if name.is_empty() { return false }
+    for it in w.browser.items { if it.list && it.name == name { return true } }
+    !w.browser.sure.is_empty() && w.browser.sure == std.path.join_in(std.path.host_flavor(), w.browser.dir, name)
+}
+
+/// Has the list saved under the name that's typed, in the folder in view, or added to the playlist that has it if there's to be
+/// `more` in that. `plain` if whoever wants that has seen that it takes the place of another.
+priv fn Window.save_here(mut w: Window, more: bool, plain: bool) needs { std.sys.Fs } {
     let name: str = w.browser.address.trim().clone()
     if name.is_empty() { w.say("It needs a name"); w.type_address(true); return }
     if name.contains("/") || name.contains("\\") || name.starts_with(".") { w.say("A name can't start with a dot, or have a slash in it"); w.type_address(true); return }
     if w.browser.dir == bloodamp.browse.ROOT && std.os.target() is .Windows { w.say("Pick a folder for it first"); return }
-    if !bloodamp.has_ending(name, [".m3u8", ".m3u"]) { name = "$name.m3u8" }
+    name = w.list_name()
     if w.browser.dir.is_empty() { w.say("Pick a folder for it first"); return }
     let to: str = std.path.join_in(std.path.host_flavor(), w.browser.dir, name)
     if bloodamp.browse.is_dir(to) { w.say("There's a folder called $name here"); return }
-    if w.browser.sure != to && bloodamp.browse.is_there(to) {
+    if !more && !plain && w.browser.sure != to && bloodamp.browse.is_there(to) {
         w.browser.sure = to
-        w.say("There's a $name here already. Save again to replace it")
+        w.say("There's a $name here already. Enter again replaces it")
         return
     }
-    w.save_to = to
+    w.save_as(to, more)
+}
+
+priv fn Window.save_as(mut w: Window, to: str, more: bool) {
+    w.save_to = .Some(Save { to: to.clone(), more, song: w.browser.song.clone() })
     // There's more in it now.
     w.forget(w.browser.dir.clone())
     w.stop_browsing()
@@ -212,7 +258,8 @@ priv fn Window.address_key(mut w: Window, sym: u32) -> bool needs { bloodamp.win
     else if sym == bloodamp.x11.END { w.browser.caret = b.len() }
     else if sym == bloodamp.x11.ESCAPE { if w.browser.only { w.stop_browsing() } else { w.browser.typing = false } }
     else if sym == bloodamp.x11.ENTER || sym == bloodamp.x11.PAD_ENTER {
-        if w.browser.saving { w.save_here(); return true }
+        // One song is always added.
+        if w.browser.saving { w.save_here(!w.browser.song.is_empty(), false); return true }
         if b.trim().is_empty() { return true }
         w.open_typed(b)
         return true
@@ -236,7 +283,7 @@ priv fn Window.open_typed(mut w: Window, text: str) needs { bloodamp.win.Api, bl
 /// The middle of the button that shuts it.
 pub fn Window.shut_x(w: Window, s: Shelf) -> f32 { s.right - (if w.x.is_bare() { 4.0 } else { 12.0 }) * s.u }
 pub fn Window.address_box(w: Window, s: Shelf) -> (f32, f32) { (s.left + w.aside(s.left) + w.text.width(w.shelf_title(), 18.0 * s.u) + 14.0 * s.u, s.right - (if w.x.is_bare() { 36.0 } else { 38.0 }) * s.u) }
-priv fn Window.shelf_title(w: Window) -> str { if w.browser.saving { "Save" } else { "Open" } }
+priv fn Window.shelf_title(w: Window) -> str { if !w.browser.song.is_empty() { "Add to" } else if w.browser.saving { "Save" } else { "Open" } }
 
 priv fn Window.draw_address(mut w: Window, s: Shelf) {
     let u: f32 = s.u
@@ -248,7 +295,7 @@ priv fn Window.draw_address(mut w: Window, s: Shelf) {
     let from: f32 = l + (if w.is_light() { 14.0 } else { 10.0 }) * u
     let room: f32 = r - 10.0 * u - from
     if text.is_empty() {
-        let hint: str = w.text.fit(if w.browser.saving { "A name for the playlist" } else { "A web address, or a folder" }, 13.0 * u, room)
+        let hint: str = w.text.fit(if !w.browser.song.is_empty() { "Pick a playlist, or name a new one" } else if w.browser.saving { "A name for the playlist" } else { "A web address, or a folder" }, 13.0 * u, room)
         let _ = w.text.write(mut w.c, hint, from, 32.5 * u, 13.0 * u, if on && !w.is_light() { FAINT } else { w.soft() })
     }
     // What's around the caret, if there's no room for all of it.
@@ -320,17 +367,18 @@ pub fn Window.hear(mut w: Window, move f: bloodamp.finder.Found) {
 }
 
 /// Puts folder `dir` in view, with `name` picked in it.
-priv fn Window.fill(mut w: Window, dir: str, items: Vec<bloodamp.browse.Item>, name: str) {
+pub fn Window.fill(mut w: Window, dir: str, items: Vec<bloodamp.browse.Item>, name: str) {
     w.browser.dir = dir.clone()
     if w.browser.last != dir { w.browser.last = dir.clone(); w.changes.folder = .Some(dir.clone()) }
     w.notice = ""
     w.browser.items = items.clone()
+    if w.browser.saving { w.browser.items.retain { it => it.folder || it.list } }
     w.browser.files = 0
     w.browser.scroll = 0.0
     w.browser.at = .None
     for i in 0..w.browser.items.len() {
         if !w.browser.items[i].folder && !w.browser.items[i].list { w.browser.files += 1 }
-        if !name.is_empty() && w.browser.items[i].name == name { w.pick(i) }
+        if !name.is_empty() && (w.browser.items[i].name == name || bloodamp.browse.last(w.browser.items[i].path) == name) { w.pick(i) }
     }
     w.changed = true
     // Something else may be under the pointer now.
@@ -423,7 +471,18 @@ priv fn Window.chip_name(w: Window, n: u64, u: f32) -> str { w.text.fit(korotkof
 
 /// Where the button that plays the whole folder starts.
 priv fn Window.all_from(w: Window, s: Shelf) -> f32 { s.right - w.text.width(w.all_text(), 12.0 * s.u) - 24.0 * s.u }
-priv fn Window.all_text(w: Window) -> str { if w.browser.saving { "Save here" } else if w.browser.files == 1 { "Play it" } else { "Play all ${w.browser.files}" } }
+priv fn Window.all_text(w: Window) -> str { if w.browser.saving { if !w.is_known() { if w.browser.song.is_empty() { "Save here" } else { "Save as new" } } else if w.browser.song.is_empty() { "Replace" } else { "Add" } } else if w.browser.files == 1 { "Play it" } else { "Play all ${w.browser.files}" } }
+
+/// Whether that button is there. One song can only go where there's a name.
+pub fn Window.has_all(w: Window) -> bool { if w.browser.saving { w.browser.song.is_empty() || !w.list_name().is_empty() } else { w.browser.files > 0 } }
+
+/// Where the button that adds the list to the playlist that's named starts and ends, if there's such a one.
+pub fn Window.more_at(w: Window, s: Shelf) -> Option<(f32, f32)> {
+    if !(w.browser.saving && w.browser.song.is_empty() && w.is_known()) { return .None }
+    let end: f32 = w.all_from(s) - 8.0 * s.u
+    .Some((end - w.text.width(MORE, 12.0 * s.u) - 24.0 * s.u, end))
+}
+priv const MORE: str = "Add to it"
 
 pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
     let s: Shelf = w.shelf()
@@ -440,7 +499,8 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
     }
     if (y - s.path).abs() <= 14.0 * u { return if x < s.left - 4.0 * u || x >= s.right { .Nothing } else if x >= s.right - STAR * u && w.browser.dir != bloodamp.browse.ROOT { .Star } else if x >= s.right - 2.0 * STAR * u { if w.browser.dir != bloodamp.browse.ROOT || x < s.right - STAR * u { .Again } else { .Up } } else { .Up } }
     if y >= s.end && y < s.foot - 15.0 * u { return .Nothing }
-    if y >= s.end { return if (w.browser.files > 0 || w.browser.saving) && x >= w.all_from(s) && x < s.right && (y - s.foot).abs() <= 15.0 * u { .All } else { .Nothing } }
+    if y >= s.end && (y - s.foot).abs() <= 15.0 * u && w.more_at(s) is .Some(m) && x >= m.0 && x < m.1 { return .More }
+    if y >= s.end { return if w.has_all() && x >= w.all_from(s) && x < s.right && (y - s.foot).abs() <= 15.0 * u { .All } else { .Nothing } }
     if y < s.list { return .Nothing }
     if x >= s.right && x < s.right + 14.0 * u && w.shelf_handle(s).is_some() { return .Rail }
     let n: u64 = std.f32.max((y - s.list + w.browser.scroll) / s.row, 0.0).to_u64()
@@ -448,19 +508,26 @@ pub fn Window.shelf_spot(w: Window, px: i64, py: i64) -> Spot {
 }
 
 /// Opens item `n`: goes into a folder, or plays a file.
-priv fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } {
+pub fn Window.take_item(mut w: Window, n: u64) needs { bloodamp.win.Api, bloodamp.mac.Api } {
     if n >= w.browser.items.len() { return }
     let it: bloodamp.browse.Item = w.browser.items[n].clone()
     if it.folder { w.go_to(it.path, "") }
     // The name of a list that's there can be used again, or for one that's much like it.
-    else if w.browser.saving { if it.list { w.browser.address = it.name.clone(); w.type_address(true); w.browser.marked = false } }
+    else if w.browser.saving {
+        if !it.list { return }
+        if !bloodamp.has_ending(it.name, bloodamp.lists.M3U) { w.say("Songs can only be added to M3U playlists"); return }
+        if !w.browser.song.is_empty() { w.save_as(it.path, true); return }
+        w.browser.address = it.name.clone()
+        w.type_address(true)
+        w.browser.marked = false
+    }
     else { w.wanted = [it.path]; w.stop_browsing() }
 }
 
 pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Api, bloodamp.mac.Api, std.sys.Fs } {
     w.changed = true
     let spot: Spot = w.shelf_spot(x, y)
-    if spot == .Address { if !w.browser.typing { w.type_address(false) } else { w.browser.marked = false } } else { w.browser.typing = w.browser.saving }
+    if spot == .Address { if !w.browser.typing { w.type_address(false) } else { w.browser.marked = false } } else { w.browser.typing = w.browser.saving && w.browser.song.is_empty() }
     match spot {
         .Shut => w.stop_browsing(),
         .Place { n } => { let to: str = w.browser.places[n].path.clone(); w.go_to(to, "") },
@@ -468,7 +535,8 @@ pub fn Window.shelf_press(mut w: Window, x: i64, y: i64) needs { bloodamp.win.Ap
         .Star => w.swap_favorite(),
         .Again => w.read_again(),
         .Item { n } => w.take_item(n),
-        .All => if w.browser.saving { w.save_here() } else {
+        .More => w.save_here(true, true),
+        .All => if w.browser.saving { w.save_here(!w.browser.song.is_empty(), w.is_known()) } else {
             let all: Vec<str> = []
             for it in w.browser.items { if !it.folder && !it.list { all.push(it.path.clone()) } }
             w.wanted = all
@@ -634,7 +702,7 @@ priv fn Window.draw_items(mut w: Window, s: Shelf) {
         let name: str = w.text.fit(korotkoff.tags.clean(w.browser.items[i].name), 13.0 * u, s.right - from - 8.0 * u)
         let _ = w.text.write(mut w.c, name, from, mid + 4.5 * u, 13.0 * u, if folder || on || w.is_light() { TEXT } else { bloodamp.canvas.mix(DIM, TEXT, 140) })
     }
-    if w.browser.items.is_empty() && (w.browser.quiet || !w.is_looking()) { w.write_mid("There's nothing here that Bloodamp plays", (s.list + s.end) * 0.5, 13.0 * u, w.soft()) }
+    if w.browser.items.is_empty() && (w.browser.quiet || !w.is_looking()) { w.write_mid(if w.browser.saving { "There are no playlists in this folder" } else { "There's nothing here that Bloodamp plays" }, (s.list + s.end) * 0.5, 13.0 * u, w.soft()) }
     if w.shelf_handle(s) is .Some(h) {
         let lit: bool = w.over == .Rail || w.held == .Rail
         w.c.round(s.right + 4.0 * u, h.0 + 2.0 * u, 5.0 * u, h.1 - 4.0 * u, 3.0 * u, if lit { FAINT } else { TRACK })
@@ -702,9 +770,13 @@ priv fn Window.draw_rest(mut w: Window, s: Shelf) {
     let lists: u64 = 0
     for it in w.browser.items { if it.folder { folders += 1 } else if it.list { lists += 1 } }
     let base: f32 = s.foot + 4.0 * u
-    let count: str = "${many(folders, "folder")}, ${many(w.browser.files, "file")}${if lists > 0 { ", ${many(lists, "playlist")}" } else { "" }}"
+    let count: str = "${many(folders, "folder")}${if w.browser.saving { "" } else { ", ${many(w.browser.files, "file")}" }}${if lists > 0 { ", ${many(lists, "playlist")}" } else { "" }}"
     let _ = w.text.write(mut w.c, count, s.left, base, 12.0 * u, w.soft())
-    if w.browser.files > 0 || w.browser.saving {
+    if w.more_at(s) is .Some(m) {
+        w.lift_up(m.0, s.foot - 14.0 * u, m.1 - m.0, 28.0 * u, 14.0 * u, if w.over == .More { TRACK } else { LIFT })
+        let _ = w.text.write(mut w.c, MORE, m.0 + 12.0 * u, base, 12.0 * u, TEXT)
+    }
+    if w.has_all() {
         let x: f32 = w.all_from(s)
         w.c.round(x, s.foot - 14.0 * u, s.right - x, 28.0 * u, 14.0 * u, if w.over == .All { bloodamp.canvas.mix(BLOOD, 0xffffff, 40) } else { BLOOD })
         let _ = w.text.write(mut w.c, w.all_text(), x + 12.0 * u, base, 12.0 * u, 0xffffff)
