@@ -1,0 +1,187 @@
+/// The part of the window that's for a Mac, where music has its spectrum behind all the rest, and the browser lies on
+/// whatever plays. What's in front of that is on glass, or on dark panels if the system has none.
+namespace bloodamp.window
+
+/// How often what's in front is drawn while only the spectrum moves, in billionths of a second. That's often enough for the time.
+priv const SHEET_NS: u64 = 100_000_000
+/// How round the glass below a list is.
+priv const ROUND: f32 = 18.0
+
+/// Where a bar of the spectrum was drawn last: its top, its mark and whether that's lit, and the end of its reflection.
+@derive(Copy)
+pub struct Column { top: i64, mark: i64, deep: i64, lit: bool }
+
+/// The colour of a bar at a height from 0 to 1. Loud notes glow.
+pub fn heat(up: f32) -> u32 {
+    if up < 0.6 { bloodamp.canvas.mix(DARK_BLOOD, BLOOD, (std.f32.max(up, 0.0) / 0.6 * 256.0).to_u32()) } else { bloodamp.canvas.mix(BLOOD, BRIGHT, std.f32.min((up - 0.6) / 0.4 * 256.0, 256.0).to_u32()) }
+}
+
+/// The browser is open and nothing of what plays can be seen.
+pub fn Window.is_covered(w: Window) -> bool { w.browser.on && !w.x.is_bare() }
+
+/// The glass below the list of songs.
+pub fn Window.list_box(l: Layout) -> bloodamp.paint.Box { box(12.0 * l.u, l.list - 6.0 * l.u, l.w - 24.0 * l.u, l.end - l.list + 12.0 * l.u) }
+
+/// Marks something that the pointer is on, or that's chosen.
+pub fn Window.lift_up(mut w: Window, x: f32, y: f32, wide: f32, high: f32, round: f32, flat: u32) {
+    if w.is_light() { w.c.pane(x, y, wide, high, high * 0.5, 0xffffff, if flat == PANEL { 26 } else { 46 }) } else { w.c.round(x, y, wide, high, round, flat) }
+}
+
+/// Draws the spectrum over all of the window, with its reflection below it. Only what has moved is drawn again.
+pub fn Window.draw_behind(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layout, glass: bool) needs { ferritin.any.Chip } {
+    let u: f32 = l.u
+    let n: u64 = s.bars.len()
+    let all: bool = !w.behind || w.stale || w.back.w != w.c.w || w.back.h != w.c.h || w.columns.len() != n
+    let base: i64 = (l.graph + l.graph_h).to_i64()
+    let high: f32 = l.graph_h
+    let gap: i64 = std.num.max(std.f32.round(2.0 * u).to_i64(), 1)
+    let end: i64 = w.c.h.to_i64()
+    let room: f32 = (end - base - gap).to_f32()
+    if all {
+        w.back.resize(w.c.w, w.c.h)
+        w.back.fill(0, 0, w.c.w.to_i64(), end, GROUND)
+        w.columns = std.Vec.filled(n, Column { top: base, mark: base - gap, deep: base + gap, lit: false })
+        w.behind = true
+    }
+    // What has changed, above the line and below it.
+    let (from, to, below): (i64, i64, i64) = (base, 0, 0)
+    let first: i64 = end
+    if n > 0 {
+        let step: i64 = std.num.max(((l.w - 24.0 * u) / n.to_f32()).to_i64(), 2)
+        let wide: i64 = std.num.max(step - gap, 1)
+        let left: i64 = (l.w * 0.5).to_i64() - (step * n.to_i64() - gap) / 2
+        for i in 0..n {
+            let x: i64 = left + i.to_i64() * step
+            let was: Column = w.columns[i]
+            let now: Column = Column { top: base - (high * s.bars[i]).to_i64(), mark: base - (high * s.marks[i]).to_i64() - gap, deep: base + gap + (room * 0.92 * s.bars[i]).to_i64(), lit: s.marks[i] > 0.0 }
+            if all || now.top != was.top || now.mark != was.mark || now.lit != was.lit {
+                let a: i64 = std.num.min(std.num.min(now.top, was.top), std.num.min(now.mark, was.mark))
+                let b: i64 = if all { base } else { std.num.min(std.num.max(std.num.max(now.top, was.top), std.num.max(now.mark, was.mark) + gap), base) }
+                for y in a..b {
+                    let color: u32 = if y >= now.mark && y < now.mark + gap { if now.lit { TEXT } else { TRACK } } else if y >= now.top { heat((base - y).to_f32() / high) } else { GROUND }
+                    w.back.fill(x, y, wide, 1, color)
+                }
+                from = std.num.min(from, a)
+                to = std.num.max(to, b)
+            }
+            if now.deep != was.deep {
+                let (a, b): (i64, i64) = (std.num.min(now.deep, was.deep), std.num.max(now.deep, was.deep))
+                for y in a..b {
+                    // Darker the deeper it is.
+                    let far: f32 = (y - base - gap).to_f32() / room
+                    w.back.fill(x, y, wide, 1, if y < now.deep { bloodamp.canvas.mix(GROUND, heat(0.45 + 0.55 * far), (205.0 - 150.0 * far).to_u32()) } else { GROUND })
+                }
+                first = std.num.min(first, a)
+                below = std.num.max(below, b)
+            }
+            w.columns[i] = now
+        }
+    }
+    if !glass { return }
+    if all { w.x.put_under(w.back.px, w.back.w, 0, w.back.h); return }
+    for (a, b) in [(from, to), (first, below)] { if b > a { let y: u64 = std.num.max(a, 0).to_u64(); w.x.put_under(w.back.px, w.back.w, y, std.num.min(b, end).to_u64() - y) } }
+}
+
+/// Whether what's in front has to be drawn now, or can wait until something else calls for it.
+pub fn Window.is_due(mut w: Window, now: u64) -> bool {
+    if w.changed || w.stale || now >= w.sheet_at + SHEET_NS { w.sheet_at = now; w.owes = false; return true }
+    w.owes = true
+    false
+}
+/// It had to wait, and that's over.
+pub fn Window.owes_sheet(w: Window, now: u64) -> bool { w.owes && now >= w.sheet_at + SHEET_NS }
+
+/// Music, in all of the window.
+pub fn Window.draw_music(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip } {
+    let glass: bool = w.x.has_glass()
+    w.bare = false
+    w.wrote = .None
+    w.draw_behind(s, l, glass)
+    if glass && !w.is_due(v.now) { return }
+    let list: bloodamp.paint.Box = Window.list_box(l)
+    w.start_sheet(glass, [w.bar(l), w.pill(l), bloodamp.paint.Box {}, list], [26.0, ROUND, 0.0, ROUND], l.u)
+    w.draw_title(v, l)
+    w.draw_time(v, l)
+    w.draw_controls(v, l)
+    // The list is drawn on a sheet of its own, which ends where the glass does.
+    let under: bloodamp.canvas.Canvas = w.cut_out(list.h)
+    let y: f32 = list.y.to_f32()
+    w.draw_list(v, Layout { list: l.list - y, end: l.end - y, ..l })
+    w.lay_back(under, list, l.u)
+    w.draw_stats(v, l)
+    w.draw_over()
+    w.changed = false
+    w.flush()
+}
+
+/// The browser, over a film or the spectrum of music.
+pub fn Window.draw_shelf(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, p: angiogram.h264.Picture, l: Layout) needs { bloodamp.win.Api, bloodamp.mac.Api, ferritin.any.Chip, std.tasks.Tasks } {
+    let glass: bool = w.x.has_glass()
+    w.bare = false
+    w.wrote = .None
+    let shelf: Shelf = w.shelf()
+    let panes: [bloodamp.paint.Box; 4] = w.shelf_boxes(shelf)
+    let round: [f32; 4] = [21.0, 16.0, 16.0, ROUND]
+    if w.film is .Some(f) {
+        let at: bloodamp.paint.Box = bloodamp.paint.fit(f, bloodamp.paint.Box { x: 0, y: 0, w: w.c.w, h: w.c.h })
+        w.leave_behind()
+        if !w.is_due(v.now) && w.x.film(p, v.picture, f, at) { return }
+        w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), if glass && p.w > 0 { bloodamp.canvas.THROUGH } else { 0 })
+        let under: bool = w.lay_film(v, p, f, at)
+        // For the title, which has no glass below it.
+        w.c.shade(0, (30.0 * shelf.u).to_i64(), 150, 120, 0)
+        w.c.shade((30.0 * shelf.u).to_i64(), (54.0 * shelf.u).to_i64(), 120, 0, 0)
+        w.start_panes(glass && under, panes, round, shelf.u)
+    }
+    else {
+        w.draw_behind(s, l, glass)
+        if glass && !w.is_due(v.now) { return }
+        w.start_sheet(glass, panes, round, shelf.u)
+    }
+    w.draw_browser()
+    w.draw_over()
+    w.changed = false
+    w.flush()
+}
+
+/// Where the browser's glass is: at the bottom, below the button that shuts it, below the address, and below the rest.
+pub fn Window.shelf_boxes(w: Window, s: Shelf) -> [bloodamp.paint.Box; 4] {
+    let u: f32 = s.u
+    let (from, to) = w.address_box(s)
+    let x: f32 = s.left - 12.0 * u
+    let wide: f32 = s.right - s.left + 24.0 * u
+    [box(x, s.foot - 21.0 * u, wide, 42.0 * u), box(w.shut_x(s) - 16.0 * u, 12.0 * u, 32.0 * u, 32.0 * u), box(from, 12.0 * u, to - from, 32.0 * u), box(x, 54.0 * u, wide, s.end - 48.0 * u)]
+}
+
+/// Starts to draw what's in front of the spectrum.
+priv fn Window.start_sheet(mut w: Window, glass: bool, panes: [bloodamp.paint.Box; 4], round: [f32; 4], u: f32) needs { bloodamp.mac.Api } {
+    if glass { w.c.fill(0, 0, w.c.w.to_i64(), w.c.h.to_i64(), bloodamp.canvas.THROUGH) } else { w.c.px = w.back.px.clone() }
+    w.start_panes(glass, panes, round, u)
+}
+
+/// Puts the glass there, and some shade on it. Without any it's all shade.
+priv fn Window.start_panes(mut w: Window, glass: bool, panes: [bloodamp.paint.Box; 4], round: [f32; 4], u: f32) needs { bloodamp.mac.Api } {
+    if w.x.has_glass() { w.x.set_panes(if glass { panes } else { [bloodamp.paint.Box {}; 4] }, 256) }
+    for i in 0..4u64 {
+        let b: bloodamp.paint.Box = panes[i]
+        // Long lists are harder to read than a few buttons.
+        let cover: u32 = if !glass { if i == 3 { 225 } else { 205 } } else if i == 3 { if w.film.is_some() { 110 } else { 70 } } else { 60 }
+        w.c.pane(b.x.to_f32(), b.y.to_f32(), b.w.to_f32(), b.h.to_f32(), round[i] * u, if glass || w.film.is_some() { GROUND } else { PANEL }, cover)
+    }
+}
+
+/// From here on what's drawn goes on an empty sheet that's as wide as the window and `high`. Answers what was drawn so far.
+pub fn Window.cut_out(mut w: Window, high: u64) -> bloodamp.canvas.Canvas {
+    let sheet: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    sheet.resize(w.c.w, std.num.max(high, 1))
+    sheet.fill(0, 0, sheet.w.to_i64(), sheet.h.to_i64(), bloodamp.canvas.THROUGH)
+    std.mem.replace(mut w.c, sheet)
+}
+/// Goes on with what was there before, and lays that sheet on it, as much of it as is inside `b`.
+pub fn Window.lay_back(mut w: Window, move under: bloodamp.canvas.Canvas, b: bloodamp.paint.Box, u: f32) {
+    let done: bloodamp.canvas.Canvas = std.mem.replace(mut w.c, under)
+    w.c.lay(done, 0, b.y, b.x.to_f32(), b.y.to_f32(), b.w.to_f32(), b.h.to_f32(), ROUND * u, 256)
+}
+
+/// The spectrum isn't what's below the glass any more.
+pub fn Window.leave_behind(mut w: Window) { if w.behind { w.behind = false; w.stale = true; w.x.empty_under() } }
