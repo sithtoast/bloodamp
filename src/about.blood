@@ -2,7 +2,7 @@
 /// `package.blood` and `package.lock` say.
 namespace bloodamp.about
 
-pub const VERSION: str = "0.7.1"
+pub const VERSION: str = "0.8.0"
 
 /// A package, and what it does here.
 /// `at` is where it lives on the web, for the three that the sign stands for. They come first.

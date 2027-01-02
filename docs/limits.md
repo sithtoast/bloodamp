@@ -37,6 +37,7 @@ What is missing, what has a limit, and what to expect instead.
 ## Music
 
 - An equalizer
+- Covers in the rare kinds of JPEG with arithmetic coding or 12 bits a colour
 - The rarer kinds of AAC (Main, LTP, xHE-AAC), and bare AAC files (.aac), though stations that send the same are played.
 - Opus with more than 8 channels, or with channels that stand for directions rather than loudspeakers (ambisonics)
 - Ogg Vorbis with "floor 0", which only the earliest encoders wrote
