@@ -1,0 +1,406 @@
+/// Reads JPEG pictures, such as the covers of music: those that come from top to bottom, and those that get sharper as they
+/// come. They can be in colour, in grey, or in the four colours of print.
+///
+/// What a file says is never believed without a look, since any song can bring a broken one along. One that ends too soon is
+/// shown as far as it goes.
+namespace bloodamp.jpeg
+
+pub struct Error { pub why: str }
+
+/// The most dots a picture can have. Larger ones would need too much memory for something so small.
+pub const MOST: u64 = 30_000_000
+
+/// Where the numbers of a block go, in the order that they come in: from coarse to fine.
+pub const ORDER: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+/// One of the colours that a picture is made of.
+priv struct Part {
+    id: u8, across: u64, down: u64, steps_at: u64,
+    /// How many blocks it has with those that only fill up the last group, and how many without.
+    wide: u64 = 0, high: u64 = 0, own_wide: u64 = 0, own_high: u64 = 0,
+    /// Where its numbers start, and what they're to be multiplied by, once that's known.
+    at: u64 = 0, steps: Vec<i32> = [],
+    /// The codes it uses in this pass, and its last average.
+    first: u64 = 0, rest: u64 = 0, last: i32 = 0,
+}
+
+/// What a pass through the picture brings: numbers `from` to `to` of each block, down to bit `low`. With `again`, it's only one
+/// more bit of what's there.
+@derive(Copy)
+priv struct Pass { from: u64, to: u64, low: i32, again: bool, whole: bool }
+
+priv struct Reader {
+    w: u64 = 0, h: u64 = 0, whole: bool = true,
+    across: u64 = 1, down: u64 = 1,
+    parts: Vec<Part> = [],
+    /// Four lists of steps, and eight of codes: for any 16 bits, which byte they start with and how long its code is.
+    steps: Vec<Vec<i32>> = [[], [], [], []],
+    codes: Vec<Vec<u16>> = [[], [], [], [], [], [], [], []],
+    every: u64 = 0,
+    numbers: Vec<i16> = [],
+    /// What Adobe's programs say about the colours, if one made it.
+    adobe: Option<u8> = .None,
+    /// The bits between two marks, without what keeps those apart from them.
+    bits: Vec<u8> = [],
+}
+
+/// A place in those, in bits.
+@derive(Copy)
+priv struct Place { at: u64, end: u64, run: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn peek(p: Place, d: [u8]) -> u32 {
+    let at: u64 = p.at >> 3
+    if at + 8 > d.len() { return 0 }
+    ((std.bytes.load_u64_be(d, at) << (p.at & 7)) >> 32).to_u32()
+}
+@inline(always) @overflow(wrap)
+priv fn take(mut p: Place, d: [u8], n: u32) -> i32 {
+    if n == 0 { return 0 }
+    let x: u32 = peek(p, d) >> (32 - n)
+    p.at += n.to_u64()
+    x.to_i32()
+}
+/// A number of `n` bits. Those that start with 0 are below zero.
+@inline(always) @overflow(wrap)
+priv fn signed(mut p: Place, d: [u8], n: u32) -> i32 {
+    if n == 0 { return 0 }
+    let x: i32 = take(mut p, d, n)
+    if x < 1i32 << (n - 1).to_i32() { x - (1i32 << n.to_i32()) + 1 } else { x }
+}
+/// The next byte that's in code. What isn't a code ends it all.
+@inline(always) @overflow(wrap)
+priv fn code(mut p: Place, d: [u8], t: [u16]) -> u32 {
+    let c: u32 = t[(peek(p, d) >> 16).to_u64()].to_u32()
+    if c & 255 == 0 { p.at = p.end + 1000; return 0 }
+    p.at += (c & 255).to_u64()
+    c >> 8
+}
+
+/// Reads one block's numbers in a picture that comes at once.
+@overflow(wrap)
+priv fn block(mut p: Place, d: [u8], first: [u16], rest: [u16], mut last: i32, mut out: Vec<i16>, o: u64) {
+    last += signed(mut p, d, code(mut p, d, first) & 15)
+    out[o] = last.to_i16()
+    let k: u64 = 1
+    while k < 64 {
+        let c: u32 = code(mut p, d, rest)
+        let n: u32 = c & 15
+        if n == 0 { if c == 0xf0 { k += 16; continue }; break }
+        k += (c >> 4).to_u64()
+        if k > 63 { break }
+        out[o + ORDER[k].to_u64()] = signed(mut p, d, n).to_i16()
+        k += 1
+    }
+}
+
+/// The fine numbers of a block, in the first pass that has them.
+@overflow(wrap)
+priv fn fine(mut p: Place, d: [u8], rest: [u16], a: Pass, mut out: Vec<i16>, o: u64) {
+    if p.run > 0 { p.run -= 1; return }
+    let k: u64 = a.from
+    while k <= a.to {
+        let c: u32 = code(mut p, d, rest)
+        let (r, n): (u32, u32) = (c >> 4, c & 15)
+        if n == 0 {
+            if r == 15 { k += 16; continue }
+            // Nothing more in this block, and in some of those after it.
+            p.run = (1u64 << r.to_u64()) - 1 + take(mut p, d, r).to_u64()
+            break
+        }
+        k += r.to_u64()
+        if k > 63 { break }
+        out[o + ORDER[k].to_u64()] = (signed(mut p, d, n) << a.low).to_i16()
+        k += 1
+    }
+}
+
+/// One more bit of a number that isn't 0.
+@inline(always) @overflow(wrap)
+priv fn finer(mut p: Place, d: [u8], x: i16, one: i16) -> i16 { if take(mut p, d, 1) == 1 && x & one == 0 { if x >= 0 { x + one } else { x - one } } else { x } }
+
+/// One more bit of the fine numbers, with those that are new.
+@overflow(wrap)
+priv fn finer_block(mut p: Place, d: [u8], rest: [u16], a: Pass, mut out: Vec<i16>, o: u64) {
+    let one: i16 = (1i32 << a.low).to_i16()
+    let k: u64 = a.from
+    if p.run == 0 {
+        while k <= a.to {
+            let c: u32 = code(mut p, d, rest)
+            let r: u32 = c >> 4
+            let new: i16 = 0
+            if c & 15 == 0 { if r < 15 { p.run = (1u64 << r.to_u64()) + take(mut p, d, r).to_u64(); break } }
+            else { new = if take(mut p, d, 1) == 1 { one } else { -one } }
+            while k <= a.to {
+                let at: u64 = o + ORDER[k].to_u64()
+                k += 1
+                if out[at] != 0 { out[at] = finer(mut p, d, out[at], one); continue }
+                if r == 0 { if new != 0 { out[at] = new }; break }
+                r -= 1
+            }
+            if p.at > p.end { return }
+        }
+    }
+    if p.run > 0 {
+        while k <= a.to { let at: u64 = o + ORDER[k].to_u64(); if out[at] != 0 { out[at] = finer(mut p, d, out[at], one) }; k += 1 }
+        p.run -= 1
+    }
+}
+
+priv fn Reader.one(mut r: Reader, mut p: Place, i: u64, x: u64, y: u64, a: Pass) {
+    let (o, first, rest): (u64, u64, u64) = (r.parts[i].at + (y * r.parts[i].wide + x) * 64, r.parts[i].first, r.parts[i].rest)
+    if a.whole { block(mut p, r.bits, r.codes[first], r.codes[rest], mut r.parts[i].last, mut r.numbers, o) }
+    else if a.from > 0 { if a.again { finer_block(mut p, r.bits, r.codes[rest], a, mut r.numbers, o) } else { fine(mut p, r.bits, r.codes[rest], a, mut r.numbers, o) } }
+    else if a.again { if take(mut p, r.bits, 1) == 1 { r.numbers[o] |= (1i32 << a.low).to_i16() } }
+    else {
+        r.parts[i].last = r.parts[i].last.wrapping_add(signed(mut p, r.bits, code(mut p, r.bits, r.codes[first]) & 15))
+        r.numbers[o] = r.parts[i].last.wrapping_mul(1i32 << a.low).to_i16()
+    }
+}
+
+/// Takes the bits up to the next mark out of `d`. Answers where that is.
+priv fn Reader.fill(mut r: Reader, d: [u8], from: u64) -> u64 {
+    r.bits.clear()
+    let at: u64 = from
+    while at < d.len() {
+        // All up to the next 255 at once.
+        let to: u64 = at
+        while to < d.len() && d[to] != 255 { to += 1 }
+        r.bits.push_bytes(d[at..to])
+        at = to
+        if at + 1 >= d.len() { at = d.len(); break }
+        if d[at + 1] == 0 { r.bits.push(255); at += 2 } else if d[at + 1] == 255 { at += 1 } else { break }
+    }
+    at
+}
+
+/// Goes through the picture once. Answers where the next mark is.
+priv fn Reader.pass(mut r: Reader, d: [u8], from: u64, which: [u64], a: Pass) -> u64 {
+    let alone: bool = which.len() == 1
+    let (wide, high): (u64, u64) = if alone { (r.parts[which[0]].own_wide, r.parts[which[0]].own_high) } else { (r.parts[0].wide / r.parts[0].across, r.parts[0].high / r.parts[0].down) }
+    let total: u64 = wide * high
+    let done: u64 = 0
+    let at: u64 = from
+    while done < total {
+        at = r.fill(d, at)
+        let p: Place = Place { at: 0, end: r.bits.len() * 8, run: 0 }
+        for _ in 0..16u64 { r.bits.push(0) }
+        for i in which { r.parts[i].last = 0 }
+        let to: u64 = if r.every == 0 { total } else { std.num.min(done + r.every, total) }
+        for n in done..to {
+            let (x, y): (u64, u64) = (n % wide, n / wide)
+            if alone { r.one(mut p, which[0], x, y, a) }
+            else { for i in which { let (h, v): (u64, u64) = (r.parts[i].across, r.parts[i].down); for j in 0..v { for k in 0..h { r.one(mut p, i, x * h + k, y * v + j, a) } } } }
+            if p.at > p.end { break }
+        }
+        done = to
+        // Marks that only say where to start over.
+        if at + 1 < d.len() && d[at + 1] >= 0xd0 && d[at + 1] <= 0xd7 { at += 2 } else { break }
+    }
+    at
+}
+
+priv fn bad() -> Error { Error { why: "it's damaged" } }
+
+priv fn Reader.learn_steps(mut r: Reader, s: [u8]) fails { Error } {
+    let at: u64 = 0
+    while at < s.len() {
+        let (long, n): (bool, u64) = (s[at] >> 4 != 0, (s[at] & 15).to_u64())
+        at += 1
+        if n > 3 || at + (if long { 128u64 } else { 64 }) > s.len() { fail bad() }
+        let out: Vec<i32> = std.Vec.filled(64, 1i32)
+        for i in 0..64u64 { out[ORDER[i].to_u64()] = if long { std.bytes.load_u16_be(s, at + i * 2).to_i32() } else { s[at + i].to_i32() } }
+        r.steps[n] = out
+        at += if long { 128 } else { 64 }
+    }
+}
+
+priv fn Reader.learn_codes(mut r: Reader, s: [u8]) fails { Error } {
+    let at: u64 = 0
+    while at + 17 <= s.len() {
+        let (kind, n): (u64, u64) = ((s[at] >> 4).to_u64(), (s[at] & 15).to_u64())
+        if kind > 1 || n > 3 { fail bad() }
+        let table: Vec<u16> = std.Vec.filled(65536, 0u16)
+        let to: u64 = at + 17
+        let next: u64 = 0
+        for long in 1..17u64 {
+            let room: u64 = 1u64 << (16 - long)
+            for _ in 0..s[at + long].to_u64() {
+                if to >= s.len() || next + room > 65536 { fail bad() }
+                let c: u16 = s[to].to_u16() << 8 | long.to_u16()
+                for i in next..next + room { table[i] = c }
+                next += room
+                to += 1
+            }
+        }
+        r.codes[kind * 4 + n] = table
+        at = to
+    }
+}
+
+/// What size it is, and what it's made of.
+priv fn Reader.begin(mut r: Reader, s: [u8], whole: bool) fails { Error } {
+    if !r.parts.is_empty() || s.len() < 6 { fail bad() }
+    if s[0] != 8 { fail Error { why: "its numbers have ${s[0]} bits" } }
+    r.whole = whole
+    r.h = std.bytes.load_u16_be(s, 1).to_u64()
+    r.w = std.bytes.load_u16_be(s, 3).to_u64()
+    let n: u64 = s[5].to_u64()
+    if r.w == 0 || r.h == 0 || !(n == 1 || n == 3 || n == 4) || s.len() < 6 + n * 3 { fail bad() }
+    if r.w * r.h > MOST { fail Error { why: "it's too large" } }
+    for i in 0..n {
+        let c: [u8] = s[6 + i * 3..9 + i * 3]
+        let p: Part = Part { id: c[0], across: (c[1] >> 4).to_u64(), down: (c[1] & 15).to_u64(), steps_at: c[2].to_u64() }
+        // One that's alone has no groups, whatever it says.
+        if n == 1 { p.across = 1; p.down = 1 }
+        if p.across == 0 || p.across > 4 || p.down == 0 || p.down > 4 || p.steps_at > 3 { fail bad() }
+        r.across = std.num.max(r.across, p.across)
+        r.down = std.num.max(r.down, p.down)
+        r.parts.push(p)
+    }
+    let (wide, high): (u64, u64) = ((r.w + r.across * 8 - 1) / (r.across * 8), (r.h + r.down * 8 - 1) / (r.down * 8))
+    let all: u64 = 0
+    for i in 0..n {
+        let (h, v): (u64, u64) = (r.parts[i].across, r.parts[i].down)
+        r.parts[i].wide = wide * h
+        r.parts[i].high = high * v
+        r.parts[i].own_wide = ((r.w * h + r.across - 1) / r.across + 7) / 8
+        r.parts[i].own_high = ((r.h * v + r.down - 1) / r.down + 7) / 8
+        r.parts[i].at = all
+        all += wide * h * high * v * 64
+    }
+    r.numbers = std.Vec.filled(all, 0i16)
+}
+
+/// Gets ready for a pass, and goes through with it. Answers where the next mark is.
+priv fn Reader.scan(mut r: Reader, d: [u8], s: [u8], from: u64) -> u64 fails { Error } {
+    if r.parts.is_empty() || s.is_empty() { fail bad() }
+    let n: u64 = s[0].to_u64()
+    if n == 0 || n > r.parts.len() || s.len() < 4 + n * 2 { fail bad() }
+    let a: Pass = Pass { from: s[1 + n * 2].to_u64(), to: s[2 + n * 2].to_u64(), low: (s[3 + n * 2] & 15).to_i32(), again: s[3 + n * 2] >> 4 != 0, whole: r.whole }
+    if a.whole { a.from = 0; a.to = 63; a.low = 0; a.again = false }
+    else if a.from > a.to || a.to > 63 || a.low > 13 || a.from == 0 && a.to != 0 || a.from > 0 && n != 1 { fail bad() }
+    let which: Vec<u64> = []
+    for k in 0..n {
+        let i: u64 = 0
+        while i < r.parts.len() && r.parts[i].id != s[1 + k * 2] { i += 1 }
+        if i == r.parts.len() || which.contains(i) { fail bad() }
+        let (first, rest): (u64, u64) = ((s[2 + k * 2] >> 4).to_u64(), (s[2 + k * 2] & 15).to_u64() + 4)
+        if first > 3 || rest > 7 { fail bad() }
+        if a.from == 0 && !a.again && r.codes[first].is_empty() || a.to > 0 && r.codes[rest].is_empty() { fail bad() }
+        r.parts[i].first = first
+        r.parts[i].rest = rest
+        if r.parts[i].steps.is_empty() {
+            if r.steps[r.parts[i].steps_at].is_empty() { fail bad() }
+            r.parts[i].steps = r.steps[r.parts[i].steps_at].clone()
+        }
+        which.push(i)
+    }
+    r.pass(d, from, which, a)
+}
+
+/// Turns each block of a part into `n` by `n` dots.
+@overflow(wrap)
+priv fn Reader.dots(r: Reader, i: u64, n: u64) -> Vec<u8> {
+    let p: view Part = r.parts[i]
+    let out: Vec<u8> = std.Vec.filled(p.wide * p.high * n * n, 128u8)
+    if p.steps.is_empty() { return out }
+    // How much of each wave there is at each dot. Of the finest waves, small pictures have none.
+    let waves: [f32; 64] = [0.0; 64]
+    for x in 0..n { for u in 0..n { waves[x * 8 + u] = std.f32.cos((2 * x + 1).to_f32() * u.to_f32() * 3.14159265 / (2 * n).to_f32()) * (if u == 0 { 0.35355339f32 } else { 0.5 }) } }
+    let half: [f32; 64] = [0.0; 64]
+    for b in 0..p.wide * p.high {
+        let o: u64 = p.at + b * 64
+        let to: u64 = b / p.wide * n * p.wide * n + b % p.wide * n
+        let some: u64 = 1
+        for v in (0..n) { for u in 0..n { if r.numbers[o + v * 8 + u] != 0 { some = std.num.max(some, v + 1) } } }
+        for v in 0..some {
+            let row: [f32; 8] = [0.0; 8]
+            for u in 0..n { row[u] = (r.numbers[o + v * 8 + u].to_i32() * p.steps[v * 8 + u]).to_f32() }
+            for x in 0..n { let sum: f32 = 0.0; for u in 0..n { sum += row[u] * waves[x * 8 + u] }; half[v * 8 + x] = sum }
+        }
+        for y in 0..n {
+            for x in 0..n {
+                let sum: f32 = 128.5
+                for v in 0..some { sum += half[v * 8 + x] * waves[y * 8 + v] }
+                out[to + y * p.wide * n + x] = std.f32.clamp(sum, 0.0, 255.0).to_u8()
+            }
+        }
+    }
+    out
+}
+
+@inline(always) @overflow(wrap)
+priv fn level(x: i32) -> u32 { std.num.clamp(x, 0, 255).to_u32() }
+
+/// Makes the picture of what was read, `n` eighths of its size.
+@overflow(wrap)
+priv fn Reader.picture(r: Reader, n: u64) -> bloodamp.canvas.Canvas {
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize((r.w * n + 7) / 8, (r.h * n + 7) / 8)
+    let all: Vec<Vec<u8>> = []
+    for i in 0..r.parts.len() { all.push(r.dots(i, n)) }
+    let named: bool = r.parts.len() == 3 && r.parts[0].id == 'R' && r.parts[1].id == 'G' && r.parts[2].id == 'B'
+    let plain: bool = match r.adobe { .Some(k) => k == 0, .None => named || r.parts.len() == 4 }
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let v: [i32; 4] = [0; 4]
+            for i in 0..r.parts.len() { v[i] = all[i][y * r.parts[i].down / r.down * r.parts[i].wide * n + x * r.parts[i].across / r.across].to_i32() }
+            let color: u32 = if r.parts.len() == 1 { v[0].to_u32() * 0x010101 } else {
+                let (r0, g0, b0): (u32, u32, u32) = if plain { (v[0].to_u32(), v[1].to_u32(), v[2].to_u32()) } else {
+                    let (cb, cr): (i32, i32) = (v[1] - 128, v[2] - 128)
+                    (level(v[0] + (91881 * cr + 32768 >> 16)), level(v[0] - (22554 * cb + 46802 * cr + 32768 >> 16)), level(v[0] + (116130 * cb + 32768 >> 16)))
+                }
+                if r.parts.len() == 3 { r0 << 16 | g0 << 8 | b0 } else {
+                    // Adobe's programs store how much ink there isn't.
+                    let k: u32 = v[3].to_u32()
+                    if r.adobe.is_some() { (r0 * k / 255) << 16 | (g0 * k / 255) << 8 | b0 * k / 255 }
+                    else { ((255 - r0) * (255 - k) / 255) << 16 | ((255 - g0) * (255 - k) / 255) << 8 | (255 - b0) * (255 - k) / 255 }
+                }
+            }
+            c.px[y * c.w + x] = color
+        }
+    }
+    c
+}
+
+pub fn is_jpeg(d: [u8]) -> bool { d.len() > 3 && d[0] == 0xff && d[1] == 0xd8 && d[2] == 0xff }
+
+/// Reads a picture. If it's much larger than `least` both ways, it's made an eighth, a quarter or half of its size, but no
+/// smaller than that. With 0 it's all there.
+pub fn read(d: [u8], least: u64) -> bloodamp.canvas.Canvas fails { Error } {
+    if !is_jpeg(d) { fail bad() }
+    let r: Reader = Reader {}
+    let some: bool = false
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        if d[at] != 255 { at += 1; continue }
+        let m: u8 = d[at + 1]
+        if m == 255 { at += 1; continue }
+        if m == 0 || m == 1 || m >= 0xd0 && m <= 0xd8 { at += 2; continue }
+        if m == 0xd9 { break }
+        let long: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        // What's there is better than nothing.
+        if long < 2 || at + 2 + long > d.len() { break }
+        let s: [u8] = d[at + 4..at + 2 + long]
+        at += 2 + long
+        match m {
+            0xc0 | 0xc1 => r.begin(s, true)?,
+            0xc2 => r.begin(s, false)?,
+            0xc4 => r.learn_codes(s)?,
+            0xdb => r.learn_steps(s)?,
+            0xdd => if s.len() >= 2 { r.every = std.bytes.load_u16_be(s, 0).to_u64() },
+            0xee => if s.len() >= 12 && s[0..5].eq(b"Adobe") { r.adobe = .Some(s[11]) },
+            0xda => { at = r.scan(d, s, at)?; some = true },
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => fail Error { why: "it's a rare kind of JPEG" },
+            _ => (),
+        }
+    }
+    if !some { fail bad() }
+    let n: u64 = 8
+    if least > 0 { while n > 1 && std.num.min(r.w, r.h) * (n / 2) / 8 >= least { n /= 2 } }
+    r.picture(n)
+}

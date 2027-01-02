@@ -1,0 +1,264 @@
+/// Finds the cover of a song: in its file, or else beside it. That's done in the background, as large pictures take a while and
+/// so can a folder on another computer.
+namespace bloodamp.cover
+
+/// How many dots the sharp one has each way, and the soft one.
+pub const SHARP: u64 = 256
+pub const SOFT: u64 = 32
+/// The largest file with a picture that's read, and the most that an MP4 file says about itself.
+priv const MOST: u64 = 64_000_000
+/// What a picture beside songs is called, the best first.
+priv const NAMES: [str; 5] = ["cover", "folder", "front", "album", "albumart"]
+priv const ENDINGS: [str; 3] = [".jpg", ".jpeg", ".png"]
+
+/// A cover, cut to a square.
+pub struct Art {
+    /// The same for as long as it's the same picture.
+    pub id: u64,
+    pub sharp: bloodamp.canvas.Canvas,
+    /// Red, green and blue of each dot, very soft and dark enough to read on.
+    pub soft: Vec<f32>,
+}
+
+/// Find the cover of `path`. `data` is the picture that was in it, if it's known. Nothing's looked for on the web.
+pub struct Ask { pub path: str, pub data: Vec<u8> = [], pub near: bool = true }
+pub struct Found { pub path: str, pub art: Option<Art> }
+
+/// Does what it's asked until there's no more to come.
+pub fn work(asks: std.sync.Channel<Ask>, found: std.sync.Channel<Found>, bell: std.sys.Waker, event: u64) needs { bloodamp.win.Api, std.sys.Fs } {
+    let w: bloodamp.wait.Bell = bloodamp.wait.bell_of(bell, event)
+    defer w.release()
+    // Songs of an album mostly have the same one.
+    let last: Vec<u8> = []
+    let (id, art): (u64, Option<Art>) = (0, .None)
+    loop {
+        let a: Ask = try { asks.recv()? } catch { _ => return }
+        let data: Vec<u8> = find(a)
+        if data != last || data.is_empty() {
+            art = if data.is_empty() { .None } else { id += 1; make(data, id) }
+            last = data
+        }
+        let _ = found.send(Found { path: a.path.clone(), art: art.clone() })
+        w.ring()
+    }
+}
+
+/// The picture that belongs to a song, or nothing.
+pub fn find(a: Ask) -> Vec<u8> needs { std.sys.Fs } {
+    if is_picture(a.data) { return a.data.clone() }
+    if !a.near { return [] }
+    let own: Vec<u8> = in_mp4(a.path)
+    if is_picture(own) { return own }
+    beside(a.path)
+}
+
+priv fn is_picture(d: [u8]) -> bool { bloodamp.jpeg.is_jpeg(d) || bloodamp.png.is_png(d) }
+
+/// The picture in a music file that's all here.
+pub fn within(d: [u8]) -> Vec<u8> {
+    let t: korotkoff.tags.Tags = korotkoff.tags.read(d)
+    if t.cover() is .Some(p) { p.data.clone() } else { [] }
+}
+
+/// All of a file, or nothing if it's too large or can't be read.
+priv fn all_of(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let d: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while std.sys.Fs.read_at(fd, d.len(), 4_194_304, mut d)? > 0 { if d.len() > MOST { return [] } }
+    } catch { _ => return [] }
+    std.bytes.Bytes.into_vec(move d)
+}
+
+/// A picture in the same folder that's called what covers are called.
+priv fn beside(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || std.os.target() is .Windows && path.byte(i) == '\\' { at = i + 1 } }
+    let dir: str = if at == 0 { "." } else { path[..at].clone() }
+    let (best, name): (u64, str) = (NAMES.len(), "")
+    try {
+        for e in std.sys.Fs.list(dir)? {
+            let low: str = std.text.ascii_lower_str(e.name)
+            for end in ENDINGS { if low.ends_with(end) { for i in 0..best { if low[..low.len() - end.len()] == NAMES[i] { best = i; name = e.name.clone(); break } } } }
+        }
+    } catch { _ => return [] }
+    if name.is_empty() { [] } else { all_of(if at == 0 { name } else { "$dir$name" }) }
+}
+
+/// Where what's in a box is, between `from` and `to`. MP4 files are made of boxes in boxes.
+priv fn box(d: [u8], from: u64, to: u64, name: u32) -> Option<(u64, u64)> {
+    let at: u64 = from
+    while at + 8 <= to {
+        let size: u64 = std.bytes.load_u32_be(d, at).to_u64()
+        if size < 8 || size > to - at { return .None }
+        if std.bytes.load_u32_be(d, at + 4) == name { return .Some((at + 8, at + size)) }
+        at += size
+    }
+    .None
+}
+
+/// The cover in an MP4 file, which is where iTunes puts it.
+priv fn in_mp4(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let d: std.bytes.Bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for _ in 0..1000u64 {
+            d.clear()
+            while d.len() < 16 { if std.sys.Fs.read_at(fd, at + d.len(), 16 - d.len(), mut d)? == 0 { return [] } }
+            let size: u64 = std.bytes.load_u32_be(d, 0).to_u64()
+            let name: u32 = std.bytes.load_u32_be(d, 4)
+            // `ftyp` is first in all of them, and `moov` has all but sound and pictures.
+            if at == 0 && name != 0x66747970 { return [] }
+            if name == 0x6d6f6f76 {
+                if size < 16 || size > MOST { return [] }
+                while d.len() < size { if std.sys.Fs.read_at(fd, at + d.len(), size - d.len(), mut d)? == 0 { return [] } }
+                break
+            }
+            if size == 1 { size = std.bytes.load_u64_be(d, 8) }
+            if size < 8 || size > 1u64 << 60 { return [] }
+            at += size
+        }
+    } catch { _ => return [] }
+    let m: Vec<u8> = std.bytes.Bytes.into_vec(move d)
+    // `udta`, `meta`, which says its version first, `ilst`, `covr` and `data`, which says what kind it is.
+    let (a, b): (u64, u64) = (8, m.len())
+    for (name, skip) in [(0x75647461u32, 0u64), (0x6d657461, 4), (0x696c7374, 0), (0x636f7672, 0), (0x64617461, 8)] {
+        let .Some(c) = box(m, a, b, name) else { return [] }
+        if c.0 + skip > c.1 { return [] }
+        a = c.0 + skip
+        b = c.1
+    }
+    m[a..b].to_vec()
+}
+
+/// Makes a cover of a picture. Nothing, if it can't be read.
+pub fn make(d: [u8], id: u64) -> Option<Art> {
+    let c: bloodamp.canvas.Canvas = try { if bloodamp.png.is_png(d) { bloodamp.png.read(d)? } else { bloodamp.jpeg.read(d, SHARP * 2)? } } catch { bloodamp.jpeg.Error { .. } => return .None }
+    let sharp: bloodamp.canvas.Canvas = scaled(c, SHARP)
+    let soft: Vec<f32> = soften(scaled(sharp, SOFT))
+    .Some(Art { id, sharp, soft })
+}
+
+/// The square in the middle of a picture, `n` by `n` dots large. Each is the average of what it covers.
+pub fn scaled(c: bloodamp.canvas.Canvas, n: u64) -> bloodamp.canvas.Canvas {
+    let out: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    out.resize(n, n)
+    let side: u64 = std.num.min(c.w, c.h)
+    if side == 0 || n == 0 { return out }
+    let (left, top): (u64, u64) = ((c.w - side) / 2, (c.h - side) / 2)
+    let by: f32 = side.to_f32() / n.to_f32()
+    // First each row gets narrower, and then there are fewer of them.
+    let rows: Vec<f32> = std.Vec.filled(side * n * 3, 0.0f32)
+    for x in 0..n {
+        for (i, part) in covers(x, by, side) {
+            for y in 0..side {
+                let p: u32 = c.px[(top + y) * c.w + left + i]
+                let o: u64 = (y * n + x) * 3
+                rows[o] += (p >> 16 & 255).to_f32() * part
+                rows[o + 1] += (p >> 8 & 255).to_f32() * part
+                rows[o + 2] += (p & 255).to_f32() * part
+            }
+        }
+    }
+    for y in 0..n {
+        let row: Vec<f32> = std.Vec.filled(n * 3, 0.5f32)
+        for (i, part) in covers(y, by, side) { for k in 0..n * 3 { row[k] += rows[i * n * 3 + k] * part } }
+        for x in 0..n { out.px[y * n + x] = std.num.min(row[x * 3].to_u32(), 255) << 16 | std.num.min(row[x * 3 + 1].to_u32(), 255) << 8 | std.num.min(row[x * 3 + 2].to_u32(), 255) }
+    }
+    out
+}
+
+/// Which of `side` dots dot `x` covers if it's as wide as `by` of them, and how much of it each is.
+priv fn covers(x: u64, by: f32, side: u64) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    if by <= 1.0 {
+        // It gets larger: what's between the two that are next to it.
+        let at: f32 = std.f32.clamp((x.to_f32() + 0.5) * by - 0.5, 0.0, (side - 1).to_f32())
+        let i: u64 = at.to_u64()
+        let part: f32 = at - i.to_f32()
+        out.push((i, 1.0 - part))
+        if part > 0.0 && i + 1 < side { out.push((i + 1, part)) }
+        return out
+    }
+    let (from, to): (f32, f32) = (x.to_f32() * by, (x + 1).to_f32() * by)
+    for i in from.to_u64()..std.num.min(std.f32.ceil(to).to_u64(), side) {
+        let part: f32 = (std.f32.min(to, (i + 1).to_f32()) - std.f32.max(from, i.to_f32())) / by
+        if part > 0.0 { out.push((i, part)) }
+    }
+    out
+}
+
+/// How bright the soft one may be, so that white letters can be read on it whatever the cover.
+pub const BRIGHTEST: f32 = 70.0
+
+/// Makes a small picture into what's behind a window: blurred, a little more colourful, and dark.
+priv fn soften(c: bloodamp.canvas.Canvas) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for p in c.px {
+        let rgb: [f32; 3] = [(p >> 16 & 255).to_f32(), (p >> 8 & 255).to_f32(), (p & 255).to_f32()]
+        let light: f32 = rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11
+        for k in 0..3u64 { out.push(std.f32.max(light + (rgb[k] - light) * 1.3, 0.0) * 0.45) }
+    }
+    let n: u64 = c.w
+    for turn in 0..4u64 {
+        // Across, down, and once more.
+        let (step, other): (u64, u64) = if turn % 2 == 0 { (3, n * 3) } else { (n * 3, 3) }
+        let was: Vec<f32> = out.clone()
+        for a in 0..n {
+            for b in 0..n {
+                for k in 0..3u64 {
+                    let sum: f32 = 0.0
+                    for i in 0..5u64 { sum += was[a * other + std.num.clamp(b + i, 2, n + 1) * step - 2 * step + k] }
+                    out[a * other + b * step + k] = sum / 5.0
+                }
+            }
+        }
+    }
+    for i in 0..n * n {
+        let light: f32 = out[i * 3] * 0.3 + out[i * 3 + 1] * 0.59 + out[i * 3 + 2] * 0.11
+        let by: f32 = if light > BRIGHTEST { BRIGHTEST / light } else { 1.0 }
+        for k in 0..3u64 { out[i * 3 + k] = out[i * 3 + k] * by }
+    }
+    out
+}
+
+/// Makes the soft one as large as a window, its middle in the middle. Dots are shaken a little, or dark colours would have stripes.
+@overflow(wrap)
+pub fn spread(soft: [f32], mut c: bloodamp.canvas.Canvas) {
+    if soft.len() < SOFT * SOFT * 3 || c.w == 0 || c.h == 0 { return }
+    let by: f32 = SOFT.to_f32() / std.num.max(c.w, c.h).to_f32()
+    let (top, left): (f32, f32) = ((SOFT.to_f32() - c.h.to_f32() * by) * 0.5, (SOFT.to_f32() - c.w.to_f32() * by) * 0.5)
+    let most: f32 = (SOFT - 1).to_f32()
+    let upper: Vec<i32> = std.Vec.filled(c.w * 3, 0i32)
+    let lower: Vec<i32> = upper.clone()
+    let now: u64 = 1000
+    for y in 0..c.h {
+        let fy: f32 = std.f32.clamp(top + (y.to_f32() + 0.5) * by - 0.5, 0.0, most)
+        let i: u64 = fy.to_u64()
+        if i != now {
+            for (r, low) in [(i, false), (std.num.min(i + 1, SOFT - 1), true)] {
+                for x in 0..c.w {
+                    let fx: f32 = std.f32.clamp(left + (x.to_f32() + 0.5) * by - 0.5, 0.0, most)
+                    let j: u64 = fx.to_u64()
+                    let part: f32 = fx - j.to_f32()
+                    let (a, b): (u64, u64) = ((r * SOFT + j) * 3, (r * SOFT + std.num.min(j + 1, SOFT - 1)) * 3)
+                    for k in 0..3u64 { let v: i32 = ((soft[a + k] * (1.0 - part) + soft[b + k] * part) * 256.0).to_i32(); if low { lower[x * 3 + k] = v } else { upper[x * 3 + k] = v } }
+                }
+            }
+            now = i
+        }
+        let part: i32 = ((fy - i.to_f32()) * 256.0).to_i32()
+        let row: u64 = y * c.w
+        for x in 0..c.w {
+            let o: u64 = x * 3
+            let noise: i32 = ((x * 197 + y * 113 + (x ^ y) * 37) & 255).to_i32()
+            let r: u32 = (upper[o] + ((lower[o] - upper[o]) * part >> 8) + noise >> 8).to_u32()
+            let g: u32 = (upper[o + 1] + ((lower[o + 1] - upper[o + 1]) * part >> 8) + noise >> 8).to_u32()
+            let b: u32 = (upper[o + 2] + ((lower[o + 2] - upper[o + 2]) * part >> 8) + noise >> 8).to_u32()
+            c.px[row + x] = (r & 255) << 16 | (g & 255) << 8 | b & 255
+        }
+    }
+}
