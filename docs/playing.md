@@ -16,6 +16,10 @@ What the window, its browser and the command line can do. The keys are in the [R
 
 `./bloodamp --window FILE or FOLDER...` opens a window instead, with a spectrum and the list of songs. The keys are the same. Click a song to play it, drag the two sliders, and scroll over the volume to change it. The window stays open when the list is over.
 
+Labels below a song's title say what its file is: its kind, how many bits a number has if nothing was left out, how many numbers and bits there are for each second, and its channels. `Hi-Res` is for 24 bits and more at over 48 kHz. Covers and other things in the file that aren't sound don't count. A small window only shows those it has room for.
+
+A song's cover is beside its title, and on a Mac it's also behind everything, soft and dark. It's the one in the file, in FLAC, MP3, M4A, WAV, Ogg Vorbis and Opus. If there's none, it's a picture in the same folder called `cover`, `folder`, `front`, `album` or `albumart`, as `.jpg`, `.jpeg` or `.png`. Nothing is looked up on the web.
+
 Songs with the same sample rate and number of channels follow each other without a gap. Others have a short pause between them.
 
 `i` says which version this is, and which versions of its packages it's made with: Cannula, Angiogram, Korotkoff and Ferritin. On a Mac that's also About Bloodamp in the menu bar. A click on one of the three in gold opens its page on GitHub in your web browser, on Linux with `xdg-open`. A click on the drop above them swaps the gold for red, and back.

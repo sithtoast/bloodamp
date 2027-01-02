@@ -1,0 +1,64 @@
+namespace bloodamp.jpeg
+
+/// 24 by 16 dots, as cjpeg made them: one that gets sharper as it comes, and one with marks to start over at. Beside each is
+/// what djpeg makes of some of its dots.
+priv const SHARPER: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAAQABgDASIAAhEBAxEB/8QAGQAAAgMBAAAAAAAAAAAAAAAAAAQBAgMF/8QAFQEBAQAAAAAAAAAAAAAAAAAAAgT/2gAMAwEAAhADEAAAAeNvLApWLDi//8QAGxAAAwACAwAAAAAAAAAAAAAAAQIDABETISL/2gAIAQEAAQUC9l7tapFKzKY2uFuh/8QAGBEBAQEBAQAAAAAAAAAAAAAAAQMCACH/2gAIAQMBAT8B3P1F68s6or3/xAAbEQABBAMAAAAAAAAAAAAAAAACAAEDIQQT8P/aAAgBAgEBPwE8kilYutbSe1//xAAgEAABAwQCAwAAAAAAAAAAAAABAAIhAxEiMRITUYGh/9oACAEBAAY/AiGpodNpW7Ko3ZiPK67Zb4+1TAxI+L//xAAdEAEAAgICAwAAAAAAAAAAAAABABEhMUFRYXGR/9oACAEBAAE/IXpMv1GrsEaCu7iwcwOhuUWqyx4Nx8iuXKZV8iwJS0vNxc//2gAMAwEAAgADAAAAECA//8QAHBEBAAEEAwAAAAAAAAAAAAAAAREAITFBcbHw/9oACAEDAQE/EC1Se8c+igxltdB0ba//xAAcEQACAgIDAAAAAAAAAAAAAAABIRExAEFRYaH/2gAIAQIBAT8QHsMEw6AMylrVXgEkfTzHd5//xAAdEAEAAQUBAQEAAAAAAAAAAAABEQAhMVFxQWGB/9oACAEBAAE/EFei4wACVVwdqfjsgiBYIIsXmp4jEIeIxCcp+o2YQpA8/aXoDOBClvTPyvUz3Qlk5u+6/9k="
+priv const MARKED: str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAQABgDASIAAhEBAxEB/8QAGAAAAwEBAAAAAAAAAAAAAAAAAAQGAgP/xAAmEAACAQMDBAEFAAAAAAAAAAABAgMEERIABRMhMVFxQRUjMmGB/8QAFgEBAQEAAAAAAAAAAAAAAAAAAwEF/8QAJBEAAQIGAQQDAAAAAAAAAAAAAQIDAAQRITFBEgVRYXGhsfD/3QAEAAH/2gAMAwEAAhEDEQA/AI1jWzVskNL1xXI9gFAFyST2HvT2/wBTve6z08NU/K8aPIpsiqFIBLZCwt0HW+t0RV23Knw5ZH4mWK9jIFN2APr+6fqniOz/AE/hyqG+6KTMhmQSBit/OPx3/Whf6m67NIdAuCaXwFC5ra2tYzGk/LjmpClYr949/qR//9Cbi3Pd9vkZGm4y6q34owYfBBtYj1o10qH449ugjxpp4nZ8Ha/CGe65H156+dGqJtxQ5E/J7085gJ6VadmFKWKm1yAdDZj/2Q=="
+
+priv fn close(a: u32, b: u32) -> bool {
+    for s in [16u32, 8, 0] { if ((a >> s & 255).to_i32() - (b >> s & 255).to_i32()).abs() > 2 { return false } }
+    true
+}
+
+test "JPEG pictures look as others show them" {
+    let sharper: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(SHARPER), .Standard) ?? []
+    let marked: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(MARKED), .Standard) ?? []
+    let a: bloodamp.canvas.Canvas = read(sharper, 0)?
+    assert a.w == 24 && a.h == 16
+    for (x, y, c) in [(0u64, 0u64, 0x9000ffu32), (5, 3, 0x450074), (11, 9, 0xff9300), (17, 2, 0x1c1314), (23, 15, 0x352c00), (8, 14, 0x512600)] { assert close(a.px[y * 24 + x], c) }
+    let b: bloodamp.canvas.Canvas = read(marked, 0)?
+    for (x, y, c) in [(0u64, 0u64, 0x9000ffu32), (5, 3, 0x450074), (11, 9, 0xff9300), (17, 2, 0x1c1314), (23, 15, 0x352c00), (8, 14, 0x512600)] { assert close(b.px[y * 24 + x], c) }
+    // Half of it is enough here.
+    let half: bloodamp.canvas.Canvas = read(sharper, 8)?
+    assert half.w == 12 && half.h == 8
+    // One that ends too soon shows what there is, and none of these may end the program.
+    for d in [sharper, marked] {
+        let seed: u64 = 5
+        for i in 2..d.len() {
+            let _ = try { read(d[..i], 0)?.w } catch { Error { .. } => 0 }
+            let broken: Vec<u8> = d.clone()
+            for _ in 0..4u64 { seed = (seed * 1_103_515_245 + 12345) % 2_147_483_648; broken[seed / 256 % d.len()] = (seed >> 20 & 255).to_u8() }
+            let _ = try { read(broken, 0)?.w } catch { Error { .. } => 0 }
+        }
+    }
+}
+
+priv fn chunk(mut out: Vec<u8>, name: [u8], d: [u8]) {
+    for s in [24u64, 16, 8, 0] { out.push((d.len() >> s & 255).to_u8()) }
+    out.push_bytes(name)
+    out.push_bytes(d)
+    // Nobody looks at the sum.
+    out.push_bytes([0, 0, 0, 0])
+}
+
+test "PNG pictures with a list of colours, and with every way to make rows smaller" {
+    let d: Vec<u8> = b"\x89PNG\r\n\x1a\n".to_vec()
+    chunk(mut d, b"IHDR", [0, 0, 0, 3, 0, 0, 0, 2, 2, 3, 0, 0, 0])
+    chunk(mut d, b"PLTE", [255, 0, 0, 0, 255, 0, 0, 0, 255])
+    chunk(mut d, b"tRNS", [255, 0])
+    chunk(mut d, b"IDAT", std.compress.deflate.deflate_zlib([0, 0x18, 0, 0x90]))
+    let c: bloodamp.canvas.Canvas = bloodamp.png.read(d)?
+    assert c.px == [0xff0000, 0, 0x0000ff, 0x0000ff, 0, 0xff0000]
+    let d: Vec<u8> = b"\x89PNG\r\n\x1a\n".to_vec()
+    chunk(mut d, b"IHDR", [0, 0, 0, 2, 0, 0, 0, 5, 8, 0, 0, 0, 0])
+    chunk(mut d, b"IDAT", std.compress.deflate.deflate_zlib([0, 10, 20, 1, 30, 5, 2, 1, 2, 3, 10, 10, 4, 1, 1]))
+    assert [p & 255 for p in bloodamp.png.read(d)?.px] == [10, 20, 30, 35, 31, 37, 25, 41, 26, 42]
+}
+
+test "a JPEG or PNG that's damaged is refused" {
+    let all: Vec<Vec<u8>> = [b"\xff\xd8\xff".to_vec(), b"\xff\xd8\xff\xd9".to_vec(), b"\xff\xd8\xff\xda\x00\x02".to_vec(), b"GIF89a".to_vec()]
+    for d in all {
+        assert (try { let _ = read(d, 0)?; false } catch { Error { .. } => true })
+        assert (try { let _ = bloodamp.png.read(d)?; false } catch { Error { .. } => true })
+    }
+}

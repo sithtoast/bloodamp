@@ -65,3 +65,31 @@ test "labels are found where they are, and the panel stays within the window" {
         assert trouble == ""
     }
 }
+
+test "a song's labels say what its file is, and the coarse ones aren't called fine" {
+    let f: korotkoff.pcm.Format = korotkoff.pcm.Format { rate: 44100, channels: 2 }
+    let flac: korotkoff.pcm.Info = korotkoff.pcm.Info { kind: "FLAC", format: f, bits: 24, kbps: 1411 }
+    assert song_facts(flac) == ["FLAC", "24-bit", "44.1 kHz", "1411 kbps", "stereo"]
+    assert song_facts(korotkoff.pcm.Info { kind: "MP3", format: f, kbps: 320 }) == ["MP3", "44.1 kHz", "320 kbps", "stereo"]
+    // Sound in an MP4 file, and a tracker's song.
+    assert song_facts(korotkoff.pcm.Info { kind: "MP4", format: f, bits: 16, kbps: 900, note: "ALAC, 44100 Hz, stereo" }) == ["MP4", "ALAC", "16-bit", "44.1 kHz", "900 kbps", "stereo"]
+    assert song_facts(korotkoff.pcm.Info { kind: "MOD", format: f, note: "4 channels" }) == ["MOD", "4 channels"]
+    // That's for a whole line.
+    assert song_facts(korotkoff.pcm.Info { kind: "MP4", format: f, note: "H.266 pictures that can't be shown yet, AAC" }).is_empty()
+    assert !is_fine(flac) && is_fine(korotkoff.pcm.Info { kind: "FLAC", format: korotkoff.pcm.Format { rate: 96000, channels: 2 }, bits: 24 })
+    assert !is_fine(korotkoff.pcm.Info { kind: "FLAC", format: korotkoff.pcm.Format { rate: 96000, channels: 2 }, bits: 16 })
+}
+
+test "what an MP4 file says about itself doesn't count as sound" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        let file: Vec<u8> = b"\x00\x00\x00\x0cftypM4A \x00\x00\x00\x0dmdat12345\x00\x00\x00\x0emoov123456\x00\x00\x00\x01mdat\x00\x00\x00\x00\x00\x00\x00\x13abc".to_vec()
+        std.sys.Fs.write("/a.m4a", file.clone())?
+        assert bloodamp.film.media_size("/a.m4a") == 8
+        // One that has a size of nonsense, and one that isn't of this kind.
+        file[15] = 3
+        std.sys.Fs.write("/a.m4a", file)?
+        assert bloodamp.film.media_size("/a.m4a") == 0
+        std.sys.Fs.write("/a.wav", b"RIFF0123WAVEfmt ".to_vec())?
+        assert bloodamp.film.media_size("/a.wav") == 0 && bloodamp.film.media_size("/none") == 0
+    }
+}

@@ -1,0 +1,51 @@
+namespace bloodamp.cover
+
+/// One dot, which is a picture for the finder.
+priv fn dot() -> Vec<u8> { b"\x89PNG\r\n\x1a\nand more".to_vec() }
+
+priv fn boxed(name: [u8], d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for s in [24u64, 16, 8, 0] { out.push(((d.len() + 8) >> s & 255).to_u8()) }
+    out.push_bytes(name)
+    out.push_bytes(d)
+    out
+}
+priv fn joined(a: [u8], b: [u8]) -> Vec<u8> { let out: Vec<u8> = a.to_vec(); out.push_bytes(b); out }
+
+test "a cover is taken from the song, from iTunes' place in it, or from beside it" {
+    provide { std.sys.Fs = std.sys.MemFs() } {
+        // What came with the song goes first.
+        assert find(Ask { path: "/none", data: dot() }) == dot()
+        let data: Vec<u8> = boxed(b"data", joined([0, 0, 0, 14, 0, 0, 0, 0], dot()))
+        let list: Vec<u8> = boxed(b"ilst", joined(boxed(b"\xa9nam", [1, 2, 3]), boxed(b"covr", data)))
+        let moov: Vec<u8> = boxed(b"moov", joined(boxed(b"mvhd", [0, 0]), boxed(b"udta", boxed(b"meta", joined([0, 0, 0, 0], list)))))
+        let file: Vec<u8> = joined(boxed(b"ftyp", b"M4A zzzz"), joined(boxed(b"mdat", b"sound that's long enough"), moov))
+        std.sys.Fs.write("/a.m4a", file.clone())?
+        assert find(Ask { path: "/a.m4a" }) == dot()
+        // Wherever one ends too soon, there's none.
+        for i in 0..file.len() { std.sys.Fs.write("/b.m4a", file[..i].to_vec())?; assert find(Ask { path: "/b.m4a" }).is_empty() }
+        std.sys.Fs.write("/Folder.JPG", b"\xff\xd8\xff\x00".to_vec())?
+        std.sys.Fs.write("/back.png", dot())?
+        assert find(Ask { path: "/a.wav" }) == b"\xff\xd8\xff\x00".to_vec()
+        std.sys.Fs.write("/cover.png", dot())?
+        assert find(Ask { path: "/a.wav" }) == dot()
+        // Not for songs from the web.
+        assert find(Ask { path: "/a.wav", near: false }).is_empty()
+    }
+}
+
+test "a cover is cut to a square, and is never too bright to read on" {
+    let c: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    c.resize(300, 100)
+    c.fill(0, 0, 300, 100, 0xff0000)
+    c.fill(100, 0, 100, 100, 0xffffff)
+    for n in [256u64, 88, 32, 7] { for p in scaled(c, n).px { assert p == 0xffffff } }
+    let soft: Vec<f32> = soften(scaled(c, SOFT))
+    for x in soft { assert x <= BRIGHTEST + 0.1 && x > BRIGHTEST - 1.0 }
+    let o: bloodamp.canvas.Canvas = bloodamp.canvas.Canvas {}
+    for (w, h) in [(480u64, 560u64), (1300, 7), (1, 90)] {
+        o.resize(w, h)
+        spread(soft, mut o)
+        for p in o.px { assert p & 255 >= 68 && p & 255 <= 71 && p >> 24 == 0 }
+    }
+}

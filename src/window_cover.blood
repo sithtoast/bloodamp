@@ -1,0 +1,97 @@
+/// A song's cover in the window: sharp beside its title, and on a Mac also soft behind everything.
+namespace bloodamp.window
+
+/// How long one cover takes to become another, in billionths of a second.
+priv const TURN_NS: u64 = 450_000_000
+/// How large the sharp one is, and how far what's beside it is away.
+priv const SIDE: f32 = 44.0
+priv const BESIDE: f32 = 12.0
+
+/// Shows another cover from now on, or none.
+pub fn Window.show_cover(mut w: Window, art: Option<bloodamp.cover.Art>, now: u64) needs { bloodamp.mac.Api } {
+    let id: u64 = if art is .Some(a) { a.id } else { 0 }
+    if id == w.cover_id { return }
+    // It may not be done with the one before.
+    w.tint_was = w.tint_now(now)
+    w.art_was = std.mem.replace(mut w.art, .None)
+    w.side_was = w.side_now
+    w.cover_id = id
+    w.tint = if art is .Some(a) { a.soft.clone() } else { [] }
+    w.art = art.clone()
+    w.turned = if w.x.is_calm() { 0 } else { now }
+    w.settled = false
+    w.changed = true
+}
+pub fn Window.cover_shown(w: Window) -> u64 { w.cover_id }
+
+/// How far the change to this cover has come, from 0 to 1.
+priv fn Window.turn(w: Window, now: u64) -> f32 {
+    if w.settled || now >= w.turned + TURN_NS { return 1.0 }
+    let x: f32 = (now - std.num.min(w.turned, now)).to_f32() / TURN_NS.to_f32()
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// What's behind everything now. Nothing if that's only the usual colour.
+priv fn Window.tint_now(w: Window, now: u64) -> Vec<f32> {
+    let part: f32 = w.turn(now)
+    if part >= 1.0 || w.tint.is_empty() && w.tint_was.is_empty() { return w.tint.clone() }
+    let out: Vec<f32> = []
+    let usual: [f32; 3] = [(GROUND >> 16 & 255).to_f32(), (GROUND >> 8 & 255).to_f32(), (GROUND & 255).to_f32()]
+    for i in 0..std.num.max(w.tint.len(), w.tint_was.len()) {
+        let a: f32 = if w.tint_was.is_empty() { usual[i % 3] } else { w.tint_was[i] }
+        let b: f32 = if w.tint.is_empty() { usual[i % 3] } else { w.tint[i] }
+        out.push(a + (b - a) * part)
+    }
+    out
+}
+
+/// Gets ready what's behind everything, as large as the window.
+pub fn Window.make_wall(mut w: Window, now: u64) {
+    let tint: Vec<f32> = w.tint_now(now)
+    if tint.is_empty() { w.wall = bloodamp.canvas.Canvas {}; return }
+    if w.wall.w != w.c.w || w.wall.h != w.c.h { w.wall.resize(w.c.w, w.c.h) }
+    bloodamp.cover.spread(tint, mut w.wall)
+}
+
+/// Draws part of a row of that, with `a` of 256 parts of a colour on it.
+pub fn Window.patch(mut w: Window, x: i64, y: i64, wide: i64, color: u32, a: u32) {
+    if a >= 256 || w.wall.px.is_empty() { w.back.fill(x, y, wide, 1, if a >= 256 { color } else { bloodamp.canvas.mix(GROUND, color, a) }); return }
+    if y < 0 || y >= w.wall.h.to_i64() { return }
+    let (from, to): (u64, u64) = (std.num.clamp(x, 0, w.wall.w.to_i64()).to_u64(), std.num.clamp(x + wide, 0, w.wall.w.to_i64()).to_u64())
+    let row: u64 = y.to_u64() * w.wall.w
+    for i in row + from..row + std.num.max(from, to) { w.back.px[i] = if a == 0 { w.wall.px[i] } else { bloodamp.canvas.mix(w.wall.px[i], color, a) } }
+}
+
+/// It's all been drawn, and if the change was over then, there's no more to come.
+pub fn Window.settle(mut w: Window, now: u64) {
+    if w.settled || now < w.turned + TURN_NS { return }
+    w.settled = true
+    w.tint_was = []
+    w.art_was = .None
+}
+
+/// Whether one cover is becoming another where that can be seen.
+pub fn Window.is_turning(w: Window) -> bool { !w.settled && w.film.is_none() && !w.is_covered() }
+
+/// Draws the sharp one with its left side at `x`. Answers how far that moves what comes after it.
+pub fn Window.draw_cover(mut w: Window, x: f32, now: u64, u: f32) -> f32 {
+    let part: f32 = w.turn(now)
+    let size: u64 = std.f32.round(SIDE * u).to_u64()
+    let (left, top): (u64, u64) = (std.f32.round(x).to_u64(), std.f32.round(13.0 * u).to_u64())
+    let to: f32 = if w.art.is_some() { 1.0 } else { 0.0 }
+    w.side_now = w.side_was + (to - w.side_was) * part
+    if part < 1.0 { if w.art_was is .Some(a) { let c: bloodamp.canvas.Canvas = bloodamp.cover.scaled(a.sharp, size); w.lay_cover(c, left, top, u, if w.art.is_some() { 256 } else { ((1.0 - part) * 256.0).to_u32() }) } }
+    if w.art is .Some(a) {
+        if w.thumb_id != a.id || w.thumb.w != size { w.thumb = bloodamp.cover.scaled(a.sharp, size); w.thumb_id = a.id }
+        let c: bloodamp.canvas.Canvas = std.mem.replace(mut w.thumb, bloodamp.canvas.Canvas {})
+        w.lay_cover(c, left, top, u, (part * 256.0).to_u32())
+        w.thumb = c
+    }
+    (SIDE + BESIDE) * u * w.side_now
+}
+/// Draws one as far as there's room for it: the title moves out of its way, or back.
+priv fn Window.lay_cover(mut w: Window, c: bloodamp.canvas.Canvas, x: u64, y: u64, u: f32, a: u32) {
+    let wide: f32 = std.f32.min(((SIDE + BESIDE) * w.side_now - BESIDE) * u, c.w.to_f32())
+    if w.side_now >= 1.0 { wide = c.w.to_f32() }
+    if wide >= 1.0 { w.c.lay(c, x, y, x.to_f32(), y.to_f32(), wide, c.h.to_f32(), 6.0 * u, a) }
+}

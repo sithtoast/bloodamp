@@ -28,21 +28,24 @@ pub fn Window.lift_up(mut w: Window, x: f32, y: f32, wide: f32, high: f32, round
 }
 
 /// Draws the spectrum over all of the window, with its reflection below it. Only what has moved is drawn again.
-pub fn Window.draw_behind(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layout, glass: bool) needs { ferritin.any.Chip } {
+pub fn Window.draw_behind(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layout, glass: bool, now: u64) needs { ferritin.any.Chip } {
     let u: f32 = l.u
     let n: u64 = s.bars.len()
-    let all: bool = !w.behind || w.stale || w.back.w != w.c.w || w.back.h != w.c.h || w.columns.len() != n
+    let all: bool = !w.behind || w.stale || !w.settled || w.back.w != w.c.w || w.back.h != w.c.h || w.columns.len() != n
     let base: i64 = (l.graph + l.graph_h).to_i64()
     let high: f32 = l.graph_h
     let gap: i64 = std.num.max(std.f32.round(2.0 * u).to_i64(), 1)
     let end: i64 = w.c.h.to_i64()
     let room: f32 = (end - base - gap).to_f32()
     if all {
-        w.back.resize(w.c.w, w.c.h)
-        w.back.fill(0, 0, w.c.w.to_i64(), end, GROUND)
+        w.make_wall(now)
+        if w.back.w != w.c.w || w.back.h != w.c.h { w.back.resize(w.c.w, w.c.h) }
+        if w.wall.px.is_empty() { w.back.fill(0, 0, w.c.w.to_i64(), end, GROUND) } else { w.back.px = w.wall.px.clone() }
         w.columns = std.Vec.filled(n, Column { top: base, mark: base - gap, deep: base + gap, lit: false })
         w.behind = true
     }
+    // On a cover, low bars would be too dark to stand out.
+    let warm: f32 = if w.wall.px.is_empty() { 0.0 } else { 0.35 }
     // What has changed, above the line and below it.
     let (from, to, below): (i64, i64, i64) = (base, 0, 0)
     let first: i64 = end
@@ -58,8 +61,8 @@ pub fn Window.draw_behind(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layou
                 let a: i64 = std.num.min(std.num.min(now.top, was.top), std.num.min(now.mark, was.mark))
                 let b: i64 = if all { base } else { std.num.min(std.num.max(std.num.max(now.top, was.top), std.num.max(now.mark, was.mark) + gap), base) }
                 for y in a..b {
-                    let color: u32 = if y >= now.mark && y < now.mark + gap { if now.lit { TEXT } else { TRACK } } else if y >= now.top { heat((base - y).to_f32() / high) } else { GROUND }
-                    w.back.fill(x, y, wide, 1, color)
+                    let color: u32 = if y >= now.mark && y < now.mark + gap { if now.lit { TEXT } else { TRACK } } else if y >= now.top { heat(warm + (1.0 - warm) * (base - y).to_f32() / high) } else { bloodamp.canvas.THROUGH }
+                    w.patch(x, y, wide, color, if color == bloodamp.canvas.THROUGH { 0 } else { 256 })
                 }
                 from = std.num.min(from, a)
                 to = std.num.max(to, b)
@@ -69,7 +72,7 @@ pub fn Window.draw_behind(mut w: Window, s: bloodamp.spectrum.Spectrum, l: Layou
                 for y in a..b {
                     // Darker the deeper it is.
                     let far: f32 = (y - base - gap).to_f32() / room
-                    w.back.fill(x, y, wide, 1, if y < now.deep { bloodamp.canvas.mix(GROUND, heat(0.45 + 0.55 * far), (205.0 - 150.0 * far).to_u32()) } else { GROUND })
+                    w.patch(x, y, wide, heat(0.45 + 0.55 * far), if y < now.deep { (205.0 - 150.0 * far).to_u32() } else { 0 })
                 }
                 first = std.num.min(first, a)
                 below = std.num.max(below, b)
@@ -96,8 +99,9 @@ pub fn Window.draw_music(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, 
     let glass: bool = w.x.has_glass()
     w.bare = false
     w.wrote = .None
-    w.draw_behind(s, l, glass)
-    if glass && !w.is_due(v.now) { return }
+    let turning: bool = !w.settled
+    w.draw_behind(s, l, glass, v.now)
+    if glass && !w.is_due(v.now) && !turning { return }
     let list: bloodamp.paint.Box = Window.list_box(l)
     w.start_sheet(glass, [w.bar(l), w.pill(l), bloodamp.paint.Box {}, list], [26.0, ROUND, 0.0, ROUND], l.u)
     w.draw_title(v, l)
@@ -137,7 +141,8 @@ pub fn Window.draw_shelf(mut w: Window, v: View, s: bloodamp.spectrum.Spectrum, 
         w.start_panes(glass && under, panes, round, shelf.u)
     }
     else {
-        w.draw_behind(s, l, glass)
+        w.draw_behind(s, l, glass, v.now)
+        w.settle(v.now)
         if glass && !w.is_due(v.now) { return }
         w.start_sheet(glass, panes, round, shelf.u)
     }

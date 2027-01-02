@@ -154,6 +154,10 @@ priv struct Player {
     cut: bool = false,
     /// What the station that's being heard says is on, and how many billionths of a second more of it have come than were decoded.
     on_air: str = "",
+    /// Songs whose covers are still to be asked for, how many were and haven't come, and those of the last few songs.
+    cover_asks: Vec<bloodamp.cover.Ask> = [],
+    covering: u64 = 0,
+    covers: Vec<bloodamp.cover.Found> = [],
     ahead: u64 = 0,
     /// Lists on the web whose songs are in this one now.
     unfolded: std.Map<str, bool> = std.Map.new<str, bool>(),
@@ -294,6 +298,10 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
     defer looks.release()
     let found: std.sync.Channel<bloodamp.finder.Found> = std.sync.Channel.unbounded<bloodamp.finder.Found>()
     defer found.release()
+    let arts: std.sync.Channel<bloodamp.cover.Ask> = std.sync.Channel.unbounded<bloodamp.cover.Ask>()
+    defer arts.release()
+    let covers: std.sync.Channel<bloodamp.cover.Found> = std.sync.Channel.unbounded<bloodamp.cover.Found>()
+    defer covers.release()
     let done: std.sync.Channel<bloodamp.scout.Done> = std.sync.Channel.unbounded<bloodamp.scout.Done>()
     defer done.release()
     let bell: std.sys.Waker = wait.waker()?
@@ -305,7 +313,8 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
         let t: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.reel.work(asks, news, bell, event, wish) }) } else { .None }
         let u: std.tasks.Task<(), std.tasks.NoError> = fork { bloodamp.scout.work(jobs, done, bell, event) }
         let v: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.finder.work(looks, found, bell, event) }) } else { .None }
-        why = try { p.attend(watch, mut wait, mut out, mut screen, mut win, start, asks, news, jobs, done, looks, found)?; "" } catch {
+        let x: Option<std.tasks.Task<(), std.tasks.NoError>> = if p.windowed { .Some(fork { bloodamp.cover.work(arts, covers, bell, event) }) } else { .None }
+        why = try { p.attend(watch, mut wait, mut out, mut screen, mut win, start, asks, news, jobs, done, looks, found, arts, covers)?; "" } catch {
             bloodamp.pulse.Error { why } => why,
             std.sys.IoError { .. } => "Something went wrong while waiting for the sound server.",
         }
@@ -313,12 +322,14 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
         let _ = asks.send(.Stop)
         jobs.close()
         looks.close()
+        arts.close()
         // Neither has to wait for the web any more.
         bloodamp.far.Web.stop()
         match move t { .Some(t) => { let _ = t.join() }, .None => () }
         // A folder that takes too long can't be told to stop. Nobody has to wait for that either.
-        if win.is_looking() || p.cloud && p.errand.is_some() { p.keep(mut win, true); std.sys.Process.exit(if p.failed > 0 { 1 } else { 0 }) }
+        if win.is_looking() || p.covering > 0 || p.cloud && p.errand.is_some() { p.keep(mut win, true); std.sys.Process.exit(if p.failed > 0 { 1 } else { 0 }) }
         match move v { .Some(v) => { let _ = v.join() }, .None => () }
+        match move x { .Some(x) => { let _ = x.join() }, .None => () }
         let _ = u.join()
     }
     bell.release()
@@ -326,7 +337,7 @@ priv fn Player.run(mut p: Player, mut out: bloodamp.sound.Server, mut screen: bl
 }
 
 /// The loop itself.
-priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: bloodamp.wait.Waiter, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64, asks: std.sync.Channel<bloodamp.reel.Ask>, news: std.sync.Channel<bloodamp.reel.News>, jobs: std.sync.Channel<bloodamp.scout.Job>, done: std.sync.Channel<bloodamp.scout.Done>, looks: std.sync.Channel<bloodamp.finder.Ask>, found: std.sync.Channel<bloodamp.finder.Found>)
+priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: bloodamp.wait.Waiter, mut out: bloodamp.sound.Server, mut screen: bloodamp.screen.Screen, mut win: bloodamp.window.Window, start: u64, asks: std.sync.Channel<bloodamp.reel.Ask>, news: std.sync.Channel<bloodamp.reel.News>, jobs: std.sync.Channel<bloodamp.scout.Job>, done: std.sync.Channel<bloodamp.scout.Done>, looks: std.sync.Channel<bloodamp.finder.Ask>, found: std.sync.Channel<bloodamp.finder.Found>, arts: std.sync.Channel<bloodamp.cover.Ask>, covers: std.sync.Channel<bloodamp.cover.Found>)
     needs { bloodamp.win.Api, bloodamp.mac.Api, bloodamp.far.Web, ferritin.any.Chip, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
     fails { bloodamp.pulse.Error, std.sys.IoError }
 {
@@ -361,6 +372,9 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
             loop { match news.try_recv() { .Ok(n) => p.show.hear(n), .Err(_) => break } }
             loop { match found.try_recv() { .Ok(f) => win.hear(f), .Err(_) => break } }
             if win.take_look(now) is .Some(a) { let _ = looks.send(a) }
+            for a in move std.mem.take(mut p.cover_asks) { let _ = arts.send(a); p.covering += 1 }
+            loop { match covers.try_recv() { .Ok(f) => p.hear_cover(f), .Err(_) => break } }
+            p.show_cover(out, mut win, now)
             p.follow_film(mut out, mut win)
             // While it's paused, nothing would take away the pictures from the chip before.
             if p.show.anew && p.paused && !p.idle { p.show.jump(p.film_time(out)) }
@@ -371,6 +385,30 @@ priv fn Player.attend(mut p: Player, watch: std.sys.SignalWatcher, mut wait: blo
             p.show_window(out, mut win)
             win.tell_menus(!p.paused && !p.idle, p.mixed)
         } else { p.keep(mut win, false); p.show(out, mut screen) }
+    }
+}
+
+/// Keeps a cover until its song is heard. The one after that is often open before.
+priv fn Player.hear_cover(mut p: Player, move f: bloodamp.cover.Found) {
+    p.covering -= std.num.min(p.covering, 1)
+    if p.covers.len() >= 4 { let _ = p.covers.remove(0) ?? bloodamp.cover.Found { path: "", art: .None } }
+    p.covers.push(f)
+}
+
+/// Shows the cover of the song that's heard. Until that's found the last one stays, and what has none has none.
+priv fn Player.show_cover(p: Player, out: bloodamp.sound.Server, mut win: bloodamp.window.Window, now: u64) needs { bloodamp.mac.Api, std.sys.Clock } {
+    // Nothing is left in the list.
+    if p.files.is_empty() { if win.cover_shown() != 0 { win.show_cover(.None, now) }; return }
+    let song: u64 = p.heard(out).0
+    if song >= p.files.len() || p.shapes[song].is_some() { return }
+    if p.song is .Some(s) { if s.is_air() && song == p.number { win.show_cover(.None, now); return } }
+    for i in 0..p.covers.len() {
+        // The last one is the newest.
+        let f: view bloodamp.cover.Found = p.covers[p.covers.len() - 1 - i]
+        if f.path != p.files[song] { continue }
+        let id: u64 = if f.art is .Some(a) { a.id } else { 0 }
+        if id != win.cover_shown() { win.show_cover(f.art.clone(), now) }
+        return
     }
 }
 
@@ -425,6 +463,7 @@ priv fn Player.take(mut p: Player, move d: bloodamp.scout.Done, mut screen: bloo
         .Some(s) => {
             p.infos[n] = .Some(s.info.clone())
             p.shapes[n] = s.shape()
+            if p.windowed && s.shape().is_none() && !s.is_air() { p.cover_asks.push(bloodamp.cover.Ask { path: p.files[n].clone(), data: std.mem.take(mut s.cover), near: !bloodamp.far.is_far(p.files[n]) }) }
             let marks: Vec<bloodamp.chapters.Chapter> = s.chapters()
             if !marks.is_empty() { p.marks.insert(p.files[n].clone(), marks) }
             p.song = .Some(s)
@@ -1411,7 +1450,9 @@ priv fn Player.view(p: Player, out: bloodamp.sound.Server) -> bloodamp.window.Vi
     let rate: u64 = info.format.rate.to_u64()
     v.title = p.called(song, info)
     v.detail = describe(info)
-    if !p.on_air.is_empty() && song == p.number { v.detail = "${v.title}, ${v.detail}"; v.title = p.on_air.clone() }
+    v.facts = bloodamp.window.song_facts(info)
+    v.fine = bloodamp.window.is_fine(info)
+    if !p.on_air.is_empty() && song == p.number { v.detail = "${v.title}, ${v.detail}"; v.station = v.title.clone(); v.title = p.on_air.clone() }
     v.long_ms = info.frames * 1000 / rate
     v.at_ms = if p.wish is .Some(w) { w.ms } else { if info.frames > 0 { std.num.min(frame, info.frames) } else { frame } * 1000 / rate }
     let behind: u64 = if song == p.number { p.behind(out) } else { 0 }
@@ -1517,13 +1558,18 @@ pub fn label(i: korotkoff.pcm.Info, path: str) -> str {
     if i.artist.is_empty() { i.title.clone() } else { "${i.artist} – ${i.title}" }
 }
 
-pub fn describe(i: korotkoff.pcm.Info) -> str {
-    let part: u32 = i.format.rate % 1000
+/// 44100 as "44.1 kHz".
+pub fn kilohertz(rate: u32) -> str {
+    let part: u32 = rate % 1000
     let digits: str = if part == 0 { "" } else if part % 100 == 0 { ".${part / 100}" } else if part % 10 == 0 { if part < 100 { ".0${part / 10}" } else { ".${part / 10}" } }
         else if part < 10 { ".00$part" } else if part < 100 { ".0$part" } else { ".$part" }
-    let rate: str = "${i.format.rate / 1000}$digits kHz"
-    let layout: str = match i.format.channels { 1 => "mono", 2 => "stereo", _ => "${i.format.channels} channels" }
+    "${rate / 1000}$digits kHz"
+}
+
+pub fn layout(channels: u32) -> str { match channels { 1 => "mono", 2 => "stereo", _ => "$channels channels" } }
+
+pub fn describe(i: korotkoff.pcm.Info) -> str {
     if !i.note.is_empty() { return "${i.kind}, ${i.note}" }
     let depth: str = if i.bits > 0 { "${i.bits}-bit" } else { "${i.kbps} kbps" }
-    "${i.kind}, $rate, $depth, $layout"
+    "${i.kind}, ${kilohertz(i.format.rate)}, $depth, ${layout(i.format.channels)}"
 }
